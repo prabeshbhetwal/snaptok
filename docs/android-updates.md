@@ -12,3 +12,9 @@ The Preview manifest alone requests Android's permission to install packages and
 4. From the previous Preview, check for the update, verify the displayed version, download it and confirm installation through Android. Confirm that the version has advanced and that existing Library entries are still available.
 
 Keep the manifest on an existing verified release while a newer one is being prepared. A versioned installer remains available for manual recovery.
+
+## 0.6.6 Preview verification
+
+On 1 December 2026, build 17 ran the in-app update flow on a disposable Android 15 ARM64 emulator. A local HTTPS fixture served the planned manifest and the signed universal build 18 APK using the expected GitHub redirect path. SnapTok finished its verification and Android installed the update in place. After reopening SnapTok, the Library contained the same saved video, its file checksum was unchanged, and the video played.
+
+The public GitHub asset and feed are pending the Android licence decision and matching native source and notices. [Native runtime audit](../THIRD_PARTY_NOTICES.md)
