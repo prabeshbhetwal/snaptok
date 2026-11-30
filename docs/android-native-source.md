@@ -14,7 +14,15 @@ The least disruptive integration is to build the existing wrapper from its pinne
 | QuickJS | The official candidate source archive for the same 2025-04-26 version returned SHA-256 `2f20074c25166ef6f781f381c50d57b502cb85d470d639abccebbef7954c83bf`. It includes the MIT licence, build instructions and interpreter sources. Build and test `qjs` for each active ABI. [QuickJS project](https://bellard.org/quickjs/) · [Pinned source archive](https://bellard.org/quickjs/quickjs-2025-04-26.tar.xz) |
 | yt-dlp and EJS | The current zip executable is yt-dlp 2026.11.23 with bundled EJS 0.8.0, verified by inspecting the archive and matching upstream's release SHA-256. Record both upstream source trees and their respective notices in the source package. [yt-dlp release](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23) · [EJS 0.8.0](https://github.com/yt-dlp/ejs/tree/0.8.0) |
 
-The tagged CPython Android toolchain script uses NDK `27.3.13750724` and Android API 24 by default. SnapTok requires API 29. The checked project SDK and the usual local Android SDK locations have no NDK installed. A Homebrew `sdkmanager` is available. The audit verified source and archive availability. Replacement binaries still need to be built and tested. [Pinned CPython toolchain settings](https://github.com/python/cpython/blob/v3.14.10/Android/android-env.sh)
+The tagged CPython Android toolchain script uses NDK `27.3.13750724` and Android API 24 by default. SnapTok requires API 29. The prototype uses that NDK with API 29. [Pinned CPython toolchain settings](https://github.com/python/cpython/blob/v3.14.10/Android/android-env.sh)
+
+## Component prototype
+
+Run `sh scripts/build-android-native-components.sh NDK NEW_OUTPUT_DIRECTORY ABI` with an installed NDK and one of `arm64-v8a`, `armeabi-v7a` or `x86_64`. It checks the FFmpeg and QuickJS source archives by SHA-256 and saves the source archives, licences, FFmpeg configuration, toolchain details and binary hashes. FFmpeg’s 7.1.5 archive also verified against the release signing key. [Component build script](../scripts/build-android-native-components.sh) · [FFmpeg release verification](https://ffmpeg.org/download.html#releases)
+
+The script cross-built FFmpeg, FFprobe and QuickJS for all three ABIs. Inspection confirmed the intended architecture, 16 KiB load-segment alignment, and dependencies limited to Android’s standard C, maths and dynamic-loader libraries. Runtime execution was checked on ARM64.
+
+On an Android 15 ARM64 emulator, a launcher built from `Py_BytesMain` ran the verified official CPython 3.14.10 package and SnapTok’s bundled yt-dlp. QuickJS evaluated a test expression. A local fixture went through yt-dlp and the new FFmpeg, merging separate H.264 and AAC streams into an MP4 that the new FFprobe verified. A separate local test converted the audio track to AAC. This prototype supports local processing and has a smaller set of formats and protocols than the current runtime. App integration, the full Python build across the supported ABIs, and in-app upgrade verification for the replacement runtime remain pending.
 
 ## Build and release sequence
 
