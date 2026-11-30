@@ -1,5 +1,7 @@
 # Android validation
 
+Prepare the three-ABI native runtime before running Gradle. Use the staged tree at `work/native-runtime` or set `SNAPTOK_NATIVE_DIR` to its path. [Native build steps](android-native-source.md)
+
 The Android workflow checks the PR's exact head SHA on Ubuntu 24.04 with JDK 17, Android SDK 35 and one Gradle worker. Actions are pinned to commits; repository permissions are read-only. Its API 35/default/x86_64 emulator uses the Pixel 2 profile, two cores and 2 GB RAM. Only build/test reports are uploaded, retained for seven days. CI's temporary signer is not the locally installed Preview signer; no installable APK or signing material is uploaded.
 
 The owner requested **local-only CI on 13 October 2026**. The GitHub job is explicitly disabled for every event, including ready PRs, `master` pushes and manual dispatch. A skipped job is **not a passing validation**; local script results are the validation gate. No remote runner, token scope or billing-setting change is authorised. Remote execution requires a new explicit instruction.

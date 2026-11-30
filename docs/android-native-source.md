@@ -1,10 +1,10 @@
 # Android native runtime source
 
-The 0.6.6 Preview candidate uses prebuilt native payloads from youtubedl-android 0.18.1. The APK binaries match the upstream tag for ARM64, ARMv7 and x86-64. FFmpeg 7.1.1 was built with GPL and version 3 components enabled. The tagged wrapper supplies Kotlin source and general build guides. Its producing Termux revision, downstream patches and per-ABI package manifests remain unconfirmed. The upstream provenance request is open. The September 2025 Termux snapshot discussed there is an investigative lead. [Pinned wrapper](https://github.com/yausername/youtubedl-android/tree/d725d5c9a18c3a99a13ee0308bf78275dc310760) · [Provenance issue](https://github.com/yausername/youtubedl-android/issues/358) · [Upstream follow-up](https://github.com/yausername/youtubedl-android/issues/363#issuecomment-5498971934)
+Preview build 19 uses an in-app process runner, pinned CPython, FFmpeg, FFprobe and QuickJS, and the official yt-dlp zip. Earlier builds through build 18 used prebuilt native payloads from youtubedl-android 0.18.1. Their producing Termux revision and native dependency manifests remain unconfirmed. [Earlier wrapper provenance](https://github.com/yausername/youtubedl-android/issues/358)
 
-## Source-built candidate
+## Native inputs
 
-The least disruptive integration is to build the existing wrapper from its pinned Kotlin source and supply native payloads built from identified sources. Its existing API handles process lifetime, cancellation and extractor options. This path retains the wrapper's GPL integration and requires a compatible licence grant for the Android app. Replacing the wrapper would require equivalent process execution, progress and cancellation code. The MIT-licensed Chaquopy-based wrapper v2.0.2 supports ARM64 and x86-64 and omits options SnapTok uses to select one post, restrict live downloads and validate output. [Alternative wrapper build](https://github.com/ffmpegkit-maintained/yt-dlp-android/blob/v2.0.2/library/build.gradle) · [Argument mapping](https://github.com/ffmpegkit-maintained/yt-dlp-android/blob/v2.0.2/library/src/main/python/ytdlp_runner.py)
+Build 19 launches the executables installed by Android and extracts Python libraries into a version-specific private directory. The native launcher creates a separate process group for cancellation. FFmpeg works on local inputs, while yt-dlp handles network transfers with Android’s system certificates. Formats that require a network-enabled FFmpeg may be unavailable. The app licence is [GPL‑3.0-only](../LICENSE).
 
 | Component | Candidate source and integration evidence |
 |---|---|
@@ -16,17 +16,30 @@ The least disruptive integration is to build the existing wrapper from its pinne
 
 The tagged CPython Android toolchain script uses NDK `27.3.13750724` and Android API 24 by default. SnapTok requires API 29. The prototype uses that NDK with API 29. [Pinned CPython toolchain settings](https://github.com/python/cpython/blob/v3.14.10/Android/android-env.sh)
 
-## Component prototype
+## Build the Android runtime
 
-Run `sh scripts/build-android-native-components.sh NDK NEW_OUTPUT_DIRECTORY ABI` with an installed NDK and one of `arm64-v8a`, `armeabi-v7a` or `x86_64`. It checks the FFmpeg and QuickJS source archives by SHA-256 and saves the source archives, licences, FFmpeg configuration, toolchain details and binary hashes. FFmpeg’s 7.1.5 archive also verified against the release signing key. [Component build script](../scripts/build-android-native-components.sh) · [FFmpeg release verification](https://ffmpeg.org/download.html#releases)
+The scripts use NDK `27.3.13750724` and API 29. Run them from the repository root with a compatible macOS or Linux host, the Android SDK and Python 3 available. Use a new output directory for each build.
 
-The script cross-built FFmpeg, FFprobe and QuickJS for all three ABIs. Inspection confirmed the intended architecture, 16 KiB load-segment alignment, and dependencies limited to Android’s standard C, maths and dynamic-loader libraries. Runtime execution was checked on ARM64.
+```sh
+sdk="$PWD/work/toolchain/android-sdk"
+mkdir -p work/native-build/media work/native-build/python
+for abi in arm64-v8a armeabi-v7a x86_64; do
+  sh scripts/build-android-native-components.sh "$sdk/ndk/27.3.13750724" "work/native-build/media/$abi" "$abi"
+  sh scripts/build-android-python.sh "$sdk" "work/native-build/python/$abi" "$abi"
+done
+sh scripts/assemble-android-runtime.sh work/native-build/media work/native-build/python work/native-runtime
+sh scripts/build-local.sh :app:testDebugUnitTest :app:lintPreview :app:assemblePreview
+```
 
-On an Android 15 ARM64 emulator, a launcher built from `Py_BytesMain` ran the verified official CPython 3.14.10 package and SnapTok’s bundled yt-dlp. QuickJS evaluated a test expression. A local fixture went through yt-dlp and the new FFmpeg, merging separate H.264 and AAC streams into an MP4 that the new FFprobe verified. A separate local test converted the audio track to AAC. This prototype supports local processing and has a smaller set of formats and protocols than the current runtime. App integration, the full Python build across the supported ABIs, and in-app upgrade verification for the replacement runtime remain pending.
+The build scripts verify the pinned inputs and retain source archives, licences, configuration, toolchain details and output hashes. FFmpeg’s 7.1.5 archive was also verified against its release signing key. The assembler checks each staged manifest before copying assets into the APK input tree. Set `SNAPTOK_NATIVE_DIR` if you assemble the tree elsewhere. [Component build script](../scripts/build-android-native-components.sh) · [Python build script](../scripts/build-android-python.sh) · [FFmpeg release verification](https://ffmpeg.org/download.html#releases)
+
+Build checks cover FFmpeg, FFprobe, QuickJS and Python for all three APK architectures. Runtime execution on a device must also be checked for supported formats and upgrade behaviour.
+
+The standalone ARM64 proof ran the pinned Python and yt-dlp on Android 15, verified QuickJS, and used local FFmpeg to merge H.264 and AAC and extract an AAC track. The instrumented app checks use the same app runtime entry point for native startup and a synthetic merge.
 
 ## Build and release sequence
 
-1. Cross-build into a local scratch directory. Capture compiler and dependency versions, source checksums, patches, configure flags, licence texts, and the final executable and library hashes by ABI. Package from those build outputs and replace the prebuilt runtime dependencies. Include runtime notices and provide equivalent access to the corresponding source beside the release APK. [GPLv3 source distribution](https://www.gnu.org/licenses/gpl-3.0.en.html#section6)
+1. Assemble the APK and use `sh scripts/package-android-source.sh GIT_REVISION MEDIA_BUILD_ROOT PYTHON_BUILD_ROOT NEW_SOURCE_TARBALL` with the same input directories and exact Android source commit. Publish the corresponding-source tarball and notices beside the APK. [GPLv3 source distribution](https://www.gnu.org/licenses/gpl-3.0.en.html#section6)
 2. Keep `app.snaptok` and the installed Preview signing certificate. Set a build code higher than the existing Preview installations targeted by the feed. Test a fresh install and an in-place upgrade from the existing Preview. Include a device that has already extracted the old Python and FFmpeg payloads into app storage. Verify that the engine runs the replacement payloads and that the Library's saved media remains playable.
 3. Run unit tests, Preview lint and assembly, and the offline Android suite on a fresh disposable emulator. Verify extractor startup, cancellation, FFmpeg merge and audio extraction, and slideshow audio. Exercise the retained source routes using downloads authorised by the platform and the rights holder, or controlled fixtures. Inspect the final APKs for the intended ABIs, chosen payload hashes and notices.
 4. Verify the signed APK and matching source assets from the public GitHub release before publishing the Preview feed. Repeat the in-app update with a seeded Library against the public feed. [Preview update process](android-updates.md)

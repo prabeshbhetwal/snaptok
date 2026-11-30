@@ -6,6 +6,9 @@ plugins {
 }
 // Local CLI builds can keep generated binaries outside synchronised project folders.
 providers.environmentVariable("SNAPTOK_BUILD_DIR").orNull?.let { layout.buildDirectory.set(file(it)) }
+val nativeRuntimeDirectory = providers.environmentVariable("SNAPTOK_NATIVE_DIR").orNull?.let(::file)
+    ?: rootProject.file("work/native-runtime")
+val runtimeAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
 android {
     namespace = "app.snaptok"
     compileSdk = 35
@@ -13,16 +16,16 @@ android {
         applicationId = "app.snaptok"
         minSdk = 29
         targetSdk = 35
-        versionCode = 18
+        versionCode = 19
         versionName = "0.6.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
+        ndk { abiFilters += runtimeAbis }
     }
     splits {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a", "x86_64")
+            include(*runtimeAbis.toTypedArray())
             isUniversalApk = true
         }
     }
@@ -43,10 +46,27 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     packaging { jniLibs.useLegacyPackaging = true }
+    sourceSets["main"].assets.srcDir(nativeRuntimeDirectory.resolve("assets"))
+    sourceSets["main"].jniLibs.srcDir(nativeRuntimeDirectory.resolve("jniLibs"))
     sourceSets["androidTest"].assets.srcDir("$projectDir/schemas")
     testOptions { unitTests.isIncludeAndroidResources = true }
     lint { abortOnError = true }
 }
+val verifyPackagedRuntime = tasks.register("verifyPackagedRuntime") {
+    doLast {
+        for (abi in runtimeAbis) {
+            val files = listOf("libsnaptok_python.so", "libqjs.so", "libffmpeg.so", "libffprobe.so")
+                .map { nativeRuntimeDirectory.resolve("jniLibs/$abi/$it") } +
+                nativeRuntimeDirectory.resolve("assets/native-runtime/$abi/python.zip")
+            for (file in files) {
+                check(file.isFile && file.length() > 0) {
+                    "Missing native runtime asset $file. See docs/android-native-source.md."
+                }
+            }
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(verifyPackagedRuntime) }
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 // Variants share versioned Room schemas. Finish one exporter before another reads its file.
 tasks.matching { it.name == "kspPreviewKotlin" }.configureEach {
@@ -69,14 +89,9 @@ dependencies {
     implementation("androidx.room:room-ktx:2.7.1")
     ksp("androidx.room:room-compiler:2.7.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
-    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
-    implementation("io.github.junkfood02.youtubedl-android:ffmpeg:0.18.1")
     implementation("androidx.media3:media3-exoplayer:1.6.1")
     implementation("androidx.media3:media3-ui:1.6.1")
     implementation("androidx.media3:media3-transformer:1.6.1")
-    // Override old transitive versions from the Android extractor wrapper.
-    implementation("com.fasterxml.jackson.core:jackson-databind:2.18.3")
-    implementation("commons-io:commons-io:2.18.0")
     androidTestImplementation("androidx.room:room-testing:2.7.1")
     androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
     androidTestImplementation("androidx.test:runner:1.6.2")
