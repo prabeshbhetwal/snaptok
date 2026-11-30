@@ -1,5 +1,7 @@
 # SnapTok
 
+The original SnapTok Android app and its build tooling are licensed under [GPL‑3.0-only](LICENSE). Third-party components retain their own licences. This grant covers the Android project. [Third-party notices](THIRD_PARTY_NOTICES.md)
+
 ## About
 
 SnapTok is an Android app that saves videos and photo posts from TikTok and X to your phone's gallery. Share a post to SnapTok from the Android share sheet, or paste a link into the app, and the download runs on the device using bundled yt-dlp and FFmpeg. Instagram, YouTube, Facebook, Reddit and Twitch routes are in beta. There is no account, backend, analytics or advertising.
