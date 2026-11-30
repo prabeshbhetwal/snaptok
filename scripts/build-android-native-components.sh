@@ -56,7 +56,7 @@ mkdir "$scratch/ffmpeg" "$scratch/quickjs"
 tar -xJf ffmpeg-7.1.5.tar.xz -C "$scratch/ffmpeg" --strip-components 1
 tar -xJf quickjs-2025-04-26.tar.xz -C "$scratch/quickjs" --strip-components 1
 
-# This component build covers local media merge, remux and AAC extraction.
+# yt-dlp transfers media. FFmpeg processes the local files and can convert audio to AAC.
 (
     cd "$scratch/ffmpeg"
     case "$abi" in
@@ -67,13 +67,14 @@ tar -xJf quickjs-2025-04-26.tar.xz -C "$scratch/quickjs" --strip-components 1
     ./configure "$@" --enable-cross-compile --arch="$arch" --target-os=android \
         --cc="$compiler" --ar="$tools/llvm-ar" --nm="$tools/llvm-nm" \
         --strip="$tools/llvm-strip" --ranlib="$tools/llvm-ranlib" \
-        --disable-autodetect --disable-doc --disable-debug --disable-ffplay --disable-avdevice \
-        --disable-everything --enable-protocol=file --enable-demuxer=mov,matroska,mp3 \
-        --enable-muxer=mp4,mov,ipod --enable-decoder=aac,opus,mp3 --enable-encoder=aac \
-        --enable-parser=aac,h264,hevc,av1,opus --enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb \
-        --enable-filter=aresample,aformat,anull --extra-ldflags=-Wl,-z,max-page-size=16384
+        --disable-autodetect --disable-gpl --disable-version3 --disable-nonfree \
+        --disable-doc --disable-debug --disable-ffplay --disable-avdevice --disable-hwaccels \
+        --disable-network --disable-protocols --enable-protocol=file,pipe,fd,crypto,data,concat,concatf,subfile,cache \
+        --disable-encoders --enable-encoder=aac \
+        --disable-filters --enable-filter=aresample,aformat,anull,atrim,format,null,trim \
+        --extra-ldflags=-Wl,-z,max-page-size=16384
     make -j2 ffmpeg ffprobe
-    cp ffmpeg ffprobe ffbuild/config.mak "$output/"
+    cp ffmpeg ffprobe ffbuild/config.mak config.h config_components.h "$output/"
     cp COPYING.LGPLv2.1 "$output/FFmpeg-LGPL-2.1.txt"
     cp LICENSE.md "$output/FFmpeg-LICENSE.md"
 )
@@ -91,6 +92,6 @@ printf 'ABI=%s\nAPI=29\nNDK=%s\nHOST=%s\n' "$abi" "$version" "$host" > build-tar
 "$compiler" --version > compiler.txt
 "$tools/llvm-readelf" -h -l -d ffmpeg ffprobe qjs > elf-report.txt
 checksum ffmpeg ffprobe qjs ffmpeg-7.1.5.tar.xz quickjs-2025-04-26.tar.xz \
-    FFmpeg-LGPL-2.1.txt FFmpeg-LICENSE.md QuickJS-LICENSE.txt config.mak \
+    FFmpeg-LGPL-2.1.txt FFmpeg-LICENSE.md QuickJS-LICENSE.txt config.mak config.h config_components.h \
     build-target.txt compiler.txt elf-report.txt > SHA256SUMS
 checksum -c SHA256SUMS

@@ -45,6 +45,8 @@ Customise **size (48–80 dp)** and **visibility (25–100%)** in Settings. Drag
 
 Open this directory in Android Studio, use JDK 17, and install SDK 35 / Build Tools 35.0.0. The checked-in Gradle wrapper pins Gradle 8.11.1 and its distribution SHA-256.
 
+Prepare the pinned Android native inputs before building the APK. [Native build and assembly](docs/android-native-source.md)
+
 ```sh
 ./gradlew :app:testDebugUnitTest :app:lintPreview :app:assemblePreview
 ```
@@ -58,7 +60,7 @@ S24 Ultra APK: `app/build/outputs/apk/preview/app-arm64-v8a-preview.apk`. A univ
 - Kotlin + Jetpack Compose: home, manual input, status cards and settings.
 - Room: source URL, status, retries and published media URI.
 - WorkManager: durable unique requests, connectivity constraint, expedited start when quota allows and foreground download notification.
-- youtubedl-android 0.18.1: bundled on-device Python/yt-dlp. No paid API or backend.
+- On-device yt-dlp, Python, FFmpeg and QuickJS. No paid API or backend.
 - MediaStore: default gallery publication uses `IS_PENDING`. Custom folders use a persisted SAF grant, verified temporary file and final rename; neither needs broad storage access.
 
 Both entry points use the same queue. Tracking parameters are removed from ordinary post URLs. Identical URL/quality/destination requests are deduplicated; choosing another quality or folder permits another copy. Different short-link aliases may still produce duplicate saves because canonical video identity is not known at enqueue time. Retry is manual for failed/cancelled jobs and automatic up to three attempts for temporary errors. Force-stop and manufacturer power restrictions can delay work; reopen SnapTok to reconcile incomplete jobs.
@@ -75,7 +77,7 @@ Incomplete transfers use app-private cache so retries can reuse partial data. An
 
 A separate local iOS implementation remains paused and is outside this Android source update. The [photo-post validation record](docs/v0.5-photo-posts.md) records historical Android and iOS checks; physical iPhone testing remains outstanding.
 
-**Android 0.6.6 / build 18 Preview candidate** adds media verification, a refreshed video engine, photo-post adapters and live provider checks.
+**Android 0.6.6 Preview** adds media verification, photo-post adapters and expanded link support. Build 19 replaces the prebuilt extractor runtime from build 18 with pinned, documented components.
 
 **Android 0.6.5 / build 17 Preview candidate** puts paste and download first, keeps one-off photo choices with their request, shows download recovery actions and makes platform defaults editable. See the [Android design notes](docs/android-design.md) for screen patterns and verification.
 
@@ -105,4 +107,4 @@ See [v0.4 changes](docs/v0.4-changes.md) for the folder and notification behavio
 
 ## Documentation and licence
 
-Read `docs/design.md`, `docs/implementation-plan.md`, `docs/device-test-plan.md` and `THIRD_PARTY_NOTICES.md`. The extractor library is GPL-3.0; distribution needs licence and corresponding-source compliance. No release signing, store upload, production policy approval or universal extraction guarantee is included. Target SDK and native-library 16 KB compatibility need review before public release.
+See the [design](docs/design.md), [device test plan](docs/device-test-plan.md) and [third-party notices](THIRD_PARTY_NOTICES.md) for implementation, validation and distribution details.

@@ -4,9 +4,6 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.test.platform.app.InstrumentationRegistry
 import app.snaptok.core.VideoQuality
-import com.yausername.ffmpeg.FFmpeg
-import com.yausername.youtubedl_android.YoutubeDL
-import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,16 +20,17 @@ class MediaPipelineTest {
         val root = File(context.cacheDir, "merge-fixture").apply { mkdirs() }
         try {
             for (name in listOf("video-only.mp4", "audio-only.m4a")) instrument.context.assets.open(name).use { input -> File(root,name).outputStream().use { input.copyTo(it) } }
-            YoutubeDL.init(context); FFmpeg.init(context)
             val info = JSONObject().put("id", "fixture").put("title", "Merge fixture").put("extractor", "generic").put("extractor_key", "Generic")
                 .put("formats", JSONArray().put(JSONObject().put("format_id", "video").put("url", File(root,"video-only.mp4").toURI().toString()).put("ext", "mp4").put("vcodec", "avc1").put("acodec", "none").put("width",320).put("height",240))
                     .put(JSONObject().put("format_id", "audio").put("url",File(root,"audio-only.m4a").toURI().toString()).put("ext","m4a").put("vcodec","none").put("acodec","aac")))
             val metadata = File(root, "info.json").apply { writeText(info.toString()) }
             val output = File(root,"merged.mp4")
-            val request = YoutubeDLRequest(emptyList<String>()).addOption("--load-info-json",metadata.absolutePath).addOption("--enable-file-urls")
-                .addOption("-f",VideoQuality.selector()).addOption("--merge-output-format","mp4").addOption("-o",output.absolutePath)
-            val response = YoutubeDL.execute(request, "merge-fixture", null)
-            verifyNativeOutput(output, audioOnly = false, maxBytes = 10_000_000, metadata = info, extractorOutput = response.out)
+            val arguments = listOf(
+                "--load-info-json", metadata.absolutePath, "--enable-file-urls", "-f", VideoQuality.selector(),
+                "--merge-output-format", "mp4", "-o", output.absolutePath,
+            )
+            val stdout = NativeExtractor(context).execute(arguments)
+            verifyNativeOutput(output, audioOnly = false, maxBytes = 10_000_000, metadata = info, extractorOutput = stdout)
             MediaMetadataRetriever().use { media -> media.setDataSource(output.absolutePath)
                 assertEquals("yes",media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO))
                 assertEquals("yes",media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO))

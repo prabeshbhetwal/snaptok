@@ -19,4 +19,4 @@ On 1 December 2026, build 17 ran the in-app update flow on a disposable Android 
 
 The public GitHub asset and feed are pending the final native build and matching source and notices. The original Android code is licensed under [GPL‑3.0-only](../LICENSE). [Native runtime audit](../THIRD_PARTY_NOTICES.md)
 
-Source compatibility and download permission are separate checks. When deciding which routes to ship in a public build, verify that the applicable platform terms or permission cover SnapTok's automated method. For other routes, use the provider's own download or export tool. The app's authorised-use notice explains the user's responsibility for the content. [Authorised use and Android privacy](android-terms.md)
+Verify that the applicable platform terms or approval cover the automated method before enabling a public route. For other routes, use the provider's own download or export tool. The authorised-use notice explains the user's responsibility for the content. [Platform review](android-platform-permissions.md) · [Authorised use and Android privacy](android-terms.md)

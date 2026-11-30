@@ -6,11 +6,6 @@ import app.snaptok.core.DownloadDiagnostics
 import app.snaptok.core.VideoQuality
 import app.snaptok.core.AvailableQualities
 import app.snaptok.core.MediaChoice
-import com.yausername.ffmpeg.FFmpeg
-import java.util.UUID
-import com.yausername.youtubedl_android.YoutubeDL
-import com.yausername.youtubedl_android.YoutubeDLException
-import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -35,6 +30,7 @@ data class DownloadedVideo(val file: File, val title: String, val creator: Strin
 }
 
 class YtDlpEngine(private val context: Context) : DownloadEngine {
+    private val extractor = NativeExtractor(context)
     private val mutex = Mutex()
     // "Check post" only reads metadata, so it must not queue behind an hour-long download.
     private val inspectMutex = Mutex()
@@ -52,7 +48,7 @@ class YtDlpEngine(private val context: Context) : DownloadEngine {
         withTimeout(PHOTO_TIMEOUT_MS) { photoDownloader.downloadIfPhoto(job, directory, progress) }?.let { return@withLock it }
         try {
             downloadStandard(job, directory, progress)
-        } catch (error: YoutubeDLException) {
+        } catch (error: NativeExtractorException) {
             currentCoroutineContext().ensureActive()
             val source = nativeAlbumFallback(job, error.message) ?: throw error
             downloadSocialAlbum(photoDownloader, source, job, directory, progress) ?: throw error
@@ -77,42 +73,26 @@ class YtDlpEngine(private val context: Context) : DownloadEngine {
 
     private suspend fun downloadStandard(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo =
         withTimeout(60 * 60 * 1000L) { runInterruptible(Dispatchers.IO) {
-            BundledExtractor.initialize(context)
-            FFmpeg.init(context)
             check(context.cacheDir.usableSpace > 16 * 1024 * 1024) { "No space left for staging" }
             check(directory.isDirectory || directory.mkdirs()) { "Could not create download folder" }
             clearPreviousNativeOutput(directory)
-            val request = publicPostRequest(job.url).apply {
-                addOption("--no-playlist")
-                addOption("--match-filter", "!is_live")
-                addOption("--playlist-items", job.itemIndex.toString())
-                addOption("--no-mtime")
-                addOption("--newline")
-                addOption("--socket-timeout", 20)
-                addOption("--retries", 2)
-                addOption("--fragment-retries", 2)
-                addOption("--max-filesize", "${job.maxSizeMb}M")
-                addOption("--write-info-json")
-                addOption("--no-write-playlist-metafiles")
+            val request = buildList {
+                addAll(listOf("--no-playlist", "--match-filter", "!is_live", "--playlist-items", job.itemIndex.toString()))
+                addAll(listOf("--no-mtime", "--newline", "--socket-timeout", "20", "--retries", "2", "--fragment-retries", "2"))
+                addAll(listOf("--downloader", "native", "--max-filesize", "${job.maxSizeMb}M", "--write-info-json", "--no-write-playlist-metafiles"))
                 if (job.audioOnly) {
-                    addOption("-f", "bestaudio/best")
-                    addOption("--extract-audio")
-                    addOption("--audio-format", "m4a")
+                    addAll(listOf("-f", "bestaudio/best", "--extract-audio", "--audio-format", "m4a"))
                 } else {
-                    addOption("-f", VideoQuality.selector())
-                    addOption("--merge-output-format", "mp4")
-                    addOption("--remux-video", "mp4")
+                    addAll(listOf("-f", VideoQuality.selector(), "--merge-output-format", "mp4", "--remux-video", "mp4"))
                 }
-                val quickjs = File(context.applicationInfo.nativeLibraryDir, "libqjs.so")
-                if (quickjs.isFile) addOption("--js-runtimes", "quickjs:${quickjs.absolutePath}")
-                VideoQuality.sort(job.qualityHeight)?.let { addOption("-S", it) }
-                addOption("-o", File(directory, "video.%(ext)s").absolutePath)
+                VideoQuality.sort(job.qualityHeight)?.let { addAll(listOf("-S", it)) }
+                addAll(listOf("-o", File(directory, "video.%(ext)s").absolutePath, "--", job.url))
             }
-            val response = YoutubeDL.execute(request, job.id) { value, _, _ -> progress(value.toInt().coerceIn(0, 100)) }
+            val output = extractor.execute(request, progress)
             val file = File(directory, if (job.audioOnly) "video.m4a" else "video.mp4")
             val info = File(directory, "video.info.json")
             val metadata = runCatching { JSONObject(info.readText()) }.getOrNull()
-            verifyNativeOutput(file, job.audioOnly, job.maxSizeMb.toLong() * 1024 * 1024, metadata, response.out)
+            verifyNativeOutput(file, job.audioOnly, job.maxSizeMb.toLong() * 1024 * 1024, metadata, output)
             val title = metadata?.optString("title")?.takeUnless { it == "null" }?.take(160).orEmpty().ifBlank { "Video" }
             DownloadedVideo(file, title, metadata?.optString("uploader")?.takeUnless { it == "null" }.orEmpty().take(200), metadata?.optString("description")?.takeUnless { it == "null" }.orEmpty().take(4000),
                 metadata?.let { info ->
@@ -124,16 +104,11 @@ class YtDlpEngine(private val context: Context) : DownloadEngine {
 
     suspend fun inspect(url: String): AvailableQualities = inspectMutex.withLock {
         withTimeout(90_000L) { runInterruptible(Dispatchers.IO) {
-            BundledExtractor.initialize(context)
-            val request = publicPostRequest(url).apply {
-                addOption("--dump-single-json")
-                addOption("--skip-download")
-                addOption("--no-playlist")
-                addOption("--playlist-end", "50")
-                addOption("--socket-timeout", 20)
-                addOption("--retries", 1)
-            }
-            val info = JSONObject(YoutubeDL.execute(request, "inspect-${UUID.randomUUID()}", null).out)
+            val request = listOf(
+                "--dump-single-json", "--skip-download", "--no-playlist", "--playlist-end", "50",
+                "--socket-timeout", "20", "--retries", "1", "--", url,
+            )
+            val info = JSONObject(extractor.execute(request))
             val video = info.optJSONArray("entries")?.optJSONObject(0) ?: info
             val formats = video.optJSONArray("formats")
             val available = (0 until (formats?.length() ?: 0)).map { index ->
@@ -150,20 +125,12 @@ class YtDlpEngine(private val context: Context) : DownloadEngine {
     }
 
     suspend fun update(): String = mutex.withLock {
-        runInterruptible(Dispatchers.IO) {
-            BundledExtractor.initialize(context)
-            YoutubeDL.updateYoutubeDL(context, YoutubeDL.UpdateChannel.STABLE)
-            YoutubeDL.versionName(context) ?: "Latest stable engine"
+        inspectMutex.withLock {
+            withTimeout(120_000L) { runInterruptible(Dispatchers.IO) { extractor.update() } }
         }
     }
-    override fun isStale() = DownloadDiagnostics.isStale(YoutubeDL.versionName(context) ?: BundledExtractor.VERSION, java.time.LocalDate.now())
-    fun version(): String = YoutubeDL.versionName(context) ?: "Bundled · ${BundledExtractor.VERSION}"
-
-    private fun publicPostRequest(url: String) = YoutubeDLRequest(url).apply {
-        addOption("--ignore-config")
-        addOption("--no-plugin-dirs")
-        addOption("--no-allow-unplayable-formats")
-    }
+    override fun isStale() = DownloadDiagnostics.isStale(extractor.version(), java.time.LocalDate.now())
+    fun version(): String = extractor.version().let { if (it == BundledExtractor.VERSION) "Bundled · $it" else it }
 
     private companion object { const val PHOTO_TIMEOUT_MS = 10 * 60 * 1_000L }
 }
