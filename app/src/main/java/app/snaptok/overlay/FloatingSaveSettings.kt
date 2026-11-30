@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -45,6 +46,7 @@ fun FloatingSaveSettings() {
         else Toast.makeText(context, "Allow Appear on top to use the floating Save button.", Toast.LENGTH_LONG).show()
     }
     SettingCard("Floating Save button") {
+        Text(stringResource(R.string.download_use_notice), style = MaterialTheme.typography.bodySmall)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(if (active) "Button is on" else "Button is off", Modifier.weight(1f))
             Switch(modifier = Modifier.semantics { contentDescription = "Floating Save button" }, checked = active, onCheckedChange = { enabled ->

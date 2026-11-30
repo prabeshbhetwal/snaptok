@@ -82,7 +82,7 @@ class YtDlpEngine(private val context: Context) : DownloadEngine {
             check(context.cacheDir.usableSpace > 16 * 1024 * 1024) { "No space left for staging" }
             check(directory.isDirectory || directory.mkdirs()) { "Could not create download folder" }
             clearPreviousNativeOutput(directory)
-            val request = YoutubeDLRequest(job.url).apply {
+            val request = publicPostRequest(job.url).apply {
                 addOption("--no-playlist")
                 addOption("--match-filter", "!is_live")
                 addOption("--playlist-items", job.itemIndex.toString())
@@ -125,7 +125,7 @@ class YtDlpEngine(private val context: Context) : DownloadEngine {
     suspend fun inspect(url: String): AvailableQualities = inspectMutex.withLock {
         withTimeout(90_000L) { runInterruptible(Dispatchers.IO) {
             BundledExtractor.initialize(context)
-            val request = YoutubeDLRequest(url).apply {
+            val request = publicPostRequest(url).apply {
                 addOption("--dump-single-json")
                 addOption("--skip-download")
                 addOption("--no-playlist")
@@ -158,6 +158,12 @@ class YtDlpEngine(private val context: Context) : DownloadEngine {
     }
     override fun isStale() = DownloadDiagnostics.isStale(YoutubeDL.versionName(context) ?: BundledExtractor.VERSION, java.time.LocalDate.now())
     fun version(): String = YoutubeDL.versionName(context) ?: "Bundled · ${BundledExtractor.VERSION}"
+
+    private fun publicPostRequest(url: String) = YoutubeDLRequest(url).apply {
+        addOption("--ignore-config")
+        addOption("--no-plugin-dirs")
+        addOption("--no-allow-unplayable-formats")
+    }
 
     private companion object { const val PHOTO_TIMEOUT_MS = 10 * 60 * 1_000L }
 }

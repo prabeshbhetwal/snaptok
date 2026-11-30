@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
@@ -29,6 +30,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.snaptok.R
 import app.snaptok.core.VideoLink
 import app.snaptok.core.canContainPhotoPost
 import app.snaptok.core.VideoQuality
@@ -260,6 +262,7 @@ private fun SaveForm(
             item("save-input") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     PageHeading(title = "Save a post")
+                    SettingsDetail(stringResource(R.string.download_use_notice))
                     OutlinedTextField(
                         value = text,
                         onValueChange = onChange,

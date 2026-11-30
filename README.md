@@ -17,6 +17,8 @@ Built for Android 10+. The first target phone is a Samsung Galaxy S24 Ultra.
 
 ## How to use
 
+Only download, edit or share content you are legally allowed to use. Follow applicable law and the source platform’s terms. [Authorised use and Android privacy](docs/android-terms.md)
+
 1. Install the v0.6.6 ARM64 preview APK over the existing personal build to retain the existing app data.
 2. Open Settings to choose a default quality, destination folder and notification preferences. Android notification permission is also required for system alerts.
 3. In a supported app, choose **Share**, then **SnapTok** (possibly under **More**). The request is queued using your saved preferences; no second Download tap is required.
@@ -63,7 +65,7 @@ The share target acknowledges **queued**, not **saved**. Only a validated, publi
 
 ## Privacy
 
-No analytics, account, adverts, clipboard monitoring or backend. Links, staging files and job history stay on-device. Extraction contacts the supported platforms and their media hosts. If you choose a cloud folder provider, that provider receives the saved file. App update checks and engine updates contact GitHub when you ask. Android backup is disabled. Uninstalling removes private app data; published gallery videos remain.
+SnapTok processes downloads on-device and has no account, ads or analytics. See how links, files and permissions are handled. [Android privacy notice](docs/android-terms.md#android-privacy-notice)
 
 Incomplete transfers use app-private cache so retries can reuse partial data. Android may reclaim cache; a retry then downloads the file again. Clearing Android app cache removes these temporary files without removing gallery videos.
 

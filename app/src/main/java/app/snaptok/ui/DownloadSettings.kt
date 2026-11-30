@@ -1,14 +1,18 @@
 package app.snaptok.ui
 
+import android.content.ActivityNotFoundException
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.snaptok.BuildConfig
+import app.snaptok.R
 import app.snaptok.core.VideoQuality
 import app.snaptok.data.DownloadOptions
 import app.snaptok.data.DownloadSettings
@@ -64,11 +68,22 @@ internal fun LazyListScope.settingsItems(
     item { DownloadEngineCard(engine, updating) { model.updateEngine() } }
     advancedSettingsItems(model, settings, presets, editPlatform)
     item {
+        val uriHandler = LocalUriHandler.current
         SettingCard("Privacy & supported links") {
             Text("Public videos from TikTok, X, Instagram, YouTube, Facebook and Reddit, plus Twitch clips and recorded videos. Photo posts can produce slideshows on TikTok, X, Instagram and YouTube when the complete image sequence is available.")
             SettingsDetail("Private or login-required posts, Stories and live streams are unavailable. Instagram can limit public access.")
             SettingsDetail("Shared posts save the first video unless an X link selects a specific video. Use Check post to choose several.")
             SettingsDetail("Downloads connect to their source. SnapTok reads the clipboard after a Paste or floating Save tap. Update checks contact GitHub. SnapTok has no account, ads or analytics.")
+            SettingsDetail(stringResource(R.string.download_use_notice))
+            TextButton(onClick = {
+                try {
+                    uriHandler.openUri("https://github.com/prabeshbhetwal/snaptok/blob/master/docs/android-terms.md")
+                } catch (_: ActivityNotFoundException) {
+                    model.notify("Android could not open the usage and privacy notice.")
+                } catch (_: IllegalArgumentException) {
+                    model.notify("Android could not open the usage and privacy notice.")
+                }
+            }) { Text("Usage and privacy notice") }
         }
     }
     if (BuildConfig.BUILD_TYPE != "preview") item { Text("SnapTok ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelMedium) }

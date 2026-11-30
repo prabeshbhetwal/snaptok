@@ -10,8 +10,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import app.snaptok.R
 import app.snaptok.SnapTokApplication
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -28,7 +30,10 @@ class ShareActivity : ComponentActivity() {
                             Text("SnapTok", style = MaterialTheme.typography.titleLarge)
                             Text(error.value ?: "Adding to your download queue…")
                             if (error.value != null) TextButton(onClick = { finish() }) { Text("Back") }
-                            else LinearProgressIndicator(Modifier.fillMaxWidth())
+                            else {
+                                Text(stringResource(R.string.download_use_notice), style = MaterialTheme.typography.bodySmall)
+                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                            }
                         }
                     }
                 }
