@@ -121,7 +121,7 @@ internal class NativeExtractor(private val context: Context) {
     private fun run(payload: File, arguments: List<String>, progress: (Int) -> Unit = {}): String {
         val command = listOf(
             python.absolutePath, payload.absolutePath,
-            "--ignore-config", "--no-plugin-dirs", "--no-allow-unplayable-formats", "--no-color",
+            "--ignore-config", "--no-plugin-dirs", "--no-allow-unplayable-formats", "--no-cache-dir", "--no-color",
             "--ffmpeg-location", ffmpeg.absolutePath, "--js-runtimes", "quickjs:${quickjs.absolutePath}",
         ) + arguments
         val builder = ProcessBuilder(command).directory(runtimeDirectory)
