@@ -9,6 +9,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 const val DEFAULT_DESTINATION = "Gallery · Movies/SnapTok"
+val DOWNLOAD_PLATFORMS = listOf("TikTok", "X", "Instagram", "YouTube", "Facebook", "Reddit", "Twitch")
+val DOWNLOAD_SIZE_LIMITS = listOf(50, 100, 250, 500, 1024, 2048, 4096)
+
+data class PlatformPreset(val qualityHeight: Int, val destinationTreeUri: String?, val destinationLabel: String)
 
 data class DownloadOptions(
     val qualityHeight: Int = 0,
@@ -23,6 +27,11 @@ data class DownloadOptions(
     val slideSeconds: Int = 3,
     val slideMusic: Boolean = true
 )
+
+internal fun DownloadOptions.withPlatformPreset(preset: PlatformPreset?): DownloadOptions = if (preset == null) this
+else copy(qualityHeight = preset.qualityHeight, destinationTreeUri = preset.destinationTreeUri,
+    destinationLabel = preset.destinationLabel)
+
 data class DownloadSettings(
     val options: DownloadOptions = DownloadOptions(),
     val notificationsEnabled: Boolean = true,
@@ -45,20 +54,46 @@ class DownloadPreferences(context: Context) {
         prefs.getBoolean("completion", true), prefs.getBoolean("errors", true), prefs.getString("theme", "system") ?: "system", prefs.getBoolean("grid", false), prefs.getBoolean("reduceMotion", false)
     ))
     val state = mutable.asStateFlow()
+    private val presets = MutableStateFlow(DOWNLOAD_PLATFORMS.mapNotNull { platform ->
+        if (!prefs.getBoolean("override-$platform", false)) null
+        else platform to PlatformPreset(
+            prefs.getInt("quality-$platform", mutable.value.options.qualityHeight),
+            prefs.getString("tree-$platform", null),
+            prefs.getString("folder-$platform", DEFAULT_DESTINATION) ?: DEFAULT_DESTINATION
+        )
+    }.toMap())
+    val platformPresets = presets.asStateFlow()
+
     fun snapshot() = state.value
     fun optionsFor(url: String): DownloadOptions {
         val platform = app.snaptok.core.videoPlatform(url)
-        val base = snapshot().options
-        if (!prefs.getBoolean("override-$platform", false)) return base
-        return base.copy(qualityHeight = prefs.getInt("quality-$platform", base.qualityHeight),
-            destinationTreeUri = prefs.getString("tree-$platform", null),
-            destinationLabel = prefs.getString("folder-$platform", DEFAULT_DESTINATION) ?: DEFAULT_DESTINATION)
+        return snapshot().options.withPlatformPreset(presets.value[platform])
     }
-    fun platformOverride(platform: String) = prefs.getBoolean("override-$platform", false)
-    fun savePlatform(platform: String, enabled: Boolean) {
-        val value = snapshot().options
-        check(prefs.edit().putBoolean("override-$platform", enabled).putInt("quality-$platform", value.qualityHeight)
-            .putString("tree-$platform", value.destinationTreeUri).putString("folder-$platform", value.destinationLabel).commit())
+    suspend fun savePlatform(platform: String, enabled: Boolean) = lock.withLock {
+        storePlatform(platform, if (enabled) defaultPreset() else null)
+    }
+
+    suspend fun updatePlatform(platform: String, transform: (PlatformPreset) -> PlatformPreset) = lock.withLock {
+        storePlatform(platform, transform(presets.value[platform] ?: defaultPreset()))
+    }
+
+    private fun defaultPreset() = mutable.value.options.let {
+        PlatformPreset(it.qualityHeight, it.destinationTreeUri, it.destinationLabel)
+    }
+
+    private suspend fun storePlatform(platform: String, preset: PlatformPreset?) {
+        require(platform in DOWNLOAD_PLATFORMS) { "Unsupported download platform" }
+        withContext(Dispatchers.IO) {
+            val edit = prefs.edit().putBoolean("override-$platform", preset != null)
+            if (preset == null) {
+                edit.remove("quality-$platform").remove("tree-$platform").remove("folder-$platform")
+            } else {
+                edit.putInt("quality-$platform", preset.qualityHeight).putString("tree-$platform", preset.destinationTreeUri)
+                    .putString("folder-$platform", preset.destinationLabel)
+            }
+            check(edit.commit())
+            presets.value = if (preset == null) presets.value - platform else presets.value + (platform to preset)
+        }
     }
 
     suspend fun update(transform: (DownloadSettings) -> DownloadSettings) = lock.withLock {
@@ -71,8 +106,8 @@ class DownloadPreferences(context: Context) {
                 .putString("photoMode", value.options.photoMode).putInt("slideSeconds", value.options.slideSeconds).putBoolean("slideMusic", value.options.slideMusic)
                 .putString("theme", value.theme).putBoolean("grid", value.grid).putBoolean("reduceMotion", value.reduceMotion)
                 .putBoolean("completion", value.showCompletion).putBoolean("errors", value.showErrors).commit())
+            mutable.value = value
         }
-        mutable.value = value
     }
 }
 

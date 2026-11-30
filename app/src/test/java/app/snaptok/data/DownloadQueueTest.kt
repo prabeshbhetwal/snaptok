@@ -140,6 +140,65 @@ class DownloadQueueTest {
         assertEquals(250,dao.get(id)!!.maxSizeMb);assertTrue(dao.get(id)!!.charging)
         assertEquals(1,dao.incomplete().size)
     }
+    @Test fun folderRecoveryKeepsTheJobAndItsOriginalOptions() = runBlocking {
+        val original = DownloadOptions(720, "content://test/tree/old", "Old folder", unmetered = true,
+            charging = true, maxSizeMb = 250, itemIndex = 3, photoMode = "both", slideSeconds = 6, slideMusic = false)
+        queue.enqueue(URL, original)
+        val id = dao.incomplete().single().id
+        dao.start(id, 2)
+        dao.failed(id, JobStatus.FAILED, "Folder access was revoked.")
+        val failed = dao.get(id)!!
+        val newFolder = original.copy(destinationTreeUri = "content://test/tree/new", destinationLabel = "New folder")
+
+        assertEquals("Queued again", queue.retryWithFolder(id, newFolder.destinationTreeUri, newFolder.destinationLabel))
+
+        assertEquals(failed.copy(status = JobStatus.QUEUED, progress = 0, attempts = 0, error = null,
+            destinationTreeUri = newFolder.destinationTreeUri, destinationLabel = newFolder.destinationLabel,
+            requestKey = downloadRequestKey(URL, newFolder)), dao.get(id))
+        assertEquals(listOf(id, id), scheduler.jobs)
+        assertTrue(scheduler.replaced)
+        assertEquals("Already queued", queue.enqueue(URL, newFolder))
+        assertEquals(1, dao.all().size)
+    }
+    @Test fun sizeRecoveryOnlyChangesTheLimitOnTheSameJob() = runBlocking {
+        queue.enqueue(URL, DownloadOptions(maxSizeMb = 50, itemIndex = 2, audioOnly = true, charging = true))
+        val id = dao.incomplete().single().id
+        dao.failed(id, JobStatus.FAILED, "This download exceeds its file size limit.")
+        val failed = dao.get(id)!!
+
+        assertEquals("Queued again", queue.retryWithSizeLimit(id, 250))
+
+        assertEquals(failed.copy(status = JobStatus.QUEUED, error = null, maxSizeMb = 250), dao.get(id))
+        assertEquals(listOf(id, id), scheduler.jobs)
+        assertEquals(1, dao.all().size)
+    }
+
+    @Test fun explicitSilentRetryKeepsTheAlbumAndOtherSettings() = runBlocking {
+        val options = DownloadOptions(qualityHeight = 720, photoMode = "both", slideSeconds = 5, slideMusic = true, charging = true)
+        queue.enqueue(URL, options)
+        val id = dao.incomplete().single().id
+        dao.failed(id, JobStatus.FAILED, "This post has no accessible music.")
+        val before = dao.get(id)!!
+        queue.retryWithoutMusic(id)
+        assertEquals(before.copy(status = JobStatus.QUEUED, error = null, slideMusic = false,
+            requestKey = downloadRequestKey(URL, options.copy(slideMusic = false))), dao.get(id))
+    }
+    @Test fun recoveryLeavesConflictingAndPartialJobsUntouched() = runBlocking {
+        queue.enqueue(URL, DownloadOptions(destinationTreeUri = "content://test/tree/old"))
+        val id = dao.incomplete().single().id
+        dao.failed(id, JobStatus.FAILED, "Folder access was revoked.")
+        queue.enqueue(URL, DownloadOptions(destinationTreeUri = "content://test/tree/existing"))
+        val failed = dao.get(id)!!
+        try { queue.retryWithFolder(id, "content://test/tree/existing", "Existing"); fail("Duplicate destination accepted") }
+        catch (_: IllegalArgumentException) { }
+        assertEquals(failed, dao.get(id))
+        dao.outputs(id, encodeOutputs(listOf(MediaOutput("content://test/file", "video/mp4", "Partial"))))
+        val partial = dao.get(id)!!
+        try { queue.retryWithSizeLimit(id, 2048); fail("Partial output was ignored") }
+        catch (_: IllegalArgumentException) { }
+        assertEquals(partial, dao.get(id))
+        assertEquals(2, scheduler.jobs.size)
+    }
     private class FakeScheduler : DownloadScheduler {
         val jobs = mutableListOf<String>()
         val cancelled = mutableListOf<String>()

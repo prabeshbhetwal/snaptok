@@ -16,6 +16,29 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.io.FileNotFoundException
+import java.io.DataInputStream
+import java.io.File
+
+internal fun ContentResolver.matchesPublishedFile(uri: Uri, staged: File): Boolean {
+    if (!staged.isFile || staged.length() == 0L) return false
+    return try {
+        openInputStream(uri)?.use { input ->
+            val existing = DataInputStream(input)
+            staged.inputStream().use { source ->
+                val left = ByteArray(65536)
+                val right = ByteArray(left.size)
+                while (true) {
+                    val count = source.read(left)
+                    if (count < 0) break
+                    existing.readFully(right, 0, count)
+                    if (!left.contentEquals(right)) return false
+                }
+                existing.read() == -1
+            }
+        } ?: false
+    } catch (_: IOException) { false }
+    catch (_: SecurityException) { false }
+}
 
 interface VideoPublisher {
     suspend fun publish(job: DownloadJob, video: DownloadedVideo): String
@@ -93,7 +116,10 @@ class GalleryPublisher(private val context: Context) : VideoPublisher {
         resolver.query(queryUri, arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.IS_PENDING), query, null)?.use { cursor ->
             if (cursor.moveToFirst()) {
                 val uri = Uri.withAppendedPath(collection, cursor.getLong(0).toString())
-                if (cursor.getInt(1) == 0) return@withContext uri.toString()
+                if (cursor.getInt(1) == 0) {
+                    if (resolver.matchesPublishedFile(uri, video.file)) return@withContext uri.toString()
+                    throw DestinationUnavailableException("A conflicting file already exists in the selected folder. Choose another folder and download again.")
+                }
                 resolver.delete(uri, null, null)
             }
         }

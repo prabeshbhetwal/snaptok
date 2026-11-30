@@ -63,6 +63,23 @@ class DownloadWorkerTest {
         worker(2).execute(db.downloads(), engine(IOException("Connection reset")), publisher, false)
         assertEquals(JobStatus.FAILED, db.downloads().get(job.id)!!.status)
     }
+    @Test fun temporarilyUnavailableSourceSavesOnAutomaticRetry() = runBlocking {
+        val dao = db.downloads()
+        val unavailable = IOException("Unable to download webpage: HTTP Error 503: Service Unavailable")
+
+        assertEquals(ListenableWorker.Result.retry(), worker().execute(dao, engine(unavailable), publisher, false))
+        val retrying = dao.get(job.id)!!
+        assertEquals(JobStatus.RETRYING, retrying.status)
+        assertEquals(1, retrying.attempts)
+        assertNull(retrying.mediaUri)
+
+        assertEquals(ListenableWorker.Result.success(), worker(1).execute(dao, engine(), publisher, false))
+        val saved = dao.get(job.id)!!
+        assertEquals(JobStatus.SAVED, saved.status)
+        assertEquals(2, saved.attempts)
+        assertEquals("content://media/external/video/media/1", saved.mediaUri)
+        assertNull(saved.error)
+    }
     @Test fun permanentFailureDoesNotRetry() = runBlocking {
         assertEquals(ListenableWorker.Result.success(), worker().execute(db.downloads(), engine(IOException("Video is private")), publisher, false))
         assertEquals(JobStatus.FAILED, db.downloads().get(job.id)!!.status)
@@ -201,7 +218,7 @@ class DownloadWorkerTest {
             }
             val aliasEngine = object : DownloadEngine {
                 override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit) =
-                    DownloadedVideo(File(directory, "video.mp4"), "Alias", sourceId = source)
+                    DownloadedVideo(fixture, "Alias", sourceId = source)
             }
             val aliasPublisher = object : VideoPublisher {
                 override suspend fun publish(job: DownloadJob, video: DownloadedVideo): String = error("Saved output should be reused")
@@ -213,6 +230,33 @@ class DownloadWorkerTest {
             assertEquals(JobStatus.SAVED, db.downloads().get(prior.id)!!.status)
             assertTrue(fixture.exists())
         } finally { fixture.delete() }
+    }
+
+    @Test fun shortOrChangedSavedAlbumIsNotReusedForANewAlias() = runBlocking {
+        val first = File.createTempFile("first-image", ".jpg", context.cacheDir).apply { writeText("first") }
+        val second = File.createTempFile("second-image", ".jpg", context.cacheDir).apply { writeText("second") }
+        try {
+            val source = "TikTok:album"
+            val previous = MediaOutput(android.net.Uri.fromFile(first).toString(), "image/jpeg", "Old first image")
+            db.downloads().insert(job.copy(id = "previous", status = JobStatus.SAVED, mediaUri = previous.uri,
+                requestKey = "previous-alias", sourceId = source, outputsJson = encodeOutputs(listOf(previous))))
+            val fresh = object : DownloadEngine {
+                override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit) =
+                    DownloadedVideo(first, "Album", sourceId = source, photo = true,
+                        extraOutputs = listOf(DownloadedVideo(second, "Second", photo = true)))
+            }
+            val published = mutableListOf<File>()
+            val target = object : VideoPublisher {
+                override suspend fun publish(job: DownloadJob, video: DownloadedVideo): String {
+                    published += video.file
+                    return "content://fixture/${job.id}"
+                }
+            }
+            worker().execute(db.downloads(), fresh, target, false)
+            assertEquals(listOf(first, second), published)
+            assertEquals(2, db.downloads().get(job.id)!!.outputs().size)
+            assertEquals(listOf(previous), db.downloads().get("previous")!!.outputs())
+        } finally { first.delete(); second.delete() }
     }
     @Test fun interruptedManualCleanupRetainsOnlyUnremovedReceipts() = runBlocking {
         val outputs = (1..3).map { MediaOutput("content://media/external/images/media/$it", "image/jpeg", "Photo $it") }

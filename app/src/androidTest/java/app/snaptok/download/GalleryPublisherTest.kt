@@ -51,6 +51,11 @@ class GalleryPublisherTest {
                 assertEquals(file.length(), it.getLong(1))
             }
             context.contentResolver.openInputStream(uri)!!.use { assertEquals(file.length(), it.readBytes().size.toLong()) }
+            context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(ByteArray(file.length().toInt())) }
+            try {
+                publisher.publish(job, video)
+                fail("A changed receipt was reused")
+            } catch (_: DestinationUnavailableException) { }
         } finally {
             uri?.let { context.contentResolver.delete(it, null, null) }
             runCatching { context.contentResolver.delete(pending, null, null) }

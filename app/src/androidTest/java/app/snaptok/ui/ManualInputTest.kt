@@ -11,9 +11,12 @@ import androidx.test.uiautomator.UiScrollable
 import androidx.test.uiautomator.UiSelector
 import androidx.test.uiautomator.Until
 import app.snaptok.SnapTokApplication
+import app.snaptok.data.DEFAULT_DESTINATION
 import app.snaptok.data.DownloadJob
 import app.snaptok.data.JobStatus
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.UUID
@@ -24,10 +27,21 @@ class ManualInputTest {
     private val device get() = UiDevice.getInstance(instrumentation)
     private fun launchAndPaste(text: String) {
         context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
-        assertTrue(device.wait(Until.hasObject(By.pkg(context.packageName).scrollable(true)), 10_000))
-        UiScrollable(UiSelector().packageName(context.packageName).scrollable(true))
-            .scrollIntoView(UiSelector().description("Paste link"))
-        val paste = device.wait(Until.findObject(By.desc("Paste link")), 10_000) ?: error("Paste button missing")
+        paste(text)
+    }
+    private fun paste(text: String) {
+        val target = By.desc("Paste link")
+        if (!device.wait(Until.hasObject(target), 2_000)) {
+            for (attempt in 1..8) {
+                if (device.hasObject(target)) break
+                val list = device.wait(Until.findObject(By.pkg(context.packageName).scrollable(true)), 5_000)
+                    ?: error("Save form is not visible")
+                val bounds = list.visibleBounds
+                val inset = bounds.height() / 6
+                device.swipe(bounds.centerX(), bounds.top + inset, bounds.centerX(), bounds.bottom - inset, 50)
+            }
+        }
+        val paste = device.wait(Until.findObject(target), 5_000) ?: error("Paste button missing")
         instrumentation.runOnMainSync {
             (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Test video link", text))
         }
@@ -54,17 +68,94 @@ class ManualInputTest {
             fixture.delete()
         }
     }
-    @Test fun changingTabsKeepsTheEnteredLink() {
-        launchAndPaste("not a video link")
-        device.findObject(By.text("Settings")).click()
-        assertTrue(device.wait(Until.hasObject(By.text("Make it yours.")),5000))
-        device.findObject(By.text("Save")).click()
-        assertTrue(device.wait(Until.hasObject(By.text("not a video link")),5000))
+    @Test fun editingTheDisplayedPlatformFolderKeepsTheEnteredLink(): Unit = runBlocking {
+        val preferences = (context.applicationContext as SnapTokApplication).container.preferences
+        val previous = preferences.platformPresets.value["TikTok"]
+        val link = "https://www.tiktok.com/@snaptoktest/video/999999999999999998"
+        val folder = "Folder · Save flow fixture"
+        try {
+            preferences.updatePlatform("TikTok") { it.copy(destinationTreeUri = "content://test/tree/fixture", destinationLabel = folder) }
+            launchAndPaste(link)
+            requireNotNull(device.wait(Until.findObject(By.textContains(folder)), 5_000)).click()
+            assertTrue(device.wait(Until.hasObject(By.text("TikTok defaults")), 5_000))
+            requireNotNull(device.wait(Until.findObject(By.text("Done")), 5_000)).click()
+            assertTrue(device.wait(Until.hasObject(By.text("Download settings")), 5_000))
+            requireNotNull(device.wait(Until.findObject(By.text("Save")), 5_000)).click()
+            assertTrue(device.wait(Until.hasObject(By.text(link)), 5_000))
+        } finally {
+            if (previous == null) preferences.savePlatform("TikTok", false)
+            else preferences.updatePlatform("TikTok") { previous }
+        }
     }
     @Test fun rejectedInputStaysAvailableForCorrection() {
         launchAndPaste("not a video link")
         device.findObject(By.text("Download post")).click()
         assertTrue(device.wait(Until.hasObject(By.textContains("Use a supported video-post link")), 5_000))
         assertNotNull(device.findObject(By.text("not a video link")))
+    }
+
+    @Test fun photoChoiceOnlyAppliesToTheManuallySelectedPost(): Unit = runBlocking {
+        assertEquals("1", device.executeShellCommand("getprop ro.kernel.qemu").trim())
+        val container = (context.applicationContext as SnapTokApplication).container
+        val previous = container.preferences.snapshot()
+        val id = kotlin.random.Random.nextLong(100_000_000_000_000_000L, 999_999_999_999_999_999L)
+        val first = "https://www.tiktok.com/@snaptoktest/photo/$id"
+        val second = "https://www.tiktok.com/@snaptoktest/photo/${id + 1}"
+
+        fun chooseSlideshow() {
+            UiScrollable(UiSelector().packageName(context.packageName).scrollable(true))
+                .scrollIntoView(UiSelector().text("Slideshow"))
+            requireNotNull(device.wait(Until.findObject(By.text("Slideshow")), 5_000)).click()
+        }
+        suspend fun submitPhoto(link: String): DownloadJob {
+            requireNotNull(device.wait(Until.findObject(By.text("Download post")), 5_000)).click()
+            assertTrue(device.wait(Until.gone(By.text(link)), 5_000))
+            return withTimeout(5_000) {
+                var job = container.dao.findUrl(link)
+                while (job == null) {
+                    delay(50)
+                    job = container.dao.findUrl(link)
+                }
+                job
+            }
+        }
+
+        try {
+            device.executeShellCommand("dumpsys battery unplug")
+            device.executeShellCommand("dumpsys battery set status 3")
+            container.preferences.update {
+                it.copy(options = it.options.copy(
+                    charging = true, photoMode = "images", destinationTreeUri = null, destinationLabel = DEFAULT_DESTINATION
+                ))
+            }
+
+            launchAndPaste(first)
+            assertTrue(device.wait(Until.hasObject(By.textContains("Gallery · Pictures/SnapTok")), 5_000))
+            requireNotNull(device.wait(Until.findObject(By.text("Options")), 5_000)).click()
+            chooseSlideshow()
+            assertEquals("images", container.preferences.snapshot().options.photoMode)
+
+            paste(second)
+            assertEquals("images", submitPhoto(second).photoMode)
+
+            paste(first)
+            chooseSlideshow()
+            val customised = submitPhoto(first)
+            assertEquals("slideshow", customised.photoMode)
+            assertTrue(customised.charging)
+            assertEquals("images", container.preferences.snapshot().options.photoMode)
+        } finally {
+            try {
+                listOf(first, second).forEach { link ->
+                    container.dao.findUrl(link)?.let { job ->
+                        container.queue.cancel(job.id)
+                        container.dao.removeFinished(job.id)
+                    }
+                }
+            } finally {
+                try { container.preferences.update { previous } }
+                finally { device.executeShellCommand("dumpsys battery reset") }
+            }
+        }
     }
 }

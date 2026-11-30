@@ -8,6 +8,8 @@ import androidx.lifecycle.viewModelScope
 import app.snaptok.SnapTokApplication
 import app.snaptok.core.AvailableQualities
 import app.snaptok.core.VideoLink
+import app.snaptok.core.canContainPhotoPost
+import app.snaptok.core.VideoQuality
 import app.snaptok.data.*
 import app.snaptok.download.FolderStorage
 import kotlinx.coroutines.CancellationException
@@ -34,7 +36,9 @@ sealed interface UiEvent {
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val container = (application as SnapTokApplication).container
     val jobs = container.queue.jobs.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    fun observeDownload(id: String): Flow<DownloadJob?> = container.dao.observe(id).distinctUntilChanged()
     val preferences = container.preferences.state
+    val platformPresets = container.preferences.platformPresets
     private val eventChannel = MutableSharedFlow<UiEvent>(extraBufferCapacity = 32)
     val events = eventChannel.asSharedFlow()
     val input = MutableStateFlow("")
@@ -50,26 +54,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var inspection: Job? = null
     val page = MutableStateFlow(0)
     val player = MutableStateFlow<DownloadJob?>(null)
+    private var openingPlayback: Job? = null
     val storage = MutableStateFlow<StorageSummary?>(null)
     val exporting = MutableStateFlow(false)
-    fun openJob(id: String) = viewModelScope.launch {
-        val job = container.dao.get(id)
-        if (job?.status == JobStatus.SAVED && job.mediaUri != null) player.value = job
-        else {
-            player.value = null
-            page.value = 1
-            message("Saved file unavailable. Check this download in Library.")
+    fun openJob(id: String) {
+        openingPlayback?.cancel()
+        openingPlayback = viewModelScope.launch {
+            val job = container.dao.get(id)
+            if (job?.status == JobStatus.SAVED && job.mediaUri != null) player.value = job
+            else {
+                player.value = null
+                page.value = 1
+                message("Saved file unavailable. Check this download in Library.")
+            }
         }
     }
-    fun closePlayer() { player.value = null }
+    fun closePlayer() {
+        openingPlayback?.cancel()
+        openingPlayback = null
+        player.value = null
+    }
     fun favourite(job: DownloadJob) = viewModelScope.launch { container.dao.favourite(job.id, !job.favourite) }
     fun collection(job: DownloadJob, name: String) = viewModelScope.launch { container.dao.collection(job.id, name.trim().take(60)) }
     fun savePlatform(platform: String, enabled: Boolean) = viewModelScope.launch {
-        try { withContext(Dispatchers.IO) { container.preferences.savePlatform(platform, enabled) }; message(if (enabled) "Current quality and folder saved for $platform" else "$platform uses global defaults") }
+        try {
+            container.preferences.savePlatform(platform, enabled)
+            message(if (enabled) "Current quality and folder saved for $platform" else "$platform uses global defaults")
+        }
+        catch (error: CancellationException) { throw error }
         catch (_: Exception) { message("Could not save platform defaults") }
     }
-    fun defaultsFor(text: String): DownloadOptions = runCatching { container.preferences.optionsFor(VideoLink.parse(text).url) }.getOrDefault(preferences.value.options)
-    fun platformOverride(platform: String) = container.preferences.platformOverride(platform)
+    fun setPlatformQuality(platform: String, height: Int) = viewModelScope.launch {
+        try {
+            require(height in VideoQuality.defaults)
+            container.preferences.updatePlatform(platform) { it.copy(qualityHeight = height) }
+            message("Quality updated for $platform")
+        } catch (error: CancellationException) { throw error }
+        catch (_: Exception) { message("Could not save quality for $platform.") }
+    }
+    fun setPlatformFolder(platform: String, uri: Uri?) = viewModelScope.launch {
+        try {
+            val label = if (uri == null) DEFAULT_DESTINATION else validateFolder(uri)
+            container.preferences.updatePlatform(platform) { it.copy(destinationTreeUri = uri?.toString(), destinationLabel = label) }
+            message("New $platform downloads will save to $label")
+        } catch (error: CancellationException) { throw error }
+        catch (_: Exception) { message("Could not save that folder for $platform. Choose a writable folder.") }
+    }
     fun refreshStorage() = viewModelScope.launch { storage.value = StorageManager(getApplication(), container.dao).summary() }
     fun cleanCache() = viewModelScope.launch {
         val bytes = container.queue.cleanTemporaryFiles(File(getApplication<Application>().cacheDir, "staging"))
@@ -102,7 +132,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         catch (_: Exception) { message("Could not export this media. Check the time range and that an audio track exists.") }
         finally { withContext(NonCancellable + Dispatchers.IO) { file.delete() }; exporting.value = false }
     }
-    fun enqueueSelection(text: String, quality: Int, indices: Set<Int>, audio: Boolean, batch: Boolean) = viewModelScope.launch {
+    fun enqueueSelection(text: String, quality: Int?, indices: Set<Int>, audio: Boolean, batch: Boolean,
+                         photoOverride: DownloadOptions? = null) = viewModelScope.launch {
         if (busy.value) return@launch
         busy.value = true
         try {
@@ -112,7 +143,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val note = batchLinks?.skippedNote().orEmpty()
             var count = 0; var last = ""
             for (link in links) for (index in chosen.sorted()) {
-                val options = container.preferences.optionsFor(link.url).copy(qualityHeight = quality, itemIndex = index, audioOnly = audio)
+                val defaults = container.preferences.optionsFor(link.url)
+                val photo = photoOverride?.takeIf { !batch && !audio && canContainPhotoPost(link.url) } ?: defaults
+                val options = defaults.copy(qualityHeight = quality ?: defaults.qualityHeight, itemIndex = index, audioOnly = audio,
+                    photoMode = photo.photoMode, slideSeconds = photo.slideSeconds, slideMusic = photo.slideMusic)
                 last = container.queue.enqueue(link.url, options); count++
                 if (links.size == 1 && chosen.size == 1 && last == "Already saved") {
                     val existing = container.dao.findRequest(downloadRequestKey(link.url, options))
@@ -179,18 +213,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun chooseFolder(uri: Uri) = viewModelScope.launch {
         try {
-            val context = getApplication<Application>()
-            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            val label = FolderStorage(context).labelAndValidate(uri)
+            val label = validateFolder(uri)
             container.preferences.update { it.copy(options = it.options.copy(destinationTreeUri = uri.toString(), destinationLabel = label)) }
             message("New downloads will save to $label")
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { message("That folder is not writable. Choose a subfolder in Movies or Downloads.") }
     }
+    private suspend fun validateFolder(uri: Uri): String = withContext(Dispatchers.IO) {
+        val context = getApplication<Application>()
+        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        FolderStorage(context).labelAndValidate(uri)
+    }
     fun resetFolder() = changeSettings { it.copy(options = it.options.copy(destinationTreeUri = null, destinationLabel = DEFAULT_DESTINATION)) }
     fun retry(id: String) = viewModelScope.launch {
         try { container.queue.retry(id) }
         catch (e: CancellationException) { throw e }
+        catch (_: Exception) { message("Could not schedule a retry. Reopen SnapTok.") }
+    }
+    fun retryWithFolder(id: String, uri: Uri?) = viewModelScope.launch {
+        val label = try { if (uri == null) DEFAULT_DESTINATION else validateFolder(uri) }
+        catch (error: CancellationException) { throw error }
+        catch (_: Exception) {
+            message("That folder is not writable. Choose a subfolder in Movies or Downloads.")
+            return@launch
+        }
+        recoverDownload { container.queue.retryWithFolder(id, uri?.toString(), label) }
+    }
+
+    fun retryWithSizeLimit(job: DownloadJob, maxSizeMb: Int) = viewModelScope.launch {
+        recoverDownload { container.queue.retryWithSizeLimit(job.id, maxSizeMb) }
+    }
+
+    fun retryWithoutMusic(id: String) = viewModelScope.launch {
+        recoverDownload { container.queue.retryWithoutMusic(id) }
+    }
+
+    private suspend fun recoverDownload(action: suspend () -> String) {
+        try { message(action()) }
+        catch (error: CancellationException) { throw error }
+        catch (error: IllegalArgumentException) { message(error.message ?: "Could not retry this download.") }
         catch (_: Exception) { message("Could not schedule a retry. Reopen SnapTok.") }
     }
     fun cancel(id: String) = viewModelScope.launch {

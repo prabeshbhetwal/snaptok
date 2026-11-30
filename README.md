@@ -2,14 +2,14 @@
 
 ## About
 
-SnapTok is an Android app that saves videos and photo posts from TikTok and X to your phone's gallery. Share a post to SnapTok from the Android share sheet, or paste a link into the app, and the download runs on the device using bundled yt-dlp and FFmpeg. Instagram, YouTube, Facebook and Reddit routes are in beta. There is no account, backend, analytics or advertising.
+SnapTok is an Android app that saves videos and photo posts from TikTok and X to your phone's gallery. Share a post to SnapTok from the Android share sheet, or paste a link into the app, and the download runs on the device using bundled yt-dlp and FFmpeg. Instagram, YouTube, Facebook, Reddit and Twitch routes are in beta. There is no account, backend, analytics or advertising.
 
 Built for Android 10+. The first target phone is a Samsung Galaxy S24 Ultra.
 
 ## Features
 
 - Save from the Android share sheet or from manual input, including batches of up to 50 links.
-- Save TikTok photo posts as Images, a Slideshow, or Both, with optional music.
+- Save supported photo posts as Images, a Slideshow, or Both. Slideshow timing and the soundtrack choice are captured when the job is queued.
 - Optional Floating Save button that reads a copied link without Accessibility access.
 - Library with search, favourites, collections, list/grid views and an integrated player.
 - Media tools that export trimmed or audio-only copies without changing originals.
@@ -17,16 +17,19 @@ Built for Android 10+. The first target phone is a Samsung Galaxy S24 Ultra.
 
 ## How to use
 
-1. Install the v0.6.2 ARM64 preview APK over the existing personal build; do not uninstall. The signer matches v0.6.1, retaining the existing app's data on upgrade.
+Only download, edit or share content you are legally allowed to use. Follow applicable law and the source platform’s terms. [Authorised use and Android privacy](docs/android-terms.md)
+
+1. Install the v0.6.6 ARM64 preview APK over the existing personal build to retain the existing app data.
 2. Open Settings to choose a default quality, destination folder and notification preferences. Android notification permission is also required for system alerts.
 3. In a supported app, choose **Share**, then **SnapTok** (possibly under **More**). The request is queued using your saved preferences; no second Download tap is required.
-4. On Save, use the paste icon, choose quality and photo output, then press **Download post**. Audio-only and **Check post** apply to video posts. Batch mode accepts up to 50 links. Accepted input clears automatically.
+4. On Save, tap **Paste link** and **Download post**. Open **Options** to choose a quality, check a post, save audio or enter a batch of up to 50 links. Photo choices made here apply to the current download. Accepted input clears automatically.
 5. Search your library by title, URL or platform. Saved cards show thumbnails and file details. Share sends the saved media; Remove deletes only the history entry after confirmation.
-6. When saving finishes, the enabled completion notification opens the saved video or album. Failures appear in history and enabled alerts. Tap a source URL to open the original post.
+6. Progress and failure notifications open the matching download. The completion notification opens the saved video or album. Tap a source URL to open the original post.
+7. For future Preview builds, open **Settings → App updates → Check for app update**. SnapTok downloads a verified update when one is published, and Android asks you to confirm installation. [Preview release setup](docs/android-updates.md)
 
 The default destinations are **Movies/SnapTok** and **Pictures/SnapTok** in the gallery. Custom folders use Android's picker; some providers appear only in Files. New preferences apply to new jobs, while queued jobs and ordinary retries retain their options. **Retry with current defaults** applies changed preferences to a failed request.
 
-The APK bundles verified yt-dlp 2026.08.19. If video extraction breaks, use **Settings > Update engine** and keep the app open while it updates. TikTok photo extraction is bundled app code and requires an app update if its source format changes. Public posts only: no account/login support, private posts or live streams. Photo support currently targets TikTok `/photo/` posts and their official short links. X multi-video posts select the explicit `/video/2` suffix when supplied, otherwise the first video. Generic `t.co` links are not accepted.
+The APK bundles yt-dlp 2026.11.23. **Settings → Update engine** updates video extraction. Photo adapters ship with the app. SnapTok reads public posts without account credentials. It supports TikTok photo posts and their official short links. It can also render verified image-only X posts, Instagram carousels and YouTube community image posts as a slideshow. Mixed posts that expose video entries use the video selection flow. Facebook and Reddit gallery URLs currently have no album adapter. X multi-video posts use an explicit `/video/2` suffix when supplied, otherwise the first video. For an album without an accessible soundtrack, **Retry without music** is a one-off choice for that job. See the [provider checks](docs/provider-reliability.md) for measured coverage.
 
 Quality preferences never upscale. The source's best available supported MP4 at or below the preferred resolution is selected, falling back to the smallest available if necessary. FFmpeg combines separate video/audio streams when available. If the source reports audio but the result has none, the job fails rather than silently dropping sound. Silent files are labelled No audio track. A watermarked copy is accepted when that is what the source provides.
 
@@ -62,7 +65,7 @@ The share target acknowledges **queued**, not **saved**. Only a validated, publi
 
 ## Privacy
 
-No analytics, account, adverts, clipboard monitoring or backend. Links, staging files and job history stay on-device. Extraction contacts the supported platforms and their media hosts. If you choose a cloud folder provider, that provider receives the saved file. Explicit engine updates contact GitHub. Android backup is disabled. Uninstalling removes private app data; published gallery videos remain.
+SnapTok processes downloads on-device and has no account, ads or analytics. See how links, files and permissions are handled. [Android privacy notice](docs/android-terms.md#android-privacy-notice)
 
 Incomplete transfers use app-private cache so retries can reuse partial data. Android may reclaim cache; a retry then downloads the file again. Clearing Android app cache removes these temporary files without removing gallery videos.
 
@@ -70,7 +73,13 @@ Incomplete transfers use app-private cache so retries can reuse partial data. An
 
 A separate local iOS implementation remains paused and is outside this Android source update. The [photo-post validation record](docs/v0.5-photo-posts.md) records historical Android and iOS checks; physical iPhone testing remains outstanding.
 
-**Unreleased, after build 14: download reliability.** Fixes for posts that were accepted but never saved. TikTok short links fall through to yt-dlp when the app's own photo pre-check fails. Only real `HTTP Error 403/429` text is treated as a block, so digits inside post IDs no longer turn temporary errors into permanent ones. The format selector ends with a generic fallback and results are remuxed to MP4. More link shapes are accepted: Instagram `/user/reel` and `/tv`, Reddit `redd.it` and `/r/sub/s/CODE`, Facebook `/page/videos/slug/id` and `web.facebook.com`, YouTube `/live` and `music.youtube.com`, and TikTok `m.tiktok.com/v/ID.html`. In a batch, unsupported links are skipped and counted instead of rejecting everything. Posts skipped for size or for being live now say so. **Check post** no longer waits behind a running download. Extractor failures suggest updating the engine when yt-dlp is over 60 days old. Unit tests cover each case; live extraction of the new link shapes and an on-device run are not yet verified. Instagram `/share/...` links remain unsupported.
+**Android 0.6.6 / build 18 Preview candidate** adds media verification, a refreshed video engine, photo-post adapters and live provider checks.
+
+**Android 0.6.5 / build 17 Preview candidate** puts paste and download first, keeps one-off photo choices with their request, shows download recovery actions and makes platform defaults editable. See the [Android design notes](docs/android-design.md) for screen patterns and verification.
+
+**Android 0.6.4 / build 16 Preview candidate** adds an explicit app update check and links progress and failure notifications to their download details. App updates use a published Preview feed and retain the existing Preview signer for in-place upgrades.
+
+**Android 0.6.3 / build 15** retries temporary HTTP failures such as `503 Service Unavailable`, within the existing three-attempt limit. TikTok short links fall through to yt-dlp when the photo pre-check fails or times out. The retry policy recognises actual HTTP status text, so `403` or `429` inside a post ID no longer turns a temporary error into a block. The format selector ends with a generic fallback and results are remuxed to MP4. It accepts Instagram `/user/reel` and `/tv`, Reddit `redd.it` and `/r/sub/s/CODE`, Facebook `/page/videos/slug/id` and `web.facebook.com`, YouTube `/live` and `music.youtube.com`, and TikTok `m.tiktok.com/v/ID.html` links. Batch downloads count and skip unsupported links. Posts skipped for size or for being live show the reason. **Check post** can run during a download. Extractor failures flag engines over 60 days old. Live extraction of the new link shapes and a physical-device run are still unverified. Instagram `/share/...` links remain unsupported.
 
 **Android 0.6.2 / build 14** protects new and legacy export receipts and failed-album cleanup, rolls back an export when its receipt cannot be saved, and serialises deletion with publication. Failed exports offer cleanup rather than retrying their original URL. Stale completion notifications return to Library when the saved row is no longer playable; retry with current defaults preserves the selected item and audio choice. [Build 12 evidence](docs/v0.6.2-build12-validation.md) preserves earlier packaging; final results are recorded in [PR #1](https://github.com/prabeshbhetwal/snaptok/pull/1). [Android validation](docs/android-ci.md) defines serial unit/lint/assembly and 22 isolated native checks. Physical-device checks remain outstanding; iOS remains paused with known recovery/export gaps. The [12 October readiness record](docs/readiness-2026-10-12.md) preserves the earlier audit and build blockage.
 

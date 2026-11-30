@@ -13,11 +13,11 @@ class NativeEngineTest {
         // A clean install must use the pinned app payload, not the wrapper's older copy.
         val bundledBytes = context.resources.openRawResource(app.snaptok.R.raw.ytdlp).use { it.readBytes() }
         val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bundledBytes).joinToString("") { "%02x".format(it) }
-        assertEquals("1fa6733c37ea6fb51c99ad8fe785e7b7e5f3246c9b980230329d4fb72ed8d4d6", digest)
-        YoutubeDL.init(context)
+        assertEquals(BundledExtractor.SHA256, digest)
+        BundledExtractor.initialize(context)
         val request = YoutubeDLRequest(emptyList<String>()).addOption("--version")
         val response = YoutubeDL.execute(request, "native-smoke-test", null)
-        if (YoutubeDL.version(context) == null) assertEquals("2026.08.19", response.out.trim())
+        if (YoutubeDL.version(context) == null) assertEquals(BundledExtractor.VERSION, response.out.trim())
         assertTrue(response.out.trim().matches(Regex("[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}.*")))
     }
 }

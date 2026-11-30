@@ -74,13 +74,21 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                         published.remove(output)
                         dao.outputs(jobId, encodeOutputs(published))
                     }
+                    val assets = listOf(video.copy(extraOutputs = emptyList())) + video.extraOutputs
                     val duplicate = if (video.sourceId.isBlank()) null else savedJobs.firstOrNull {
                         it.sourceId == video.sourceId &&
+                        !it.requestKey.startsWith("export:") && it.itemIndex == job.itemIndex &&
                         it.qualityHeight == job.qualityHeight && it.audioOnly == job.audioOnly && it.destinationTreeUri == job.destinationTreeUri &&
                         it.photoMode == job.photoMode && it.slideSeconds == job.slideSeconds && it.slideMusic == job.slideMusic &&
-                        it.outputs().let { outputs -> outputs.isNotEmpty() && outputs.all { output -> runCatching { applicationContext.contentResolver.openFileDescriptor(android.net.Uri.parse(output.uri), "r")?.use { true } ?: false }.getOrDefault(false) } }
+                        it.outputs().let { outputs -> outputs.size == assets.size &&
+                            outputs.distinctBy { output -> output.uri }.size == outputs.size &&
+                            withContext(Dispatchers.IO) { outputs.indices.all { index ->
+                                val output = outputs[index]
+                                output.mimeType == assets[index].mimeType && applicationContext.contentResolver.matchesPublishedFile(
+                                    android.net.Uri.parse(output.uri), assets[index].file)
+                            } }
+                        }
                     }
-                    val assets = listOf(video.copy(extraOutputs = emptyList())) + video.extraOutputs
                     val outputs = duplicate?.outputs() ?: assets.mapIndexed { index, asset ->
                         val target = if (assets.size == 1 && !asset.photo) job else job.copy(id = "${job.id}-${(index + 1).toString().padStart(3, '0')}")
                         MediaOutput(publisher.publish(target, asset), asset.mimeType, asset.title).also { output ->

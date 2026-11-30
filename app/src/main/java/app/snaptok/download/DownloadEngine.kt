@@ -9,14 +9,18 @@ import app.snaptok.core.MediaChoice
 import com.yausername.ffmpeg.FFmpeg
 import java.util.UUID
 import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLException
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.io.File
+import java.net.URI
 
 /** Native extraction stays behind this boundary so the provider can be replaced. */
 interface DownloadEngine {
@@ -35,13 +39,50 @@ class YtDlpEngine(private val context: Context) : DownloadEngine {
     // "Check post" only reads metadata, so it must not queue behind an hour-long download.
     private val inspectMutex = Mutex()
     override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo = mutex.withLock {
-        kotlinx.coroutines.withTimeout(10 * 60 * 1000L) { PhotoDownloader(context).downloadIfPhoto(job, directory, progress) }?.let { return@withLock it }
+        val photoDownloader = PhotoDownloader(context)
+        val explicitSource = when {
+            XPhotoPost.isExplicit(job.url) -> PhotoSource.X
+            job.url.startsWith("https://www.youtube.com/post/") -> PhotoSource.YOUTUBE
+            else -> null
+        }
+        if (explicitSource != null) {
+            return@withLock downloadSocialAlbum(photoDownloader, explicitSource, job, directory, progress)
+                ?: throw PhotoPostException("${explicitSource.title} did not return a complete photo post for this link.")
+        }
+        withTimeout(PHOTO_TIMEOUT_MS) { photoDownloader.downloadIfPhoto(job, directory, progress) }?.let { return@withLock it }
+        try {
+            downloadStandard(job, directory, progress)
+        } catch (error: YoutubeDLException) {
+            currentCoroutineContext().ensureActive()
+            val source = nativeAlbumFallback(job, error.message) ?: throw error
+            downloadSocialAlbum(photoDownloader, source, job, directory, progress) ?: throw error
+        }
+    }
+
+    private suspend fun downloadSocialAlbum(
+        downloader: PhotoDownloader,
+        source: PhotoSource,
+        job: DownloadJob,
+        directory: File,
+        progress: (Int) -> Unit,
+    ): DownloadedVideo? = withTimeout(PHOTO_TIMEOUT_MS) {
+        val album = when (source) {
+            PhotoSource.X -> XPhotoPost.load(job.url)
+            PhotoSource.INSTAGRAM -> InstagramPhotoPost.load(job.url)
+            PhotoSource.YOUTUBE -> YouTubePhotoPost.load(job.url)
+            PhotoSource.TIKTOK -> error("TikTok albums use the dedicated photo route")
+        }
+        album?.let { downloader.downloadAlbum(job, it, directory, source, progress) }
+    }
+
+    private suspend fun downloadStandard(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo =
         withTimeout(60 * 60 * 1000L) { runInterruptible(Dispatchers.IO) {
-            YoutubeDL.init(context)
+            BundledExtractor.initialize(context)
             FFmpeg.init(context)
             check(context.cacheDir.usableSpace > 16 * 1024 * 1024) { "No space left for staging" }
-            check(directory.exists() || directory.mkdirs()) { "Could not create download folder" }
-            val request = YoutubeDLRequest(job.url).apply {
+            check(directory.isDirectory || directory.mkdirs()) { "Could not create download folder" }
+            clearPreviousNativeOutput(directory)
+            val request = publicPostRequest(job.url).apply {
                 addOption("--no-playlist")
                 addOption("--match-filter", "!is_live")
                 addOption("--playlist-items", job.itemIndex.toString())
@@ -69,20 +110,10 @@ class YtDlpEngine(private val context: Context) : DownloadEngine {
             }
             val response = YoutubeDL.execute(request, job.id) { value, _, _ -> progress(value.toInt().coerceIn(0, 100)) }
             val file = File(directory, if (job.audioOnly) "video.m4a" else "video.mp4")
-            check(file.isFile) { DownloadDiagnostics.skipReason(response.out) ?: "No downloadable media returned" }
-            check(file.length() <= job.maxSizeMb.toLong() * 1024 * 1024) { "Video exceeds the selected file size limit" }
             val info = File(directory, "video.info.json")
             val metadata = runCatching { JSONObject(info.readText()) }.getOrNull()
+            verifyNativeOutput(file, job.audioOnly, job.maxSizeMb.toLong() * 1024 * 1024, metadata, response.out)
             val title = metadata?.optString("title")?.takeUnless { it == "null" }?.take(160).orEmpty().ifBlank { "Video" }
-            val formats = metadata?.optJSONArray("formats")
-            val sourceReportsAudio = (0 until (formats?.length() ?: 0)).any { index ->
-                formats!!.getJSONObject(index).optString("acodec").let { it.isNotBlank() && it != "none" && it != "null" }
-            }
-            if (sourceReportsAudio || job.audioOnly) android.media.MediaMetadataRetriever().use { reader ->
-                reader.setDataSource(file.absolutePath)
-                if (reader.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) != "yes")
-                    throw IllegalStateException("Audio verification failed after merging")
-            }
             DownloadedVideo(file, title, metadata?.optString("uploader")?.takeUnless { it == "null" }.orEmpty().take(200), metadata?.optString("description")?.takeUnless { it == "null" }.orEmpty().take(4000),
                 metadata?.let { info ->
                     val provider = info.optString("extractor_key").takeUnless { it.isBlank() || it == "null" }
@@ -90,12 +121,11 @@ class YtDlpEngine(private val context: Context) : DownloadEngine {
                     if (provider != null && identity != null) "$provider:$identity" else ""
                 }.orEmpty(), job.audioOnly)
         } }
-    }
 
     suspend fun inspect(url: String): AvailableQualities = inspectMutex.withLock {
         withTimeout(90_000L) { runInterruptible(Dispatchers.IO) {
-            YoutubeDL.init(context)
-            val request = YoutubeDLRequest(url).apply {
+            BundledExtractor.initialize(context)
+            val request = publicPostRequest(url).apply {
                 addOption("--dump-single-json")
                 addOption("--skip-download")
                 addOption("--no-playlist")
@@ -121,12 +151,37 @@ class YtDlpEngine(private val context: Context) : DownloadEngine {
 
     suspend fun update(): String = mutex.withLock {
         runInterruptible(Dispatchers.IO) {
-            YoutubeDL.init(context)
+            BundledExtractor.initialize(context)
             YoutubeDL.updateYoutubeDL(context, YoutubeDL.UpdateChannel.STABLE)
             YoutubeDL.versionName(context) ?: "Latest stable engine"
         }
     }
-    override fun isStale() = DownloadDiagnostics.isStale(YoutubeDL.versionName(context) ?: BUNDLED_VERSION, java.time.LocalDate.now())
-    fun version(): String = YoutubeDL.versionName(context) ?: "Bundled · $BUNDLED_VERSION"
-    private companion object { const val BUNDLED_VERSION = "2026.08.19" }
+    override fun isStale() = DownloadDiagnostics.isStale(YoutubeDL.versionName(context) ?: BundledExtractor.VERSION, java.time.LocalDate.now())
+    fun version(): String = YoutubeDL.versionName(context) ?: "Bundled · ${BundledExtractor.VERSION}"
+
+    private fun publicPostRequest(url: String) = YoutubeDLRequest(url).apply {
+        addOption("--ignore-config")
+        addOption("--no-plugin-dirs")
+        addOption("--no-allow-unplayable-formats")
+    }
+
+    private companion object { const val PHOTO_TIMEOUT_MS = 10 * 60 * 1_000L }
+}
+
+private val providerError = Regex("ERROR: \\[([A-Za-z]+)\\] ([A-Za-z0-9_-]+): (.+)", RegexOption.IGNORE_CASE)
+
+/** A photo probe follows a definite native no-video result for a post with no selected video index. */
+internal fun nativeAlbumFallback(job: DownloadJob, stderr: String?): PhotoSource? {
+    if (job.itemIndex != 1 || stderr == null) return null
+    val terminal = stderr.lineSequence().map(String::trim).filter { it.startsWith("ERROR:", ignoreCase = true) }.singleOrNull() ?: return null
+    val (provider, id, reason) = providerError.matchEntire(terminal)?.destructured ?: return null
+    return when {
+        provider.equals("twitter", ignoreCase = true) && XPhotoPost.isUnselectedStatus(job.url) &&
+            id == URI.create(job.url).rawPath.trimEnd('/').substringAfterLast('/') &&
+            reason == "No video could be found in this tweet" -> PhotoSource.X
+        provider.equals("instagram", ignoreCase = true) && InstagramPhotoPost.isSource(job.url) &&
+            (reason == "There is no video in this post" || reason == "No video formats found!" ||
+                reason.startsWith("No video formats found!; please report this issue")) -> PhotoSource.INSTAGRAM
+        else -> null
+    }
 }
