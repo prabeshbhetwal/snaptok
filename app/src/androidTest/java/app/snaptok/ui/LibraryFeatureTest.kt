@@ -59,8 +59,14 @@ class LibraryFeatureTest {
             kotlinx.coroutines.withTimeout(5000) { while (!container.dao.get(job.id)!!.favourite) kotlinx.coroutines.delay(50) }
             phase = "collection menu"
             reveal("Video actions · Library fixture"); device.findObject(By.desc("Video actions · Library fixture")).click(); tap("Collection…")
-            device.findObject(By.desc("Collection name")).click()
-            device.executeShellCommand("input text Learning")
+            phase = "collection dialog"
+            assertTrue("Collection dialog did not open", device.wait(Until.hasObject(By.text("Add to collection")), 10_000))
+            val namedEditor = By.pkg(context.packageName).clazz("android.widget.EditText").focusable(true)
+                .hasDescendant(By.desc("Collection name"))
+            val collectionField = requireNotNull(device.wait(Until.findObject(namedEditor), 10_000)) {
+                "Collection name input was unavailable"
+            }
+            collectionField.text = "Learning"
             assertTrue(device.wait(Until.hasObject(By.text("Learning")),5000))
             phase = "save collection"
             tap("Save collection")

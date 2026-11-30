@@ -8,11 +8,24 @@ import androidx.compose.ui.unit.dp
 import app.snaptok.data.DownloadOptions
 import kotlin.math.roundToInt
 
+enum class PhotoOptionsScope { Defaults, CurrentDownload }
+
 @Composable
-fun PhotoOptions(options: DownloadOptions, change: (DownloadOptions) -> Unit) {
+fun PhotoOptions(
+    options: DownloadOptions,
+    scope: PhotoOptionsScope = PhotoOptionsScope.Defaults,
+    change: (DownloadOptions) -> Unit
+) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ChoiceRow("TikTok photo posts", listOf("images", "slideshow", "both"), options.photoMode) { change(options.copy(photoMode = it)) }
-        Text("Saved as your default for shared links and the floating button. Regular videos are unchanged.", style = MaterialTheme.typography.bodySmall)
+        ChoiceRow("Photo post output", listOf("images", "slideshow", "both"), options.photoMode) { change(options.copy(photoMode = it)) }
+        Text(
+            when (scope) {
+                PhotoOptionsScope.Defaults -> "Default for shared links, the floating Save button and new downloads."
+                PhotoOptionsScope.CurrentDownload -> "Applies to this download if the link opens a photo post."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
         if (options.photoMode != "images") {
             Text("${options.slideSeconds} seconds per image", style = MaterialTheme.typography.labelLarge)
             Slider(options.slideSeconds.toFloat(), { change(options.copy(slideSeconds = it.roundToInt().coerceIn(2, 10))) }, valueRange = 2f..10f, steps = 7,

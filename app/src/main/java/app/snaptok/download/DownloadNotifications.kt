@@ -9,16 +9,18 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
-import androidx.core.net.toUri
 import androidx.work.ForegroundInfo
 import app.snaptok.R
 import app.snaptok.data.DownloadPreferences
+import app.snaptok.ui.EXTRA_DOWNLOAD_DETAILS_ID
+import app.snaptok.ui.EXTRA_PLAY_DOWNLOAD_ID
 import app.snaptok.ui.MainActivity
 
 class DownloadNotifications(private val context: Context, private val preferences: DownloadPreferences) {
@@ -29,9 +31,15 @@ class DownloadNotifications(private val context: Context, private val preference
         manager.createNotificationChannel(NotificationChannel("failures", "Downloads needing attention", NotificationManager.IMPORTANCE_DEFAULT))
     }
     private fun id(jobId: String) = (jobId.hashCode() and 0x3fffffff) + 1
-    private fun openApp(): PendingIntent = PendingIntent.getActivity(context, 0,
-        Intent(context, MainActivity::class.java).putExtra("showLibrary", true)
-            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    private fun openDownload(jobId: String, play: Boolean = false): PendingIntent {
+        val route = if (play) "play" else "details"
+        val extra = if (play) EXTRA_PLAY_DOWNLOAD_ID else EXTRA_DOWNLOAD_DETAILS_ID
+        // PendingIntent matching ignores extras. The full job ID and route distinguish each action.
+        val identity = Uri.Builder().scheme("snaptok").authority("download").appendPath(route).appendPath(jobId).build()
+        val intent = Intent(context, MainActivity::class.java).setData(identity).putExtra(extra, jobId)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
 
     private fun progressNotification(jobId: String, percent: Int, saving: Boolean = false): Notification {
         val settings = preferences.snapshot()
@@ -45,7 +53,7 @@ class DownloadNotifications(private val context: Context, private val preference
                 percent >= 100 -> "Finishing media…"
                 else -> "Downloading · $percent%"
             })
-            .setContentIntent(openApp()).setOngoing(true).setOnlyAlertOnce(true).setSilent(true)
+            .setContentIntent(openDownload(jobId)).setOngoing(true).setOnlyAlertOnce(true).setSilent(true)
             .addExtras(android.os.Bundle().apply { putString("jobId", jobId); putBoolean("saving", saving) })
         if (detailed) builder.setProgress(100, percent.coerceIn(0, 100), percent < 0 || saving)
         return builder.build()
@@ -60,10 +68,7 @@ class DownloadNotifications(private val context: Context, private val preference
     fun completed(jobId: String, title: String, uri: String, destination: String) {
         val settings = preferences.snapshot()
         if (!allowed() || manager.getNotificationChannel("completed").importance == NotificationManager.IMPORTANCE_NONE || !settings.notificationsEnabled || !settings.showCompletion) return
-        val play = PendingIntent.getActivity(context, id(jobId),
-            Intent(context, MainActivity::class.java).putExtra("openJobId", jobId)
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val play = openDownload(jobId, play = true)
         manager.notify("completed-$jobId", 0, NotificationCompat.Builder(context, "completed")
             .setSmallIcon(R.drawable.ic_download).setContentTitle("Download complete")
             .setContentText(title).setStyle(NotificationCompat.BigTextStyle().bigText("$title\nSaved to $destination"))
@@ -73,10 +78,11 @@ class DownloadNotifications(private val context: Context, private val preference
     fun failed(jobId: String, message: String) {
         val settings = preferences.snapshot()
         if (!allowed() || manager.getNotificationChannel("failures").importance == NotificationManager.IMPORTANCE_NONE || !settings.notificationsEnabled || !settings.showErrors) return
+        val details = openDownload(jobId)
         manager.notify("failed-$jobId", 0, NotificationCompat.Builder(context, "failures")
             .setSmallIcon(R.drawable.ic_download).setContentTitle("Download failed")
             .setContentText(message).setStyle(NotificationCompat.BigTextStyle().bigText(message))
-            .setContentIntent(openApp()).setAutoCancel(true).build())
+            .setContentIntent(details).addAction(0, "View download", details).setAutoCancel(true).build())
         briefMessage("Download failed. Open SnapTok for details.")
     }
     fun clearFailure(jobId: String) {

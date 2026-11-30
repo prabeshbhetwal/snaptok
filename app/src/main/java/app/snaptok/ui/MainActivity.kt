@@ -30,18 +30,74 @@ import app.snaptok.data.*
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterIsInstance
 
+internal const val EXTRA_DOWNLOAD_DETAILS_ID = "downloadDetailsId"
+internal const val EXTRA_PLAY_DOWNLOAD_ID = "openJobId"
+private const val FOCUSED_DOWNLOAD_STATE = "focusedDownloadId"
+private const val SELECTED_PAGE_STATE = "selectedPage"
+
 class MainActivity : ComponentActivity() {
     private val model by viewModels<MainViewModel>()
+    private var focusedDownloadId by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState); enableEdgeToEdge()
+        if (savedInstanceState == null) openDownloadIntent(intent)
+        else {
+            focusedDownloadId = savedInstanceState.getString(FOCUSED_DOWNLOAD_STATE)
+            model.page.value = if (focusedDownloadId != null) 1 else savedInstanceState.getInt(SELECTED_PAGE_STATE)
+        }
         setContent {
             val settings by model.preferences.collectAsStateWithLifecycle()
-            SnapTokTheme(settings.theme) { SnapTokScreen(model) }
+            SnapTokTheme(settings.theme) {
+                SnapTokScreen(model, focusedDownloadId, ::showDownload, ::dismissDownload, ::downloadUnavailable)
+            }
         }
-        intent.getStringExtra("openJobId")?.let(model::openJob)
-        if (intent.getBooleanExtra("showLibrary", false)) model.page.value = 1
     }
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); setIntent(intent); intent.getStringExtra("openJobId")?.let(model::openJob); if (intent.getBooleanExtra("showLibrary", false)) model.page.value = 1 }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openDownloadIntent(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(FOCUSED_DOWNLOAD_STATE, focusedDownloadId)
+        outState.putInt(SELECTED_PAGE_STATE, model.page.value)
+    }
+
+    private fun openDownloadIntent(intent: Intent) {
+        val detailsId = intent.getStringExtra(EXTRA_DOWNLOAD_DETAILS_ID)
+        if (!detailsId.isNullOrBlank()) {
+            showDownload(detailsId)
+            return
+        }
+        intent.getStringExtra(EXTRA_PLAY_DOWNLOAD_ID)?.let { id ->
+            focusedDownloadId = null
+            model.openJob(id)
+        }
+        if (intent.getBooleanExtra("showLibrary", false)) {
+            focusedDownloadId = null
+            model.page.value = 1
+        }
+    }
+
+    private fun showDownload(id: String) {
+        model.closePlayer()
+        focusedDownloadId = id
+        model.page.value = 1
+    }
+
+    private fun dismissDownload(id: String) {
+        if (focusedDownloadId == id) focusedDownloadId = null
+    }
+
+    private fun downloadUnavailable(id: String) {
+        if (focusedDownloadId != id) return
+        dismissDownload(id)
+        model.notify("This download is no longer in Library.")
+    }
+
     override fun onPostResume() {
         super.onPostResume()
         if (intent.getBooleanExtra("restoreFloating", false)) {
@@ -52,36 +108,69 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun SnapTokScreen(model: MainViewModel) {
+private fun SnapTokScreen(
+    model: MainViewModel,
+    focusedDownloadId: String?,
+    showDownload: (String) -> Unit,
+    dismissDownload: (String) -> Unit,
+    downloadUnavailable: (String) -> Unit
+) {
     val jobs by model.jobs.collectAsStateWithLifecycle()
     val preferences by model.preferences.collectAsStateWithLifecycle()
     val player by model.player.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val tab by model.page.collectAsStateWithLifecycle()
+    var destinationPlatform by rememberSaveable { mutableStateOf<String?>(null) }
     val pageState = rememberSaveableStateHolder()
     val snackbar = remember { SnackbarHostState() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(model::chooseFolder) }
+    var folderRetryId by rememberSaveable { mutableStateOf<String?>(null) }
+    val retryFolderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val jobId = folderRetryId
+        folderRetryId = null
+        if (uri != null && jobId != null) model.retryWithFolder(jobId, uri)
+    }
     fun folder() { picker.launch(preferences.options.destinationTreeUri?.toUri()) }
+    fun chooseRetryFolder(job: DownloadJob) {
+        if (folderRetryId != null) return
+        folderRetryId = job.id
+        try {
+            retryFolderPicker.launch(job.destinationTreeUri?.toUri())
+        } catch (_: ActivityNotFoundException) {
+            folderRetryId = null
+            model.notify("Android could not open the folder picker.")
+        }
+    }
     LaunchedEffect(model) { model.events.filterIsInstance<UiEvent.Message>().collectLatest { event ->
         val result = snackbar.showSnackbar(event.text, actionLabel = if (event.openJobId != null) "Open" else null)
         if (result == SnackbarResult.ActionPerformed) event.openJobId?.let(model::openJob)
     } }
-    BackHandler(enabled = tab != 0 && player == null) { model.page.value = 0 }
+    BackHandler(enabled = tab != 0 && player == null) {
+        if (tab == 1 && focusedDownloadId != null) dismissDownload(focusedDownloadId)
+        else model.page.value = 0
+    }
     player?.let { if (it.outputs().any { output -> output.mimeType.startsWith("image/") }) PhotoAlbumScreen(it, model::closePlayer) else PlayerScreen(it, model::closePlayer) }
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = { NavigationBar {
             listOf("Save" to SnapIcons.AddCircleOutline, "Library" to SnapIcons.VideoLibrary, "Settings" to SnapIcons.Tune).forEachIndexed { index, item ->
-                NavigationBarItem(selected = tab == index, onClick = { model.page.value = index }, icon = { Icon(item.second, null) }, label = { Text(item.first) })
+                NavigationBarItem(selected = tab == index, onClick = {
+                    focusedDownloadId?.let(dismissDownload)
+                    model.page.value = index
+                }, icon = { Icon(item.second, null) }, label = { Text(item.first) })
             }
         } }
     ) { padding ->
         Crossfade(targetState = tab, animationSpec = tween(if (preferences.reduceMotion) 0 else 180), label = "Page transition", modifier = Modifier.padding(padding)) { page ->
             pageState.SaveableStateProvider(page) {
             when (page) {
-                0 -> SaveScreen(model, jobs, preferences, { model.page.value = 2 }, { model.page.value = 1 })
-                1 -> LibraryScreen(model, jobs, preferences)
-                else -> SettingsScreen(model, preferences, ::folder) {
+                0 -> SaveScreen(model, jobs, preferences, { platform ->
+                    destinationPlatform = platform
+                    model.page.value = 2
+                }, { model.page.value = 1 })
+                1 -> LibraryScreen(model, jobs, preferences, focusedDownloadId, showDownload, dismissDownload,
+                    downloadUnavailable, ::chooseRetryFolder, handlesBack = tab == 1 && player == null)
+                else -> SettingsScreen(model, preferences, ::folder, destinationPlatform, { destinationPlatform = null }) {
                     context.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
                 }
             }

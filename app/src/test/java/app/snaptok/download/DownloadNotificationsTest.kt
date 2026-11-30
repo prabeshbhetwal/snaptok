@@ -6,6 +6,8 @@ import android.app.Notification
 import android.app.NotificationManager
 import androidx.test.core.app.ApplicationProvider
 import app.snaptok.data.DownloadPreferences
+import app.snaptok.ui.EXTRA_DOWNLOAD_DETAILS_ID
+import app.snaptok.ui.EXTRA_PLAY_DOWNLOAD_ID
 import kotlinx.coroutines.runBlocking
 import org.junit.*
 import org.junit.Assert.*
@@ -49,6 +51,29 @@ class DownloadNotificationsTest {
         notifications.failed("new-failed", "Unavailable")
         assertEquals(0, manager.activeNotifications.size)
     }
+    @Test fun notificationTargetsDistinguishJobsAndPlaybackEvenWithEqualHashCodes() {
+        val first = "Aa"
+        val second = "BB"
+        assertEquals(first.hashCode(), second.hashCode())
+
+        val firstProgress = notifications.foreground(first).notification.contentIntent
+        val secondProgress = notifications.foreground(second).notification.contentIntent
+        notifications.failed(first, "Retry later")
+        notifications.failed(second, "Source unavailable")
+        notifications.completed(first, "First video", "content://media/1", "Gallery")
+        notifications.completed(second, "Second video", "content://media/2", "Gallery")
+        fun posted(tag: String) = manager.activeNotifications.single { it.tag == tag }.notification.contentIntent
+
+        val targets = listOf(firstProgress, secondProgress, posted("completed-$first"), posted("completed-$second"))
+        assertEquals(4, targets.toSet().size)
+        assertEquals(firstProgress, posted("failed-$first"))
+        assertEquals(secondProgress, posted("failed-$second"))
+        assertEquals(first, shadowOf(firstProgress).savedIntent.getStringExtra(EXTRA_DOWNLOAD_DETAILS_ID))
+        assertEquals(second, shadowOf(secondProgress).savedIntent.getStringExtra(EXTRA_DOWNLOAD_DETAILS_ID))
+        assertEquals(first, shadowOf(targets[2]).savedIntent.getStringExtra(EXTRA_PLAY_DOWNLOAD_ID))
+        assertEquals(second, shadowOf(targets[3]).savedIntent.getStringExtra(EXTRA_PLAY_DOWNLOAD_ID))
+    }
+
     @Test fun optionalProgressOffStillBuildsRequiredServiceIndicator() = runBlocking {
         settings.update { it.copy(showProgress = false, showCompletion = false) }
         val notification = notifications.foreground("job").notification

@@ -6,10 +6,15 @@ data class VideoLink(val url: String) {
     companion object {
         private val hosts = setOf("tiktok.com", "www.tiktok.com", "m.tiktok.com", "vm.tiktok.com", "vt.tiktok.com")
         private val instagramHosts = setOf("instagram.com", "www.instagram.com", "m.instagram.com")
+        private val twitchHosts = setOf("twitch.tv", "www.twitch.tv", "m.twitch.tv", "clips.twitch.tv")
+        private const val clipSlug = "[A-Za-z0-9_-]{1,128}"
+        private val channelClip = Regex("/(?:[A-Za-z0-9_]+/)?clip/($clipSlug)/?")
+        private val sharedClip = Regex("/($clipSlug)/?")
+        private val archiveVideo = Regex("/videos/([1-9][0-9]{0,19})/?")
         private val instagramPost = Regex("/(?:[A-Za-z0-9._]+/)?(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)/?")
         private val extraHosts = setOf("youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "music.youtube.com", "facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com", "fb.watch", "reddit.com", "www.reddit.com", "old.reddit.com", "v.redd.it", "redd.it")
         private val xHosts = setOf("x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com")
-        private val xPost = Regex("/(?:[A-Za-z0-9_]+/status|i/status|i/web/status)/([0-9]{6,})(?:/video/([1-9][0-9]*))?/?")
+        private val xPost = Regex("/(?:[A-Za-z0-9_]+/status|i/web/status)/([0-9]{6,})(?:/(video|photo)/([1-9][0-9]*))?/?")
         private val urlPattern = Regex("https?://[^\\s<>\"]+", RegexOption.IGNORE_CASE)
         private val post = Regex("/@[^/]+/(?:video|photo)/[0-9]{6,}/?")
         private val short = Regex("/[A-Za-z0-9]+/?")
@@ -21,12 +26,25 @@ data class VideoLink(val url: String) {
                 val raw = match.value.trimEnd('.', ',', ';', '!', '?', ')', ']', '}')
                 val uri = runCatching { URI(raw) }.getOrNull() ?: return@mapNotNull null
                 val host = uri.host?.lowercase() ?: return@mapNotNull null
-                if ((host !in hosts && host !in xHosts && host !in instagramHosts && host !in extraHosts) || uri.userInfo != null || uri.port != -1) return@mapNotNull null
+                if ((host !in hosts && host !in xHosts && host !in instagramHosts && host !in extraHosts && host !in twitchHosts) || uri.userInfo != null || uri.port != -1) return@mapNotNull null
                 val path = uri.rawPath.orEmpty()
+                if (host in twitchHosts) {
+                    if (host != "clips.twitch.tv") {
+                        archiveVideo.matchEntire(path)?.let { return@mapNotNull VideoLink("https://www.twitch.tv/videos/${it.groupValues[1]}") }
+                    }
+                    val route = if (host == "clips.twitch.tv") sharedClip else channelClip
+                    val slug = route.matchEntire(path)?.groupValues?.get(1) ?: return@mapNotNull null
+                    if (slug.equals("embed", ignoreCase = true)) return@mapNotNull null
+                    return@mapNotNull VideoLink("https://clips.twitch.tv/$slug")
+                }
                 if (host in extraHosts) {
                     val query = uri.rawQuery.orEmpty().split('&').map { it.split('=', limit = 2) }.filter { it.size == 2 }.associate { it[0] to it[1] }
                     when {
                         host.contains("youtube.com") || host == "youtu.be" -> {
+                            if (host != "youtu.be") {
+                                val postId = Regex("/post/(Ugk[A-Za-z0-9_-]{21,97})/?").matchEntire(path)?.groupValues?.get(1)
+                                if (postId != null) return@mapNotNull VideoLink("https://www.youtube.com/post/$postId")
+                            }
                             val id = if (host == "youtu.be") path.trim('/') else if (path == "/watch") query["v"].orEmpty() else Regex("/(?:shorts|embed|live)/([A-Za-z0-9_-]{11})/?").matchEntire(path)?.groupValues?.get(1).orEmpty()
                             if (Regex("[A-Za-z0-9_-]{11}").matches(id)) return@mapNotNull VideoLink("https://www.youtube.com/watch?v=$id")
                         }
@@ -51,8 +69,10 @@ data class VideoLink(val url: String) {
                 }
                 if (host in xHosts) {
                     val matchPost = xPost.matchEntire(path) ?: return@mapNotNull null
-                    val suffix = matchPost.groupValues[2].takeIf { it.isNotEmpty() }?.let { "/video/$it" }.orEmpty()
-                    return@mapNotNull VideoLink("https://x.com/i/status/${matchPost.groupValues[1]}$suffix")
+                    val (id, kind, ordinal) = matchPost.destructured
+                    if (kind == "photo" && (ordinal.length != 1 || ordinal[0] !in '1'..'4')) return@mapNotNull null
+                    val suffix = if (kind.isEmpty()) "" else "/$kind/$ordinal"
+                    return@mapNotNull VideoLink("https://x.com/i/status/$id$suffix")
                 }
                 Regex("/v/([0-9]{6,})\\.html").matchEntire(path)?.let { if (host == "m.tiktok.com") return@mapNotNull VideoLink("https://www.tiktok.com/@_/video/${it.groupValues[1]}") }
                 val isShortHost = host == "vm.tiktok.com" || host == "vt.tiktok.com"
@@ -63,7 +83,7 @@ data class VideoLink(val url: String) {
                     else -> null
                 }
             }.distinct().toList()
-            require(links.size == 1) { if (links.size > 1) "Share one post at a time." else "Use a supported video-post link or TikTok photo post. Profiles and live streams are not supported." }
+            require(links.size == 1) { if (links.size > 1) "Share one post at a time." else "Use a supported video-post link or photo post. Profiles and live streams are not supported." }
             return links.single()
         }
     }
@@ -75,6 +95,7 @@ fun videoPlatform(url: String): String = when (runCatching { URI(url).host }.get
     "www.youtube.com" -> "YouTube"
     "www.facebook.com", "fb.watch" -> "Facebook"
     "www.reddit.com", "v.redd.it" -> "Reddit"
+    "www.twitch.tv", "clips.twitch.tv" -> "Twitch"
     else -> "TikTok"
 }
 

@@ -57,6 +57,41 @@ class DownloadQueue(private val dao: DownloadDao, private val scheduler: Downloa
         if (dao.reset(id) > 0) schedule(id, replace = true)
     }
 
+    suspend fun retryWithFolder(id: String, tree: String?, label: String): String = recover(id) { options ->
+        val destination = if (tree == null && options.audioOnly) "Music · Music/SnapTok" else label
+        options.copy(destinationTreeUri = tree, destinationLabel = destination)
+    }
+
+    suspend fun retryWithSizeLimit(id: String, limit: Int): String = recover(id) { options ->
+        require(limit > options.maxSizeMb && limit <= 4096) { "Choose a higher file size limit." }
+        options.copy(maxSizeMb = limit)
+    }
+
+    suspend fun retryWithoutMusic(id: String): String = recover(id) { options ->
+        require(options.slideMusic && options.photoMode in listOf("slideshow", "both")) { "This download has no requested slideshow soundtrack." }
+        options.copy(slideMusic = false)
+    }
+
+    private suspend fun recover(id: String, change: (DownloadOptions) -> DownloadOptions): String = lock.withLock {
+        val job = requireNotNull(dao.get(id)) { "This download is no longer in Library." }
+        require(job.status == JobStatus.FAILED && !job.requestKey.startsWith("export:")) { "This download is no longer eligible for recovery." }
+        require(job.mediaUri == null && job.outputsJson == "[]") { "Delete the partial files before starting another download." }
+        val options = change(DownloadOptions(
+            qualityHeight = job.qualityHeight, destinationTreeUri = job.destinationTreeUri,
+            destinationLabel = job.destinationLabel, unmetered = job.unmetered, charging = job.charging,
+            maxSizeMb = job.maxSizeMb, itemIndex = job.itemIndex, audioOnly = job.audioOnly,
+            photoMode = job.photoMode, slideSeconds = job.slideSeconds, slideMusic = job.slideMusic
+        ))
+        val key = if (options.destinationTreeUri == job.destinationTreeUri && options.slideMusic == job.slideMusic) job.requestKey else downloadRequestKey(job.url, options)
+        val existing = dao.findRequest(key)
+        require(existing == null || existing.id == id) { "This download already has an entry with those options. Check Library." }
+        require(dao.resetWithRecoveryOptions(id, options.destinationTreeUri, options.destinationLabel, options.maxSizeMb, options.slideMusic, key) == 1) {
+            "This download is no longer eligible for recovery."
+        }
+        schedule(id, replace = true)
+        "Queued again"
+    }
+
     suspend fun cancel(id: String) = lock.withLock {
         if (dao.cancel(id) > 0) scheduler.cancel(id)
     }

@@ -63,7 +63,7 @@ class RecoveryFlowTest {
             assertTrue(device.wait(Until.hasObject(By.pkg(context.packageName).text("Save")), 10_000))
             completion!!.send()
             assertTrue(device.wait(Until.hasObject(By.text("Saved file unavailable. Check this download in Library.")), 10_000))
-            assertTrue(device.wait(Until.hasObject(By.text("Keep the good ones.")), 10_000))
+            assertTrue(device.wait(Until.hasObject(By.text("Search downloads")), 10_000))
             assertFalse(device.hasObject(By.text("Now playing")))
             assertEquals(JobStatus.QUEUED, container.dao.get(id)!!.status)
             assertEquals(WorkInfo.State.ENQUEUED,

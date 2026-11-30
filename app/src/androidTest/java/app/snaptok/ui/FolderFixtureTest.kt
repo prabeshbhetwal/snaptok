@@ -1,6 +1,5 @@
 package app.snaptok.ui
 
-import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.test.platform.app.InstrumentationRegistry
@@ -25,14 +24,19 @@ class FolderFixtureTest {
         assertEquals("1", device.executeShellCommand("getprop ro.kernel.qemu").trim())
         val container = (context.applicationContext as SnapTokApplication).container
         device.executeShellCommand("mkdir -p /sdcard/Documents/SnapTokCI")
-        context.startActivity(Intent(context, MainActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        val launch = device.executeShellCommand(
+            "am start -W --activity-clear-task -n ${context.packageName}/.ui.MainActivity"
+        )
+        assertTrue("SnapTok launch failed: $launch", launch.lineSequence().any { it.trim() == "Status: ok" })
+        assertTrue("SnapTok did not display its Save screen after launch",
+            device.wait(Until.hasObject(By.pkg(context.packageName).text("Save a post")), 25_000))
         fun tap(text: String) {
             (device.wait(Until.findObject(By.text(Pattern.compile(Pattern.quote(text), Pattern.CASE_INSENSITIVE))), 10_000)
                 ?: error("Missing folder-picker control: $text")).click()
         }
         tap("Settings")
-        assertTrue(device.wait(Until.hasObject(By.text("Make it yours.")), 10_000))
+        assertTrue("SnapTok did not display Download settings after opening Settings",
+            device.wait(Until.hasObject(By.pkg(context.packageName).text("Download settings")), 20_000))
         val settings = device.findObject(By.pkg(context.packageName).scrollable(true))
             ?: error("Settings list is missing")
         settings.setGestureMargin(80)

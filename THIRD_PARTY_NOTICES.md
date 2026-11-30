@@ -18,6 +18,6 @@ The native wrapper contains a Python runtime and dependencies with their own lic
 
 ## Pinned extractor payload
 
-`app/src/main/res/raw/ytdlp` overrides the wrapper's older bundled payload with the official yt-dlp 2026.08.19 Python zip executable. Source and licence: https://github.com/yt-dlp/yt-dlp/tree/2026.08.19 . Binary: https://github.com/yt-dlp/yt-dlp/releases/download/2026.08.19/yt-dlp . Verified SHA-256 from GitHub release metadata: `1fa6733c37ea6fb51c99ad8fe785e7b7e5f3246c9b980230329d4fb72ed8d4d6`.
+`app/src/main/res/raw/ytdlp` overrides the wrapper's older bundled payload with the official yt-dlp 2026.11.23 Python zip executable. Source and licence: https://github.com/yt-dlp/yt-dlp/tree/2026.11.23 . Binary: https://github.com/yt-dlp/yt-dlp/releases/download/2026.11.23/yt-dlp . Verified SHA-256 from GitHub release metadata: `e8665ed64d6b9172773e812f891fb707a0cb1ee8d9ef4fc1acb00cabee4c5256`.
 
 Version 0.4 adds the wrapper's native FFmpeg package and AndroidX Media3 playback/transformation modules. The FFmpeg build configuration and its transitive libraries must be included in the public-distribution licence/source review. App interface icons are a small locally defined vector set; no general icon catalogue is packaged.

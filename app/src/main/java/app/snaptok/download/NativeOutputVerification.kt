@@ -1,0 +1,67 @@
+package app.snaptok.download
+
+import android.media.MediaMetadataRetriever
+import app.snaptok.core.DownloadDiagnostics
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+
+internal class MediaVerificationException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+internal fun clearPreviousNativeOutput(directory: File) {
+    val files = directory.listFiles() ?: throw IOException("Could not read the download folder")
+    for (file in files) {
+        val suffix = file.name.substringAfter("video.", "")
+        val finishedMedia = file.name.startsWith("video.") && suffix.isNotEmpty() && '.' !in suffix && suffix !in resumableSuffixes
+        // Keep split streams and partial fragments for yt-dlp to resume.
+        if ((finishedMedia || file.name == "video.info.json") && file.isFile && !file.delete()) {
+            throw IOException("Could not clear a previous download attempt")
+        }
+    }
+}
+
+private val resumableSuffixes = setOf("part", "ytdl")
+
+internal fun verifyNativeOutput(file: File, audioOnly: Boolean, maxBytes: Long, metadata: JSONObject?, extractorOutput: String) {
+    DownloadDiagnostics.skipReason(extractorOutput)?.let { throw IllegalStateException(it) }
+    check(file.isFile) { "No downloadable media returned" }
+    val bytes = file.length()
+    check(bytes <= maxBytes) { "Video exceeds the selected file size limit" }
+    if (bytes <= 0) throw MediaVerificationException("Downloaded media failed verification: the file is empty")
+
+    try {
+        MediaMetadataRetriever().use { reader ->
+            reader.setDataSource(file.absolutePath)
+            val durationMs = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
+            if (durationMs <= 0) throw MediaVerificationException("Downloaded media failed verification: no playable duration")
+
+            val hasVideo = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes"
+            val hasAudio = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes"
+            if (audioOnly) {
+                if (!hasAudio || hasVideo) throw IOException("Audio verification failed after extraction")
+            } else {
+                if (!hasVideo) throw MediaVerificationException("Downloaded media failed verification: no video stream")
+                if (!hasAudio && metadata?.reportsAudio() == true) throw IOException("Audio verification failed after merging")
+            }
+        }
+    } catch (error: RuntimeException) {
+        throw MediaVerificationException("Downloaded media failed verification: Android could not read the file", error)
+    }
+}
+
+private fun JSONObject.reportsAudio(): Boolean = hasAudioCodec() ||
+    arrayContainsAudio("requested_formats") || arrayContainsAudio("requested_downloads", includeRequestedFormats = true) ||
+    arrayContainsAudio("formats")
+
+private fun JSONObject.arrayContainsAudio(key: String, includeRequestedFormats: Boolean = false): Boolean {
+    val entries = optJSONArray(key) ?: return false
+    return (0 until entries.length()).any { index ->
+        val entry = entries.optJSONObject(index) ?: return@any false
+        entry.hasAudioCodec() || (includeRequestedFormats && entry.arrayContainsAudio("requested_formats"))
+    }
+}
+
+private fun JSONObject.hasAudioCodec(): Boolean {
+    val codec = (opt("acodec") as? String)?.trim().orEmpty()
+    return codec.isNotEmpty() && !codec.equals("none", ignoreCase = true) && !codec.equals("null", ignoreCase = true)
+}

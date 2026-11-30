@@ -2,17 +2,58 @@ package app.snaptok.download
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import app.snaptok.data.DownloadJob
 import kotlinx.coroutines.*
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
 
-class PhotoPostException(message: String) : IOException(message)
+open class PhotoPostException(message: String, cause: Throwable? = null) : IOException(message, cause)
+internal class PhotoHttpException(val status: Int, private val source: String = "TikTok", val soundtrack: Boolean = false) :
+    IOException("HTTP Error $status: $source could not deliver the requested resource.") {
+    val blocked get() = status == 403 || status == 429
+    fun forSoundtrack() = PhotoHttpException(status, source, soundtrack = true)
+}
+internal const val RETRY_WITHOUT_MUSIC_GUIDANCE = "Open Download details and choose Retry without music."
+
+internal class PhotoSoundtrackException(description: String, val retryable: Boolean = false, cause: Throwable? = null) :
+    PhotoPostException("$description $RETRY_WITHOUT_MUSIC_GUIDANCE", cause)
+
+internal class PhotoSoundtrackTimeoutException(cause: SocketTimeoutException) :
+    SocketTimeoutException("The slideshow soundtrack download timed out.") {
+    init { initCause(cause) }
+}
+
 data class PhotoPost(val id: String, val title: String, val creator: String, val caption: String, val images: List<List<String>>, val music: String?)
+
+internal enum class PhotoSource(val title: String, val referer: String) {
+    TIKTOK("TikTok", "https://www.tiktok.com/"),
+    X("X", "https://x.com/"),
+    INSTAGRAM("Instagram", "https://www.instagram.com/"),
+    YOUTUBE("YouTube", "https://www.youtube.com/");
+
+    fun acceptsMedia(value: String): Boolean = when (this) {
+        TIKTOK -> PhotoMetadata.mediaURL(value)
+        X -> XPhotoPost.mediaUrl(value)
+        INSTAGRAM -> isInstagramPhotoMedia(value)
+        YOUTUBE -> YouTubePhotoPost.mediaUrl(value)
+    }
+}
+
+internal fun isInstagramPhotoMedia(value: String): Boolean = runCatching {
+    val uri = URI(value)
+    val host = uri.host?.lowercase().orEmpty()
+    uri.scheme == "https" && uri.port == -1 && uri.rawUserInfo == null && uri.rawFragment == null &&
+        uri.rawPath.startsWith("/v/") && (host.endsWith(".cdninstagram.com") ||
+            Regex("instagram\\.[a-z0-9-]+(?:\\.fna)?\\.fbcdn\\.net").matches(host))
+}.getOrDefault(false)
 
 object PhotoMetadata {
     private val script = Regex("<script[^>]+id=[\"']__UNIVERSAL_DATA_FOR_REHYDRATION__[\"'][^>]*>(.*?)</script>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
@@ -59,24 +100,25 @@ object PhotoMetadata {
 }
 
 /** Public post metadata only. No account, cookies, third-party API or profile scraping. */
-class PhotoDownloader(private val context: Context) {
+class PhotoDownloader internal constructor(
+    private val context: Context,
+    private val openConnection: (URL) -> HttpURLConnection
+) {
+    constructor(context: Context) : this(context, { it.openConnection() as HttpURLConnection })
+
     suspend fun downloadIfPhoto(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo? {
         val host = URI(job.url).host.orEmpty()
         if (host != "tiktok.com" && !host.endsWith(".tiktok.com")) return null
         var canonical = job.url
         if (host in listOf("vt.tiktok.com", "vm.tiktok.com") || URI(job.url).path.startsWith("/t/")) {
-            // A failed pre-check must not block video extraction: treat the link as "not a photo" and let yt-dlp try it.
-            canonical = try {
-                runInterruptible(Dispatchers.IO) { connection(job.url, page = true).let { connection -> try { connection.url.toString() } finally { connection.disconnect() } } }
-            } catch (error: java.io.InterruptedIOException) { throw error }
-            catch (_: IOException) { return null }
+            // Let yt-dlp try the original link if the photo check fails.
+            canonical = resolvePhotoShortLink { resolveTikTokLink(job.url) } ?: return null
         }
         val photoPath = Regex("/@[^/]+/photo/([0-9]{6,})/?").matchEntire(URI(canonical).path) ?: return null
         if (job.audioOnly) throw PhotoPostException("This is a photo post. Turn off Audio only and choose Images or Slideshow.")
-        directory.mkdirs()
         val id = photoPath.groupValues[1]
         val page = "https://www.tiktok.com" + URI(canonical).path.replace("/photo/", "/video/")
-        val post = runInterruptible(Dispatchers.IO) {
+        val post = photoIo {
             fun readPage(address: String): String {
             val c = connection(address, page = true)
             try {
@@ -89,91 +131,195 @@ class PhotoDownloader(private val context: Context) {
                 return bytes.toString(Charsets.UTF_8)
             } finally { c.disconnect() }
             }
+            val embed = "https://www.tiktok.com/embed/v2/$id"
             try { PhotoMetadata.parse(readPage(page), id) }
-            catch (error: java.io.InterruptedIOException) { throw error }
-            catch (_: Exception) { PhotoMetadata.parseEmbed(readPage("https://www.tiktok.com/embed/v2/$id"), id) }
+            catch (_: PhotoPostException) { PhotoMetadata.parseEmbed(readPage(embed), id) }
+            catch (_: JSONException) { PhotoMetadata.parseEmbed(readPage(embed), id) }
         }
+        return downloadAlbum(job, post, directory, PhotoSource.TIKTOK, progress)
+    }
+
+    internal suspend fun downloadAlbum(job: DownloadJob, post: PhotoPost, directory: File, source: PhotoSource, progress: (Int) -> Unit): DownloadedVideo {
+        if (job.audioOnly) throw PhotoPostException("This is a photo post. Turn off Audio only and choose Images or Slideshow.")
+        if (post.images.size !in 1..50 || post.images.any { it.isEmpty() }) {
+            throw PhotoPostException("The source did not provide a complete photo album.")
+        }
+        val soundtrack = if (job.photoMode != "images" && job.slideMusic) post.music
+            ?: throw PhotoSoundtrackException("This post has no accessible music.")
+        else null
+        if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Could not create photo download folder.")
         val maximum = job.maxSizeMb.toLong() * 1024 * 1024
         var used = 0L
         val images = post.images.mapIndexed { index, candidates ->
             currentCoroutineContext().ensureActive()
             val part = File(directory, "photo-${(index + 1).toString().padStart(3, '0')}.image")
-            runInterruptible(Dispatchers.IO) { fetch(candidates, part, minOf(40L * 1024 * 1024, maximum - used)) }
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(part.absolutePath, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth.toLong() * bounds.outHeight > 80_000_000)
-                throw PhotoPostException("Image ${index + 1} did not pass validation. The album was not saved.")
-            val extension = when (bounds.outMimeType) { "image/jpeg" -> "jpg"; "image/png" -> "png"; "image/webp" -> "webp"; else -> throw PhotoPostException("Image ${index + 1} uses an unsupported format.") }
-            val image = File(directory, "photo-${(index + 1).toString().padStart(3, '0')}.$extension")
-            part.copyTo(image, overwrite = true); used += image.length()
+            val image = photoIo {
+                val extension = fetch(candidates, part, minOf(40L * 1024 * 1024, maximum - used), source) { verifyPhoto(it, index + 1) }
+                val typed = File(directory, "${part.nameWithoutExtension}.$extension")
+                try {
+                    if (!part.renameTo(typed)) throw IOException("Could not stage the downloaded image.")
+                    typed
+                } finally { part.delete() }
+            }
+            used += image.length()
             progress(5 + ((index + 1) * 65 / post.images.size))
             image
         }
         var slideshow: File? = null
         if (job.photoMode != "images") {
-            val music = if (job.slideMusic) {
-                val url = post.music ?: throw PhotoPostException("This post has no accessible music. Choose Images, or turn off Include music, then use Retry with current defaults.")
+            val music = soundtrack?.let { url ->
                 File(directory, "soundtrack.audio").also { file ->
-                    try { runInterruptible(Dispatchers.IO) { fetch(listOf(url), file, maximum - used) }; used += file.length() }
-                    catch (error: CancellationException) { throw error }
-                    catch (_: Exception) { throw PhotoPostException("The photos are available, but the music could not be downloaded. Choose Images or turn off Include music, then use Retry with current defaults.") }
+                    try {
+                        photoIo { fetch(listOf(url), file, maximum - used, source) {} }
+                        used += file.length()
+                    } catch (error: PhotoPostException) {
+                        if (error.message == PHOTO_SIZE_LIMIT) throw error
+                        throw PhotoSoundtrackException("The photos are available, but the music could not be downloaded.", cause = error)
+                    } catch (error: PhotoHttpException) {
+                        throw error.forSoundtrack()
+                    } catch (error: SocketTimeoutException) {
+                        throw PhotoSoundtrackTimeoutException(error)
+                    } catch (error: InterruptedIOException) {
+                        throw error
+                    } catch (error: IOException) {
+                        throw PhotoSoundtrackException("The slideshow soundtrack download was interrupted.", retryable = true, cause = error)
+                    }
                 }
-            } else null
+            }
             slideshow = File(directory, "slideshow.mp4")
             PhotoSlideshow.render(context, images, music, slideshow, job.slideSeconds, job.qualityHeight, progress)
             if (used + slideshow.length() > maximum) throw PhotoPostException("The photo post and slideshow exceed the chosen size limit.")
         }
+        val sourceId = "${source.title}:${post.id}"
         val outputs = mutableListOf<DownloadedVideo>()
-        slideshow?.let { outputs += DownloadedVideo(it, "Slideshow · ${post.title}", post.creator, post.caption, "TikTok:$id") }
+        slideshow?.let { outputs += DownloadedVideo(it, "Slideshow · ${post.title}", post.creator, post.caption, sourceId) }
         if (job.photoMode != "slideshow") images.forEachIndexed { index, file ->
-            outputs += DownloadedVideo(file, "${index + 1}/${images.size} · ${post.title}", post.creator, post.caption, "TikTok:$id", photo = true)
+            outputs += DownloadedVideo(file, "${index + 1}/${images.size} · ${post.title}", post.creator, post.caption, sourceId, photo = true)
         }
         progress(100)
         return outputs.first().copy(title = "${images.size} photos${if (slideshow != null) " · Slideshow" else ""} · ${post.title}", extraOutputs = outputs.drop(1))
     }
 
-    private fun fetch(urls: List<String>, file: File, limit: Long) {
-        if (limit <= 0) throw PhotoPostException("The photo post exceeds the chosen size limit.")
-        var failure: Exception? = null
+    private fun <T> fetch(urls: List<String>, file: File, limit: Long, source: PhotoSource, verify: (File) -> T): T {
+        if (limit <= 0) throw PhotoPostException(PHOTO_SIZE_LIMIT)
+        var failure: IOException? = null
+        var transient: IOException? = null
         for (url in urls) {
+            var keep = false
             try {
-                val c = connection(url, page = false)
+                val c = connection(url, page = false, source = source)
                 try {
-                    if (c.contentLengthLong > limit) throw PhotoPostException("The photo post exceeds the chosen size limit.")
+                    if (c.contentLengthLong > limit) throw PhotoPostException(PHOTO_SIZE_LIMIT)
                     c.inputStream.use { input -> file.outputStream().use { out ->
                         val buffer = ByteArray(64 * 1024); var total = 0L
                         while (true) {
-                            if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
+                            if (Thread.currentThread().isInterrupted) throw InterruptedException()
                             val count = input.read(buffer); if (count < 0) break
-                            total += count; if (total > limit) throw PhotoPostException("The photo post exceeds the chosen size limit.")
+                            total += count; if (total > limit) throw PhotoPostException(PHOTO_SIZE_LIMIT)
                             out.write(buffer, 0, count)
                         }
-                        if (total == 0L) throw IOException("Empty image response")
-                        if (c.contentLengthLong >= 0 && total != c.contentLengthLong) throw IOException("Incomplete image transfer")
+                        if (total == 0L) throw IOException("Empty ${source.title} media response")
+                        if (c.contentLengthLong >= 0 && total != c.contentLengthLong) throw IOException("Incomplete ${source.title} media transfer")
                     } }
                 } finally { c.disconnect() }
-                return
-            } catch (e: Exception) { failure = e }
+                val result = verify(file)
+                keep = true
+                return result
+            } catch (error: IOException) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                if (error is PhotoHttpException && error.blocked) throw error
+                if (error !is PhotoPostException) transient = error
+                failure = error
+            } finally { if (!keep) file.delete() }
         }
-        throw failure ?: PhotoPostException("The image could not be downloaded.")
+        throw transient ?: failure ?: PhotoPostException("The photo media could not be downloaded.")
     }
-    private fun connection(start: String, page: Boolean): HttpURLConnection {
+
+    private fun verifyPhoto(file: File, number: Int): String {
+        val failed = "Image $number did not pass validation. The album was not saved."
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth.toLong() * bounds.outHeight > 80_000_000) {
+            throw PhotoPostException(failed)
+        }
+        val extension = when (bounds.outMimeType) {
+            "image/jpeg" -> "jpg"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            else -> throw PhotoPostException("Image $number uses an unsupported format.")
+        }
+        // A valid header can still describe a truncated image. Decode a small sample without changing the original bytes.
+        try {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.setTargetSampleSize(maxOf(1, maxOf(info.size.width, info.size.height) / 512))
+            }.recycle()
+        } catch (_: ImageDecoder.DecodeException) { throw PhotoPostException(failed) }
+        return extension
+    }
+    private fun resolveTikTokLink(start: String): String = request(start, page = true, source = PhotoSource.TIKTOK,
+        onRedirect = { uri ->
+            uri.takeIf { it.host.lowercase() in tiktokPostHosts && tiktokPostPath.matches(it.rawPath.orEmpty()) }?.toString()
+        }, onSuccess = { link ->
+            try { link.url.toString() } finally { link.disconnect() }
+        })
+
+    private fun connection(start: String, page: Boolean, source: PhotoSource = PhotoSource.TIKTOK): HttpURLConnection =
+        request(start, page, source, onRedirect = { null }, onSuccess = { it })
+
+    private fun <T> request(
+        start: String,
+        page: Boolean,
+        source: PhotoSource,
+        onRedirect: (URI) -> T?,
+        onSuccess: (HttpURLConnection) -> T
+    ): T {
         var value = start
-        repeat(6) {
+        repeat(6) { hop ->
             val uri = URI(value); val host = uri.host?.lowercase().orEmpty()
-            val valid = if (page) uri.scheme == "https" && uri.port == -1 && uri.userInfo == null && (host == "tiktok.com" || host.endsWith(".tiktok.com")) else PhotoMetadata.mediaURL(value)
+            val valid = if (page) uri.scheme == "https" && uri.port == -1 && uri.userInfo == null && (host == "tiktok.com" || host.endsWith(".tiktok.com")) else source.acceptsMedia(value)
             if (!valid) throw PhotoPostException("The source redirected outside its supported media hosts.")
-            val c = URL(value).openConnection() as HttpURLConnection
+            // A validated canonical post location identifies the post without another GET to its landing page.
+            if (hop > 0) onRedirect(uri)?.let { return it }
+            val c = openConnection(URL(value))
             c.connectTimeout = 15000; c.readTimeout = 20000; c.instanceFollowRedirects = false
-            c.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36")
-            if (!page) c.setRequestProperty("Referer", "https://www.tiktok.com/")
-            val code = c.responseCode
+            val userAgent = if (source == PhotoSource.INSTAGRAM) "Mozilla/5.0"
+                else "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36"
+            c.setRequestProperty("User-Agent", userAgent)
+            if (!page) c.setRequestProperty("Referer", source.referer)
+            val code = try { c.responseCode } catch (error: IOException) { c.disconnect(); throw error }
             if (code in 300..399) {
                 val location = c.getHeaderField("Location"); c.disconnect()
                 value = uri.resolve(location ?: throw IOException("Missing redirect")).toString()
-            } else if (code == 200) return c
-            else { c.disconnect(); throw PhotoPostException("TikTok could not deliver this post ($code). Try again later.") }
+            } else if (code == 200) return onSuccess(c)
+            else {
+                c.disconnect()
+                if (code in setOf(403, 408, 429, 500, 502, 503, 504)) throw PhotoHttpException(code, source.title)
+                throw PhotoPostException("${source.title} could not deliver this post ($code). Try again later.")
+            }
         }
         throw PhotoPostException("The post redirected too many times.")
     }
+
+    private companion object {
+        val tiktokPostHosts = setOf("tiktok.com", "www.tiktok.com", "m.tiktok.com")
+        val tiktokPostPath = Regex("/@[A-Za-z0-9._]+/(?:photo|video)/[0-9]{6,}/?")
+    }
+}
+
+private const val PHOTO_SIZE_LIMIT = "The photo post exceeds the chosen size limit."
+
+internal suspend fun <T> photoIo(block: () -> T): T = try {
+    runInterruptible(Dispatchers.IO, block)
+} catch (error: IOException) {
+    currentCoroutineContext().ensureActive()
+    throw error
+}
+
+internal suspend fun resolvePhotoShortLink(resolve: () -> String): String? = try {
+    runInterruptible(Dispatchers.IO, resolve)
+} catch (error: IOException) {
+    currentCoroutineContext().ensureActive()
+    if (error is InterruptedIOException && error !is SocketTimeoutException) throw error
+    null
 }

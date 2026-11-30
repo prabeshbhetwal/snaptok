@@ -1,8 +1,13 @@
 package app.snaptok.core
 
+import app.snaptok.download.PhotoHttpException
+import app.snaptok.download.PhotoSoundtrackException
+import app.snaptok.download.PhotoSoundtrackTimeoutException
+import app.snaptok.download.RETRY_WITHOUT_MUSIC_GUIDANCE
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.IOException
+import java.net.SocketTimeoutException
 
 class FailurePolicyTest {
     @Test fun rateLimitsAndAccessBlocksDoNotRetryOrSuggestUpdating() {
@@ -19,10 +24,65 @@ class FailurePolicyTest {
         assertFalse(FailurePolicy.classify(IOException("ERROR: [TikTok] 123: HTTP Error 403: Forbidden")).retryable)
         assertFalse(FailurePolicy.classify(IOException("ERROR: [TikTok] 123: HTTP Error 429: Too Many Requests")).retryable)
     }
+    @Test fun temporaryHttpFailuresRetryEvenWhenTheSourceSaysUnavailable() {
+        listOf(
+            "HTTP Error 408: Request Timeout",
+            "HTTP 500: Internal Server Error",
+            "HTTP Error: 502 Bad Gateway",
+            "HTTP Error 503: Service Unavailable",
+            "HTTP 504: Gateway Timeout"
+        ).forEach { status ->
+            val failure = FailurePolicy.classify(IOException("Unable to download webpage: $status"))
+            assertTrue(status, FailurePolicy.shouldRetry(failure, 0))
+            assertTrue(failure.message.contains("temporarily unavailable"))
+        }
+        assertFalse(FailurePolicy.classify(IOException("Post 7312503555123456789 is unavailable")).retryable)
+    }
+    @Test fun accessDenialsStillStopRetriesAfterATemporaryHttpWarning() {
+        listOf("HTTP Error 403: Forbidden", "HTTP Error 429: Too Many Requests", "Video is private", "Login required", "This video is unavailable").forEach { error ->
+            val failure = FailurePolicy.classify(IOException("WARNING: HTTP Error 503: Service Unavailable\nERROR: $error"))
+            assertFalse(error, failure.retryable)
+        }
+        val failure = FailurePolicy.classify(IOException("WARNING: HTTP Error 403: Forbidden\nERROR: HTTP Error 503: Service Unavailable"))
+        assertTrue(failure.retryable)
+    }
     @Test fun unsupportedAudioMergeHasClearPermanentFailure() {
         val failure = FailurePolicy.classify(IllegalStateException("Separate audio track requires merging"))
         assertFalse(failure.retryable)
         assertTrue(failure.message.contains("sound"))
+    }
+    @Test fun soundtrackHttpFailuresRetainProviderCooldownsAndOfferLocalRecovery() {
+        val limited = FailurePolicy.classify(PhotoHttpException(429).forSoundtrack())
+        assertFalse(limited.retryable)
+        assertTrue(limited.message.contains("Wait a while"))
+        assertTrue(limited.message.endsWith(RETRY_WITHOUT_MUSIC_GUIDANCE))
+
+        val blocked = FailurePolicy.classify(PhotoHttpException(403).forSoundtrack())
+        assertFalse(blocked.retryable)
+        assertTrue(blocked.message.contains("blocked"))
+        assertTrue(blocked.message.endsWith(RETRY_WITHOUT_MUSIC_GUIDANCE))
+
+        val unavailable = FailurePolicy.classify(PhotoHttpException(503).forSoundtrack())
+        assertTrue(FailurePolicy.shouldRetry(unavailable, 0))
+        assertFalse(FailurePolicy.shouldRetry(unavailable, 2))
+        assertTrue(unavailable.message.endsWith(RETRY_WITHOUT_MUSIC_GUIDANCE))
+        assertFalse(FailurePolicy.classify(PhotoHttpException(403)).message.contains(RETRY_WITHOUT_MUSIC_GUIDANCE))
+        assertFalse(FailurePolicy.classify(PhotoHttpException(503)).message.contains(RETRY_WITHOUT_MUSIC_GUIDANCE))
+    }
+
+    @Test fun soundtrackTransferFailuresKeepStorageAndRequestDetailsSeparate() {
+        val timeout = PhotoSoundtrackTimeoutException(SocketTimeoutException("signed-url-token"))
+        val timeoutFailure = FailurePolicy.classify(timeout)
+        assertTrue(timeoutFailure.retryable)
+        assertTrue(timeoutFailure.message.endsWith(RETRY_WITHOUT_MUSIC_GUIDANCE))
+        assertFalse(timeoutFailure.message.contains("signed-url-token"))
+
+        val storage = PhotoSoundtrackException("The slideshow soundtrack download was interrupted.", retryable = true,
+            cause = IOException("ENOSPC: no space left"))
+        val storageFailure = FailurePolicy.classify(storage)
+        assertFalse(storageFailure.retryable)
+        assertTrue(storageFailure.message.contains("free storage"))
+        assertFalse(storageFailure.message.contains(RETRY_WITHOUT_MUSIC_GUIDANCE))
     }
     @Test fun networkRetriesAreBounded() {
         val failure = FailurePolicy.classify(IOException("Connection reset"))

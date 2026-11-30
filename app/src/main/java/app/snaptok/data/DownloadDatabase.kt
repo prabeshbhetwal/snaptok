@@ -50,6 +50,7 @@ data class DownloadJob(
 @Dao
 interface DownloadDao {
     @Query("SELECT * FROM downloads ORDER BY createdAt DESC") fun observeAll(): Flow<List<DownloadJob>>
+    @Query("SELECT * FROM downloads WHERE id = :id") fun observe(id: String): Flow<DownloadJob?>
     @Query("SELECT * FROM downloads WHERE id = :id") suspend fun get(id: String): DownloadJob?
     @Query("SELECT * FROM downloads WHERE url = :url") suspend fun findUrl(url: String): DownloadJob?
     @Query("SELECT * FROM downloads WHERE requestKey = :key") suspend fun findRequest(key: String): DownloadJob?
@@ -85,6 +86,13 @@ interface DownloadDao {
     suspend fun cancel(id: String): Int
     @Query("UPDATE downloads SET status = 'Queued', progress = 0, attempts = 0, error = NULL WHERE id = :id AND status IN ('Failed', 'Cancelled')")
     suspend fun reset(id: String): Int
+    @Query("""
+        UPDATE downloads SET status = 'Queued', progress = 0, attempts = 0, error = NULL,
+            destinationTreeUri = :tree, destinationLabel = :label, maxSizeMb = :limit, slideMusic = :music, requestKey = :key
+        WHERE id = :id AND status = 'Failed' AND mediaUri IS NULL AND outputsJson = '[]'
+            AND requestKey NOT LIKE 'export:%'
+    """)
+    suspend fun resetWithRecoveryOptions(id: String, tree: String?, label: String, limit: Int, music: Boolean, key: String): Int
 }
 
 @Database(entities = [DownloadJob::class], version = 4, exportSchema = true)
