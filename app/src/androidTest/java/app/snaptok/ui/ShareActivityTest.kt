@@ -32,7 +32,7 @@ class ShareActivityTest {
     private val container get() = (context.applicationContext as SnapTokApplication).container
     private val device get() = UiDevice.getInstance(instrumentation)
 
-    private fun shareAndReturn(text: String, rejected: Boolean = false) {
+    private fun shareAndReturn(text: String, rejected: Boolean = false, clipOnly: Boolean = false) {
         context.startActivity(Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         assertTrue(device.wait(Until.hasObject(By.pkg(context.packageName).text("Save")), 10_000))
@@ -49,13 +49,17 @@ class ShareActivityTest {
         instrumentation.runOnMainSync { monitor.addLifecycleCallback(callback) }
         try {
             val intent = Intent(Intent.ACTION_SEND).setType("text/plain").setPackage(context.packageName)
-                .putExtra(Intent.EXTRA_TEXT, text).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (clipOnly) intent.clipData = android.content.ClipData.newPlainText("Post", text)
+            else intent.putExtra(Intent.EXTRA_TEXT, text)
             assertEquals(ShareActivity::class.java.name, intent.resolveActivity(context.packageManager)?.className)
             context.startActivity(intent)
             assertTrue("ShareActivity did not receive the share", created.await(10, TimeUnit.SECONDS))
             assertEquals(Intent.ACTION_SEND, shared.get().intent.action)
             assertEquals("text/plain", shared.get().intent.type)
-            assertEquals(text, shared.get().intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
+            val delivered = shared.get().intent
+            assertEquals(text, if (clipOnly) delivered.clipData?.getItemAt(0)?.text?.toString()
+                else delivered.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
             if (rejected) {
                 assertTrue(device.wait(Until.hasObject(By.textContains("Use a supported video-post link")), 10_000))
                 (device.wait(Until.findObject(By.text("Back")), 5000) ?: error("Share rejection Back button missing")).click()
@@ -90,7 +94,7 @@ class ShareActivityTest {
             assertTrue(container.dao.insert(job) != -1L)
             val before = container.dao.all().map { it.id }.toSet()
             assertTrue(work.getWorkInfosForUniqueWork("download-$id").get().isEmpty())
-            shareAndReturn(url)
+            shareAndReturn(url, clipOnly = true)
             assertEquals(before, container.dao.all().map { it.id }.toSet())
             assertEquals(job, container.dao.get(id))
             assertTrue(work.getWorkInfosForUniqueWork("download-$id").get().isEmpty())

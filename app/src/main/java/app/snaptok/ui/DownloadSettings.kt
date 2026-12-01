@@ -18,6 +18,7 @@ import app.snaptok.core.VideoQuality
 import app.snaptok.data.DownloadOptions
 import app.snaptok.data.DownloadSettings
 import app.snaptok.data.PlatformPreset
+import app.snaptok.overlay.FloatingSaveSettings
 
 internal fun LazyListScope.settingsItems(
     model: MainViewModel,
@@ -68,7 +69,32 @@ internal fun LazyListScope.settingsItems(
     }
     if (BuildConfig.BUILD_TYPE == "preview" || !BuildConfig.PUBLIC_PREVIEW) item { SettingsSectionHeading("Updates") }
     if (BuildConfig.BUILD_TYPE == "preview") item { AppUpdatesCard() }
+    if (BuildConfig.BUILD_TYPE == "personalPreview") item {
+        SettingCard("Personal Preview") {
+            SettingsDetail("Installed version ${BuildConfig.VERSION_NAME} · build ${BuildConfig.VERSION_CODE}")
+            SettingsDetail("Install a newer Personal Preview APK over this copy to keep your Library.")
+        }
+    }
     if (!BuildConfig.PUBLIC_PREVIEW) item { DownloadEngineCard(engine, updating) { model.updateEngine() } }
+    if (BuildConfig.PUBLIC_PREVIEW) {
+        item { FloatingSaveSettings(systemNotifications) }
+        item {
+            SettingCard("Photo defaults") {
+                PhotoOptions(settings.options, PhotoOptionsScope.ImportDefaults) { value ->
+                    model.changeSettings { current ->
+                        current.copy(options = current.options.copy(photoMode = value.photoMode, slideSeconds = value.slideSeconds))
+                    }
+                }
+                if (settings.options.photoMode != "images") {
+                    Text("Maximum slideshow dimension", style = MaterialTheme.typography.titleSmall)
+                    VideoQualityPicker(settings.options.qualityHeight, model::setDefaultQuality) { size ->
+                        if (size == 0) "Automatic · up to 1080 px" else "$size px"
+                    }
+                    SettingsDetail("Caps the longer edge of new slideshows. Original files keep their dimensions.")
+                }
+            }
+        }
+    }
     advancedSettingsItems(model, settings, presets, editPlatform)
     item {
         val uriHandler = LocalUriHandler.current
@@ -79,7 +105,7 @@ internal fun LazyListScope.settingsItems(
             } else {
                 Text("Public videos from TikTok, X, Instagram, YouTube, Facebook and Reddit, plus Twitch clips and recorded videos. Photo posts can produce slideshows on TikTok, X, Instagram and YouTube when the complete image sequence is available.")
                 SettingsDetail("Private or login-required posts, Stories and live streams are unavailable. Instagram can limit public access.")
-                SettingsDetail("Shared posts save the first video unless an X link selects a specific video. Use Check post to choose several.")
+                SettingsDetail("Shared posts save the first video unless an X link selects a specific video. For posts with several videos, use Check video formats in Save to choose which to download.")
                 SettingsDetail("Downloads connect to their source. SnapTok reads the clipboard after a Paste or floating Save tap. Update checks contact GitHub. SnapTok has no account, ads or analytics.")
             }
             SettingsDetail(stringResource(R.string.download_use_notice))
@@ -150,13 +176,13 @@ internal fun DownloadQualityCard(height: Int, change: (Int) -> Unit) {
 }
 
 @Composable
-internal fun VideoQualityPicker(height: Int, change: (Int) -> Unit) {
+internal fun VideoQualityPicker(height: Int, change: (Int) -> Unit, label: (Int) -> String = VideoQuality::label) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        OutlinedButton(onClick = { expanded = true }) { Text(VideoQuality.label(height)) }
+        OutlinedButton(onClick = { expanded = true }) { Text(label(height)) }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             VideoQuality.defaults.forEach { candidate ->
-                DropdownMenuItem(text = { Text(VideoQuality.label(candidate)) }, onClick = {
+                DropdownMenuItem(text = { Text(label(candidate)) }, onClick = {
                     change(candidate)
                     expanded = false
                 })

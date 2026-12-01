@@ -32,11 +32,14 @@ object FailurePolicy {
             }
             error is PhotoSoundtrackTimeoutException -> soundtrackFailure("The slideshow soundtrack download timed out.", retryable = true)
             error is PhotoHttpException && error.soundtrack -> when (error.status) {
+                401, 451 -> soundtrackFailure("The source restricted access to the soundtrack.", retryable = false)
                 403 -> soundtrackFailure("The source blocked the soundtrack request.", retryable = false)
                 429 -> soundtrackFailure("The source is limiting soundtrack requests. Wait a while before requesting the soundtrack again.", retryable = false)
                 in temporaryHttpStatuses -> soundtrackFailure("The source is temporarily unavailable for this soundtrack.", retryable = true)
                 else -> soundtrackFailure("The slideshow soundtrack could not be downloaded.", retryable = false)
             }
+            error is PhotoHttpException && error.status in setOf(401, 451) ->
+                DownloadFailure("The source restricted access to this post. Open the original post to check availability.", false)
             error is app.snaptok.download.PhotoPostException -> DownloadFailure(error.message ?: "This photo post could not be saved.", false)
             "live streams are not supported" in text -> DownloadFailure("Live streams cannot be saved. Try again after the stream has ended.", false)
             "no downloadable media returned" in text -> DownloadFailure("No supported media was returned. The post may be live, unavailable or above the file size limit.", false)

@@ -8,6 +8,7 @@ import android.widget.ImageButton
 import kotlinx.coroutines.flow.MutableStateFlow
 
 internal data class SaveFeedback(val text: String, val time: Long = System.currentTimeMillis())
+internal const val PUBLIC_LINK_READY = "Link ready in Save"
 internal object FloatingFeedback { val latest = MutableStateFlow(SaveFeedback("", 0)) }
 
 internal class FloatingButton(context: Context) : ImageButton(context) {

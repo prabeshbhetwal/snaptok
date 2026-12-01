@@ -2,6 +2,7 @@ package app.snaptok.download
 
 import android.app.Application
 import app.snaptok.core.VideoLink
+import app.snaptok.data.DownloadJob
 import app.snaptok.data.DownloadOptions
 import app.snaptok.data.downloadRequestKey
 import org.json.JSONArray
@@ -11,6 +12,12 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.RuntimeEnvironment
+import kotlinx.coroutines.runBlocking
+import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -25,7 +32,7 @@ class PhotoMetadataTest {
         val post = PhotoMetadata.parse(html(), "123456789")
         assertEquals("https://p16.tiktokcdn.com/first.jpg", post.images[0][0])
         assertEquals("https://p16.tiktokcdn.com/second.jpg", post.images[1][0])
-        assertNotNull(post.music)
+        assertEquals(listOf("https://sf16.tiktokcdn.com/sound.mp3"), post.soundtrackUrls)
     }
     @Test fun photoLinkIsAcceptedWithoutTracking() {
         assertEquals("https://www.tiktok.com/@creator/photo/123456789", VideoLink.parse("https://www.tiktok.com/@creator/photo/123456789?tracking=yes").url)
@@ -39,16 +46,79 @@ class PhotoMetadataTest {
         assertThrows(PhotoPostException::class.java) { PhotoMetadata.parse(html(), "999999999") }
         assertThrows(PhotoPostException::class.java) { PhotoMetadata.parse(html(JSONArray()), "123456789") }
     }
+
+    @Test fun cutOffPageIsRetryableWithoutAnEmbedOrMediaRequest() {
+        val requested = mutableListOf<String>()
+        val context = RuntimeEnvironment.getApplication()
+        val downloader = PhotoDownloader(context) { url ->
+            requested += url.toString()
+            // Even a parseable body is incomplete when the provider advertised additional bytes.
+            response(url, html(), missing = 20)
+        }
+        val error = assertThrows(IOException::class.java) {
+            runBlocking { downloader.downloadIfPhoto(DownloadJob("photos", POST), context.cacheDir) {} }
+        }
+        assertEquals(listOf(PAGE), requested)
+        assertTrue(app.snaptok.core.FailurePolicy.classify(error).retryable)
+    }
+
+    @Test fun shorterEmbedCannotReplaceAPartiallyAccessibleAlbum() {
+        val requested = mutableListOf<String>()
+        val context = RuntimeEnvironment.getApplication()
+        val partial = html(JSONArray().put(image("first")).put(JSONObject()))
+        val embed = """<script id="__FRONTITY_CONNECT_STATE__">{"source":{"data":{"/embed/v2/123456789":{"videoData":{
+            "itemInfos":{"id":"123456789"},"imagePostInfo":{"displayImages":[{"urlList":["https://p16.tiktokcdn.com/first.jpg"]}]}
+            }}}}}</script>"""
+        val downloader = PhotoDownloader(context) { url ->
+            requested += url.toString()
+            response(url, if (url.toString() == PAGE) partial else embed)
+        }
+        val error = assertThrows(PhotoPostException::class.java) {
+            runBlocking { downloader.downloadIfPhoto(DownloadJob("photos", POST), context.cacheDir) {} }
+        }
+        assertTrue(error.message.orEmpty().contains("Image 2"))
+        assertEquals(listOf(PAGE, "https://www.tiktok.com/embed/v2/123456789"), requested)
+    }
+
+    @Test fun providerRestrictionStopsBeforeEmbedOrMediaRequests() {
+        val context = RuntimeEnvironment.getApplication()
+        for (body in listOf(html().replace("\"itemInfo\":", "\"statusCode\":10216,\"itemInfo\":"),
+            html().replace("\"desc\":", "\"privateItem\":true,\"desc\":"))) {
+            val requested = mutableListOf<String>()
+            val downloader = PhotoDownloader(context) { url -> requested += url.toString(); response(url, body) }
+            val error = assertThrows(PhotoPostException::class.java) {
+                runBlocking { downloader.downloadIfPhoto(DownloadJob("photos", POST), context.cacheDir) {} }
+            }
+            assertFalse(app.snaptok.core.FailurePolicy.classify(error).retryable)
+            assertEquals(listOf(PAGE), requested)
+        }
+    }
+
+    private fun response(url: URL, html: String, missing: Int = 0): HttpURLConnection = object : HttpURLConnection(url) {
+        private val bytes = html.toByteArray()
+        override fun getResponseCode() = 200
+        override fun getContentLengthLong() = bytes.size.toLong() + missing
+        override fun getInputStream() = ByteArrayInputStream(bytes)
+        override fun connect() {}
+        override fun disconnect() {}
+        override fun usingProxy() = false
+    }
     @Test fun rejectsUntrustedMediaHosts() {
         listOf("http://p16.tiktokcdn.com/a.jpg", "https://tiktokcdn.com.evil.test/a.jpg", "https://127.0.0.1/a.jpg", "https://user@p16.tiktokcdn.com/a.jpg").forEach { assertFalse(PhotoMetadata.mediaURL(it)) }
     }
     @Test fun embedFallbackPreservesIdentityAndImageOrder() {
         val video = JSONObject().put("itemInfos", JSONObject().put("id", "123456789").put("text", "Photo post"))
             .put("imagePostInfo", JSONObject().put("displayImages", JSONArray().put(JSONObject().put("urlList", JSONArray().put("https://p16.tiktokcdn.com/first.jpg")))) )
-            .put("musicInfos", JSONObject().put("playUrl", JSONArray().put("https://sf16.tiktokcdn.com/sound.mp3")))
+            .put("musicInfos", JSONObject().put("playUrl", JSONArray().put("https://evil.test/sound.mp3")
+                .put("https://sf16.tiktokcdn.com/sound.mp3").put("https://sf16.tiktokcdn.com/backup.mp3")))
         val root = JSONObject().put("source", JSONObject().put("data", JSONObject().put("/embed/v2/123456789", JSONObject().put("videoData", video))))
         val result = PhotoMetadata.parseEmbed("<script id=\"__FRONTITY_CONNECT_STATE__\">$root</script>", "123456789")
         assertEquals("https://p16.tiktokcdn.com/first.jpg", result.images.single().single())
-        assertEquals("https://sf16.tiktokcdn.com/sound.mp3", result.music)
+        assertEquals(listOf("https://sf16.tiktokcdn.com/sound.mp3", "https://sf16.tiktokcdn.com/backup.mp3"), result.soundtrackUrls)
+    }
+
+    private companion object {
+        const val POST = "https://www.tiktok.com/@creator/photo/123456789"
+        const val PAGE = "https://www.tiktok.com/@creator/video/123456789"
     }
 }

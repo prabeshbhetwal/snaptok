@@ -6,13 +6,16 @@ object VideoQuality {
     fun label(height: Int) = if (height == 0) "Best available" else "${height}p"
     /** Resolution is capped by [sort], not here, so this selector is the same for every preference. */
     fun selector(): String {
-        return "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/bestvideo[ext=mp4]+bestaudio/bestvideo[ext=mp4]/bv*+ba/b"
+        // Exhaust formats with sound before choosing a genuinely silent stream.
+        // yt-dlp's bare "best" also accepts audio-only posts. Keep unknown codecs eligible for direct MP4 links.
+        val combined = "best[vcodec!=?none][acodec!=?none]"
+        return "bestvideo[ext=mp4]+bestaudio[ext=m4a]/$combined[ext=mp4]/bestvideo[ext=mp4]+bestaudio/bestvideo+bestaudio/$combined/bestvideo[ext=mp4]/bestvideo"
     }
     fun sort(height: Int): String? = if (height == 0) null else "res:$height"
     fun format(extension: String, height: Int, width: Int, videoCodec: String?, audioCodec: String?) =
         VideoFormat(extension, height, videoCodec != "none" && (height > 0 || width > 0 || videoCodec != null), audioCodec != "none", width)
     fun heights(formats: List<VideoFormat>): List<Int> {
-        val videos = formats.filter { it.extension == "mp4" && it.hasVideo && it.resolution in 1..4320 }
+        val videos = formats.filter { it.hasVideo && it.resolution in 1..4320 }
         return videos.map { it.resolution }.distinct().sortedDescending()
     }
 }

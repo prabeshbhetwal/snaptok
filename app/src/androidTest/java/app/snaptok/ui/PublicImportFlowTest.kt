@@ -31,11 +31,18 @@ class PublicImportFlowTest {
     private val device get() = UiDevice.getInstance(instrumentation)
     private val container get() = (context.applicationContext as SnapTokApplication).container
 
-    @Test fun publicSaveOffersTheAndroidFilePicker() {
+    @Test fun publicSavePutsTheCopiedLinkFirstAndStillOffersTheAndroidFilePicker() {
         assumeTrue(BuildConfig.PUBLIC_PREVIEW)
+        val link = "https://www.tiktok.com/@example/video/1234567890123456789"
         context.startActivity(Intent(context, MainActivity::class.java)
+            .putExtra(EXTRA_COPIED_POST_LINK, link)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
-        requireNotNull(device.wait(Until.findObject(By.text("Choose files")), 15_000)).click()
+        assertTrue(device.wait(Until.hasObject(By.text("Save a post")), 15_000))
+        assertTrue(device.hasObject(By.text(link)))
+        assertTrue(device.hasObject(By.desc("Paste link")))
+        assertTrue(device.hasObject(By.text("Open original post").enabled(true)))
+        assertFalse(device.hasObject(By.text("Import media")))
+        requireNotNull(device.wait(Until.findObject(By.text("Import files")), 6_000)).click()
         try {
             val documents = device.wait(Until.hasObject(By.pkg("com.android.documentsui")), 10_000) ||
                 device.hasObject(By.pkg("com.google.android.documentsui"))
@@ -63,7 +70,6 @@ class PublicImportFlowTest {
     }
 
     @Test fun sharedMediaMakesAnIndependentSavedCopy() = runBlocking {
-        assumeTrue(BuildConfig.PUBLIC_PREVIEW)
         assertEquals("1", device.executeShellCommand("getprop ro.kernel.qemu").trim())
         val original = instrumentation.context.assets.open("sample.mp4").use { it.readBytes() }
         val before = container.dao.all().map { it.id }.toSet()
@@ -74,10 +80,12 @@ class PublicImportFlowTest {
             container.preferences.update {
                 it.copy(options = it.options.copy(destinationTreeUri = null, destinationLabel = DEFAULT_DESTINATION))
             }
-            startShare(Intent(Intent.ACTION_SEND).setType("video/mp4")
+            val share = Intent(Intent.ACTION_SEND).setType("video/mp4").setPackage(context.packageName)
                 .putExtra(Intent.EXTRA_STREAM, source)
                 .apply { clipData = ClipData.newRawUri("Public media test", source) }
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            assertEquals(ShareActivity::class.java.name, share.resolveActivity(context.packageManager)?.className)
+            context.startActivity(share)
             requireNotNull(device.wait(Until.findObject(By.text("Import selected files").enabled(true)), 15_000)).click()
             assertTrue(device.wait(Until.hasObject(By.text("Added 1 item to Library.")), 30_000))
             val saved = container.dao.all().single { it.id !in before && it.requestKey.startsWith("import:") }
@@ -88,7 +96,12 @@ class PublicImportFlowTest {
             assertArrayEquals(original, context.contentResolver.openInputStream(copy)!!.use { it.readBytes() })
             requireNotNull(device.wait(Until.findObject(By.text("View Library")), 6_000)).click()
             assertTrue(device.wait(Until.hasObject(By.textContains(fixtureName)), 15_000))
+            requireNotNull(device.wait(Until.findObject(By.text("Save")), 6_000)).click()
+            assertTrue(device.wait(Until.hasObject(By.text("Recent saves")), 6_000))
+            requireNotNull(device.wait(Until.findObject(By.textContains(fixtureName)), 6_000)).click()
+            assertTrue(device.wait(Until.hasObject(By.text("Now playing")), 6_000))
         } finally {
+            device.pressBack()
             container.dao.all().filter { it.id !in before && it.requestKey.startsWith("import:") }.forEach {
                 runCatching { StorageManager(context, container.dao).delete(it) }
             }

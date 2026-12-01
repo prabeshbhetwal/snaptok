@@ -31,11 +31,14 @@ class ShareActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (BuildConfig.PUBLIC_PREVIEW) showPublicShare()
-        else queueDeveloperShare()
+        if (!BuildConfig.PUBLIC_PREVIEW && intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+            queueLink()
+        } else {
+            showSharedContent()
+        }
     }
 
-    private fun showPublicShare() {
+    private fun showSharedContent() {
         val request = runCatching { readPublicShare(intent) }.getOrDefault(PublicShare.Invalid)
         setContent {
             val preferences by model.preferences.collectAsStateWithLifecycle()
@@ -63,7 +66,7 @@ class ShareActivity : ComponentActivity() {
                                 }
                                 PublicShare.Invalid -> {
                                     Text("Could not open this share", style = MaterialTheme.typography.titleLarge)
-                                    Text("Share a supported HTTPS post link or up to $MAX_IMPORT_FILES readable media files. You can also choose files inside SnapTok.")
+                                    Text("Share a supported post link or up to $MAX_IMPORT_FILES readable media files.")
                                 }
                             }
                             if (status != MediaImportStatus.Importing) {
@@ -89,7 +92,7 @@ class ShareActivity : ComponentActivity() {
         finish()
     }
 
-    private fun queueDeveloperShare() {
+    private fun queueLink() {
         val error = mutableStateOf<String?>(null)
         setContent {
             SnapTokTheme((application as app.snaptok.SnapTokApplication).container.preferences.snapshot().theme) {
@@ -110,8 +113,7 @@ class ShareActivity : ComponentActivity() {
         }
         lifecycleScope.launch {
             try {
-                require(intent.action == Intent.ACTION_SEND && intent.type == "text/plain") { "Share a supported video-post link to SnapTok." }
-                val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+                val text = intent.sharedPostText()
                 val message = (application as SnapTokApplication).container.queue.enqueue(text)
                 Toast.makeText(this@ShareActivity, message, Toast.LENGTH_SHORT).show()
                 finish()
@@ -129,10 +131,17 @@ internal sealed interface PublicShare {
     data object Invalid : PublicShare
 }
 
+private fun Intent.sharedPostText(): String {
+    val extra = getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+    val item = clipData?.takeIf { it.itemCount == 1 }?.getItemAt(0)
+    val link = item?.uri?.takeIf { it.scheme in setOf("http", "https") }
+    return listOfNotNull(extra, item?.text?.toString(), link?.toString()).distinct().joinToString("\n")
+}
+
 internal fun readPublicShare(intent: Intent): PublicShare {
     val action = intent.action
     if (action == Intent.ACTION_SEND && intent.type == "text/plain") {
-        val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty()
+        val text = intent.sharedPostText()
         return publicPostLink(text)?.let { PublicShare.Post(it) } ?: PublicShare.Invalid
     }
     if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return PublicShare.Invalid

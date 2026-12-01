@@ -27,7 +27,7 @@ class YouTubePhotoPostTest {
         assertEquals("Public image post", post.title)
         assertEquals("Creator", post.creator)
         assertEquals(listOf(listOf(firstLarge, firstSmall), listOf(second)), post.images)
-        assertNull(post.music)
+        assertTrue(post.soundtrackUrls.isEmpty())
     }
 
     @Test fun supportsAnExactSingleImageButRejectsMissingOrDuplicatePostIdentity() {

@@ -31,7 +31,7 @@ class XPhotoPostTest {
         assertEquals("publicuser", post.creator)
         assertEquals("An album of four photos", post.caption)
         assertEquals(urls.map { listOf("$it?name=orig", it) }, post.images)
-        assertNull(post.music)
+        assertTrue(post.soundtrackUrls.isEmpty())
     }
 
     @Test fun refusesMixedMissingAndContradictoryAttachmentLists() {

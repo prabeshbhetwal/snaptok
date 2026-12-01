@@ -13,7 +13,6 @@ import app.snaptok.BuildConfig
 import app.snaptok.data.DownloadOptions
 import app.snaptok.update.AppUpdateState
 import app.snaptok.update.PreviewUpdate
-import java.io.File
 
 @Preview(name = "Download settings", widthDp = 390)
 @Preview(
@@ -38,9 +37,10 @@ private fun DownloadDefaultsPreview() {
     }
 }
 
-@Preview(name = "Updates ready", widthDp = 390)
+@Preview(name = "Update available", widthDp = 390)
+@Preview(name = "Update available at large text", widthDp = 360, fontScale = 1.8f)
 @Composable
-private fun UpdatesReadyPreview() {
+private fun UpdateAvailablePreview() {
     val sample = PreviewUpdate(
         versionCode = BuildConfig.VERSION_CODE + 1L,
         versionName = "0.7.0",
@@ -48,7 +48,7 @@ private fun UpdatesReadyPreview() {
         size = 85_000_000L,
         sha256 = "a".repeat(64),
         url = "https://example.invalid/update.apk",
-        releaseNotes = ""
+        releaseNotes = "• Paste a link from Save.\n• Quickly find recent downloads in Library."
     )
     SnapTokTheme {
         Surface {
@@ -58,9 +58,10 @@ private fun UpdatesReadyPreview() {
             ) {
                 SettingsSectionHeading("Updates")
                 AppUpdatesCardContent(
-                    state = AppUpdateState.Ready(sample, File("preview.apk")),
+                    state = AppUpdateState.Available(sample),
                     check = {},
                     download = {},
+                    deferUpdate = {},
                     cancelDownload = {},
                     install = {},
                     discard = {}

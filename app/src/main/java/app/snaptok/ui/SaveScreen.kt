@@ -3,6 +3,7 @@ package app.snaptok.ui
 import android.content.ClipboardManager
 import android.content.res.Configuration
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -33,10 +34,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.snaptok.R
 import app.snaptok.core.VideoLink
 import app.snaptok.core.canContainPhotoPost
+import app.snaptok.core.usesPhotoPostRoute
 import app.snaptok.core.VideoQuality
 import app.snaptok.core.videoPlatform
 import app.snaptok.data.*
-import java.net.URI
 
 @Composable
 fun PageHeading(eyebrow: String? = null, title: String, description: String? = null) {
@@ -63,7 +64,14 @@ private fun saveLink(text: String) = runCatching { VideoLink.parse(text).url }.g
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SaveScreen(model: MainViewModel, jobs: List<DownloadJob>, settings: DownloadSettings, folder: (String?) -> Unit, library: () -> Unit) {
+fun SaveScreen(
+    model: MainViewModel,
+    jobs: List<DownloadJob>,
+    settings: DownloadSettings,
+    folder: (String?) -> Unit,
+    library: () -> Unit,
+    showDownload: (String) -> Unit,
+) {
     val text by model.input.collectAsStateWithLifecycle()
     var batch by rememberSaveable { mutableStateOf(false) }
     var audio by rememberSaveable { mutableStateOf(false) }
@@ -80,13 +88,14 @@ fun SaveScreen(model: MainViewModel, jobs: List<DownloadJob>, settings: Download
     val context = LocalContext.current
     val url = remember(text, batch) { if (batch) null else saveLink(text) }
     val photoLink = url?.takeIf(::canContainPhotoPost)
+    val photoOnlyRoute = photoLink?.let(::usesPhotoPostRoute) == true
     val platform = url?.let(::videoPlatform)
     val preset = platform?.let(presets::get)
     val defaults = settings.options.withPlatformPreset(preset)
     val quality = qualityOverride ?: defaults.qualityHeight
     val photoOverride = photoDraft?.takeIf { it.url == photoLink && !audio }?.options(defaults)
     val photos = photoOverride ?: defaults
-    val folderLabel = saveDestination(batch, audio, photoLink, photos)
+    val folderLabel = saveDestination(batch, audio, photoOnlyRoute, photos)
 
     LaunchedEffect(model) {
         model.events.collect { event ->
@@ -156,8 +165,10 @@ fun SaveScreen(model: MainViewModel, jobs: List<DownloadJob>, settings: Download
                                 }
                             }
                         }
-                        OutlinedButton(onClick = { model.inspect(text) }, enabled = !batch && text.isNotBlank() && !busy && !inspecting) {
-                            Text(if (inspecting) "Checking…" else "Check post")
+                        if (!photoOnlyRoute) {
+                            OutlinedButton(onClick = { model.inspect(text) }, enabled = !batch && text.isNotBlank() && !busy && !inspecting) {
+                                Text(if (inspecting) "Checking…" else "Check video formats")
+                            }
                         }
                     }
                     qualities?.takeUnless { batch }?.let { result ->
@@ -194,6 +205,9 @@ fun SaveScreen(model: MainViewModel, jobs: List<DownloadJob>, settings: Download
                 }
             }
         }
+        item("recent-saves") {
+            RecentSaves(jobs, library, model::openJob, showDownload)
+        }
         item("sharing-guide") {
             Column {
                 TextButton(onClick = { help = !help }) { Text(if (help) "Hide guide" else "How sharing works") }
@@ -205,29 +219,58 @@ fun SaveScreen(model: MainViewModel, jobs: List<DownloadJob>, settings: Download
             }
         }
         item("notification-permission") { NotificationPermissionCard(settings.notificationsEnabled) }
-        item("library-shortcut") {
-            val active = jobs.count { it.status in listOf(JobStatus.QUEUED, JobStatus.DOWNLOADING, JobStatus.SAVING, JobStatus.RETRYING) }
-            Card(onClick = library, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
-                Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically) {
+    }
+}
+
+@Composable
+internal fun RecentSaves(
+    jobs: List<DownloadJob>,
+    library: () -> Unit,
+    play: (String) -> Unit,
+    showDownload: (String) -> Unit,
+) {
+    val recent = jobs.asSequence()
+        .filter { (it.status == JobStatus.SAVED && it.mediaUri != null) || activeDownload(it) }
+        .take(3).toList()
+    if (recent.isEmpty()) return
+
+    Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Recent saves", modifier = Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            TextButton(onClick = library) { Text("View Library") }
+        }
+        for (job in recent) {
+            key(job.id) {
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                val ready = job.status == JobStatus.SAVED
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = SnapTokLayout.TouchTarget)
+                        .clickable(role = Role.Button, onClickLabel = if (ready) "Open saved media" else "View details") {
+                            if (ready) play(job.id) else showDownload(job.id)
+                        }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Column(Modifier.weight(1f)) {
-                        Text("Your library", style = MaterialTheme.typography.titleMedium)
-                        Text("${jobs.count { it.status == JobStatus.SAVED }} saved · $active active", style = MaterialTheme.typography.bodySmall)
+                        Text(job.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(downloadStage(job), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Icon(SnapIcons.ArrowForward, null)
+                    Spacer(Modifier.width(SnapTokLayout.ItemGap))
+                    Icon(if (ready) SnapIcons.PlayArrow else SnapIcons.ArrowForward, null, Modifier.size(20.dp))
                 }
             }
         }
     }
 }
 
-private fun saveDestination(batch: Boolean, audio: Boolean, photoLink: String?, options: DownloadOptions): String {
+private fun saveDestination(batch: Boolean, audio: Boolean, photoOnlyRoute: Boolean, options: DownloadOptions): String {
     if (batch) return "Platform folders from Settings"
     if (options.destinationTreeUri != null) return options.destinationLabel
     if (audio) return "Music · Music/SnapTok"
-    // A TikTok short link can be a video or an album, so use the configured label until resolved.
-    if (photoLink == null) return options.destinationLabel
-    val path = URI.create(photoLink).path
-    if ("/photo/" !in path && !path.startsWith("/post/")) return options.destinationLabel
+    if (!photoOnlyRoute) return options.destinationLabel
     return when (options.photoMode) {
         "images" -> "Gallery · Pictures/SnapTok"
         "both" -> "Gallery · Pictures/SnapTok and Movies/SnapTok"
@@ -263,23 +306,9 @@ private fun SaveForm(
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     PageHeading(title = "Save a post")
                     SettingsDetail(stringResource(R.string.download_use_notice))
-                    OutlinedTextField(
-                        value = text,
-                        onValueChange = onChange,
-                        modifier = Modifier.fillMaxWidth(),
-                        readOnly = busy,
-                        label = { Text(if (batch) "Paste up to 50 video links" else "Video link") },
-                        minLines = if (batch) 3 else 1,
-                        maxLines = if (batch) 5 else 3,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        shape = RoundedCornerShape(18.dp)
-                    )
+                    SaveLinkField(text, onChange, batch, busy)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
-                        FilledTonalButton(onClick = onPaste, enabled = !busy, modifier = Modifier.semanticsLabel("Paste link")) {
-                            Icon(SnapIcons.ContentPaste, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(SnapTokLayout.ItemGap))
-                            Text("Paste link", Modifier.clearAndSetSemantics {})
-                        }
+                        PasteLinkButton(onPaste, enabled = !busy)
                         OutlinedButton(
                             onClick = toggleOptions,
                             modifier = Modifier.semantics { stateDescription = if (optionsExpanded) "Expanded" else "Collapsed" }
@@ -318,6 +347,30 @@ private fun SaveForm(
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun SaveLinkField(text: String, onChange: (String) -> Unit, batch: Boolean = false, readOnly: Boolean = false) {
+    OutlinedTextField(
+        value = text,
+        onValueChange = onChange,
+        modifier = Modifier.fillMaxWidth(),
+        readOnly = readOnly,
+        label = { Text(if (batch) "Paste up to 50 video links" else "Video link") },
+        minLines = if (batch) 3 else 1,
+        maxLines = if (batch) 5 else 3,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        shape = RoundedCornerShape(18.dp),
+    )
+}
+
+@Composable
+internal fun PasteLinkButton(onPaste: () -> Unit, enabled: Boolean = true) {
+    FilledTonalButton(onClick = onPaste, enabled = enabled, modifier = Modifier.semanticsLabel("Paste link")) {
+        Icon(SnapIcons.ContentPaste, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(SnapTokLayout.ItemGap))
+        Text("Paste link", Modifier.clearAndSetSemantics {})
     }
 }
 

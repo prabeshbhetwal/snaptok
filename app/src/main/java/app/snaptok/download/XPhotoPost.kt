@@ -70,7 +70,7 @@ internal object XPhotoPost {
             val caption = tweet.optJSONObject("details")?.optString("full_text").orEmpty().take(4_000)
             val creator = tweet.optJSONObject("core")?.optJSONObject("user_results")?.optJSONObject("result")
                 ?.optJSONObject("core")?.optString("screen_name").orEmpty().take(200)
-            photos = PhotoPost(expectedId, caption.trim().take(100).ifBlank { "X photos" }, creator, caption, images, music = null)
+            photos = PhotoPost(expectedId, caption.trim().take(100).ifBlank { "X photos" }, creator, caption, images)
         }
         return photos
     }

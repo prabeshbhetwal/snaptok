@@ -28,8 +28,9 @@ internal sealed interface AppUpdateState {
     data object OpeningInstaller : AppUpdateState
 }
 
-internal class AppUpdateViewModel(application: Application) : AndroidViewModel(application) {
-    private val feed = PreviewUpdateFeed()
+internal class AppUpdateViewModel(application: Application, private val feed: PreviewUpdateFeed) : AndroidViewModel(application) {
+    constructor(application: Application) : this(application, PreviewUpdateFeed())
+
     private val installer = PreviewApkInstaller(application)
     private val directory = File(application.cacheDir, "app-updates")
     private val current = MutableStateFlow<AppUpdateState>(AppUpdateState.Check())
@@ -77,6 +78,10 @@ internal class AppUpdateViewModel(application: Application) : AndroidViewModel(a
                 if (!keep) withContext(NonCancellable + Dispatchers.IO) { apk.delete() }
             }
         }
+    }
+
+    fun deferUpdate() {
+        if (current.value is AppUpdateState.Available) current.value = AppUpdateState.Check()
     }
 
     fun cancelDownload() { downloadJob?.cancel() }

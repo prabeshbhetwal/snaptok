@@ -62,7 +62,7 @@ interface DownloadDao {
     @Query("UPDATE downloads SET creator = :creator, caption = :caption, sourceId = :sourceId WHERE id = :id")
     suspend fun metadata(id: String, creator: String, caption: String, sourceId: String)
     @Query("UPDATE downloads SET outputsJson = :outputs, mediaUri = CASE WHEN status = 'Saved' THEN mediaUri ELSE NULL END WHERE id = :id") suspend fun outputs(id: String, outputs: String)
-    @Query("UPDATE downloads SET status = 'Queued', mediaUri = NULL, progress = 0 WHERE id = :id AND status = 'Saved'") suspend fun missing(id: String): Int
+    @Query("UPDATE downloads SET status = 'Queued', mediaUri = NULL, progress = 0, attempts = 0 WHERE id = :id AND status = 'Saved'") suspend fun missing(id: String): Int
     @Query("UPDATE downloads SET unmetered = :unmetered, charging = :charging, maxSizeMb = :limit WHERE id = :id AND status IN ('Failed', 'Cancelled', 'Saved')")
     suspend fun requestOptions(id: String, unmetered: Boolean, charging: Boolean, limit: Int)
     @Query("UPDATE downloads SET status = 'Queued', error = NULL WHERE id = :id AND status = 'Downloading'")

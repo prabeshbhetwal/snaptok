@@ -35,6 +35,16 @@ class PhotoShortLinkTest {
         }
     }
 
+    @Test fun blockedProbeKeepsTheResponseWithoutTryingAnotherExtractor() {
+        for (status in listOf(401, 403, 429, 451)) {
+            val error = assertThrows(PhotoHttpException::class.java) {
+                runBlocking { resolvePhotoShortLink { throw PhotoHttpException(status) } }
+            }
+            assertEquals(status, error.status)
+            assertEquals(false, app.snaptok.core.FailurePolicy.classify(error).retryable)
+        }
+    }
+
     @Test fun cancelledProbeDoesNotReturnAFallback() = runBlocking {
         for (error in listOf(SocketTimeoutException("Read timed out"), InterruptedIOException("Read interrupted"))) {
             val started = CompletableDeferred<Unit>()

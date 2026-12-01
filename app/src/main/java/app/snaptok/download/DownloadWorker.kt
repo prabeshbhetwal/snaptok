@@ -50,10 +50,13 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             if ((job.charging && !charging) || (job.unmetered && metered)) { dao.interrupted(jobId); return Result.retry() }
         }
         val directory = File(applicationContext.cacheDir, "staging/$jobId")
+        // Android can restart the worker for charging or connectivity before any transfer runs.
+        // Advance the transfer budget only after a recorded failure, and resume an interrupted attempt.
+        val attempt = if (job.status == JobStatus.RETRYING) job.attempts + 1 else maxOf(1, job.attempts)
         return try {
+            if (dao.start(jobId, attempt) == 0) return Result.success()
             if (foreground) setForeground(getForegroundInfo())
             container.notifications.clearFailure(jobId)
-            if (dao.start(jobId, runAttemptCount + 1) == 0) return Result.success()
             var lastProgress = -1
             var lastUpdate = 0L
             val video = try {
@@ -130,7 +133,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             throw error
         } catch (error: Exception) {
             val failure = if (error is PublicationCleanupException) DownloadFailure(error.message!!, false) else FailurePolicy.classify(error, engine.isStale())
-            val retry = FailurePolicy.shouldRetry(failure, runAttemptCount)
+            val retry = FailurePolicy.shouldRetry(failure, attempt - 1)
             dao.failed(jobId, if (retry) JobStatus.RETRYING else JobStatus.FAILED, failure.message)
             if (retry) Result.retry() else {
                 if (foreground) runCatching { container.notifications.failed(jobId, failure.message) }

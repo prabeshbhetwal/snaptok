@@ -1,6 +1,6 @@
 # Android Preview updates
 
-Preview builds 16 and later have **Settings → App updates**. Install an Android update over the existing SnapTok Preview to keep the Library. A check fetches `updates/preview.json` from the `master` branch with no sign-in. The user chooses when to check, download and hand the APK to Android for confirmation.
+Public Preview builds 16 and later have **Settings → App updates**. Install an Android update over the existing SnapTok Preview to keep the Library. A check fetches `updates/preview.json` from the `master` branch with no sign-in. Build 20 shows the offered build, download size and **What’s new** before download. **Not now** returns to the check screen. The user can check again whenever they choose.
 
 The Preview manifest alone requests Android's permission to install packages and exposes the app-update cache to the system installer through a temporary read grant. Android may ask the user to allow installs from SnapTok before presenting the installer. The updater rejects an APK whose size or SHA-256 differs from the manifest, whose package or build number differs from the offered SnapTok update, or whose signing certificates differ from the installed build. The new build number must be higher than the installed one.
 
@@ -20,3 +20,13 @@ On 1 December 2026, build 17 ran the in-app update flow on a disposable Android 
 Build 19 keeps the existing Preview package, signing certificate and Library schema. It uses the platform’s own download and export tools followed by media import. The release includes the matching native source archive and notices. The original Android code is licensed under [GPL‑3.0-only](../LICENSE). [Native runtime audit](../THIRD_PARTY_NOTICES.md)
 
 Verify that the applicable platform terms or approval cover the automated method before enabling a public route. For other routes, use the provider's own download or export tool. The authorised-use notice explains the user's responsibility for the content. [Platform review](android-platform-permissions.md) · [Authorised use and Android privacy](android-terms.md)
+
+## Personal Preview APK
+
+`sh scripts/build-local.sh :app:assemblePersonalPreview` builds the local variant with the original link downloader and its download, photo, quality and floating-button preferences. The local APK uses `app.snaptok`, the Preview signing certificate and the same Library database. Open it on Android while SnapTok is still installed and choose **Update**. This build uses manual APK updates. Respect the source platform’s terms and download controls when using it.
+
+### Personal Preview 1.0.0 (build 21)
+
+Share a post link to queue it using the photo mode in Settings. For a single link, you can also choose the mode on the Save tab. **Images** saves the originals in order, **Slideshow** saves one MP4, and **Both** saves the MP4 and the originals. If you requested music and the post cannot supply a playable soundtrack, the Library offers **Retry without music**.
+
+If the source app lets you save or share the original media, you can select those files in Android, choose **Share → SnapTok**, and select the same three photo modes. For a slideshow made from shared files, you can add an M4A soundtrack. This also works for photos from platforms without a supported album link.
