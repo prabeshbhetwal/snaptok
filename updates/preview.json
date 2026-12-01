@@ -1,0 +1,9 @@
+{
+  "versionCode": 19,
+  "versionName": "0.6.6",
+  "minSdk": 29,
+  "size": 127241525,
+  "sha256": "42d532bf6613637e69a659e4c0cbbeb59fc4bb0fadd8a15028c7c38803bdecf4",
+  "url": "https://github.com/prabeshbhetwal/snaptok/releases/download/v0.6.6-preview/SnapTok-0.6.6-build19-universal-preview.apk",
+  "releaseNotes": "Keep your Library and import media saved through the platform’s download or export tools."
+}
