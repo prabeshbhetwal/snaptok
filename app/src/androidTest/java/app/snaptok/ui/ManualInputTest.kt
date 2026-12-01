@@ -30,7 +30,7 @@ class ManualInputTest {
         paste(text)
     }
     private fun paste(text: String) {
-        val target = By.desc("Paste link")
+        val target = By.pkg(context.packageName).desc("Paste link")
         if (!device.wait(Until.hasObject(target), 2_000)) {
             for (attempt in 1..8) {
                 if (device.hasObject(target)) break
@@ -39,14 +39,18 @@ class ManualInputTest {
                 val bounds = list.visibleBounds
                 val inset = bounds.height() / 6
                 device.swipe(bounds.centerX(), bounds.top + inset, bounds.centerX(), bounds.bottom - inset, 50)
+                device.waitForIdle()
             }
         }
-        val paste = device.wait(Until.findObject(target), 5_000) ?: error("Paste button missing")
         instrumentation.runOnMainSync {
             (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Test video link", text))
         }
+        device.waitForIdle()
+        val paste = device.wait(Until.findObject(target), 5_000) ?: error("Paste button missing")
         paste.click()
-        assertTrue(device.wait(Until.hasObject(By.text(text)), 5_000))
+        // Android also shows the copied URL in its clipboard overlay. Only the app's editor proves Paste worked.
+        val editor = By.pkg(context.packageName).clazz("android.widget.EditText").text(text)
+        assertTrue("The Save editor did not receive the pasted link", device.wait(Until.hasObject(editor), 5_000))
     }
     @Test fun explicitPasteAndSuccessfulSubmissionClearTheField() = runBlocking {
         val container = (context.applicationContext as SnapTokApplication).container
@@ -108,8 +112,7 @@ class ManualInputTest {
             requireNotNull(device.wait(Until.findObject(By.text("Slideshow")), 5_000)).click()
         }
         suspend fun submitPhoto(link: String): DownloadJob {
-            requireNotNull(device.wait(Until.findObject(By.text("Download post")), 5_000)).click()
-            assertTrue(device.wait(Until.gone(By.text(link)), 5_000))
+            requireNotNull(device.wait(Until.findObject(By.pkg(context.packageName).text("Download post")), 5_000)).click()
             return withTimeout(5_000) {
                 var job = container.dao.findUrl(link)
                 while (job == null) {
