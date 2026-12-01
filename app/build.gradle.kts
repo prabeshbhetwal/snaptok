@@ -16,8 +16,8 @@ android {
         applicationId = "app.snaptok"
         minSdk = 29
         targetSdk = 35
-        versionCode = 20
-        versionName = "0.6.7"
+        versionCode = 22
+        versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += runtimeAbis }
         buildConfigField("boolean", "PUBLIC_PREVIEW", "true")
@@ -37,8 +37,8 @@ android {
             require(publicProfile == "true" || publicProfile == "false") { "snaptokPublicPreview must be true or false." }
             buildConfigField("boolean", "PUBLIC_PREVIEW", publicProfile)
         }
-        // Local testing only: retain the installed preview's signer for safe upgrades.
-        // Public releases must use a dedicated release key / Play App Signing.
+        // The existing Preview channel uses this signer for in-place Library-preserving upgrades.
+        // Production distribution uses a dedicated release key or Play App Signing.
         create("preview") {
             initWith(getByName("release"))
             signingConfig = signingConfigs.getByName("debug")

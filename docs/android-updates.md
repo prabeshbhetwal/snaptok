@@ -1,6 +1,6 @@
 # Android Preview updates
 
-Public Preview builds 16 and later have **Settings → App updates**. Install an Android update over the existing SnapTok Preview to keep the Library. A check fetches `updates/preview.json` from the `master` branch with no sign-in. Build 20 shows the offered build, download size and **What’s new** before download. **Not now** returns to the check screen. The user can check again whenever they choose.
+Public Preview builds 16 and later have **Settings → App updates**. Install an Android update over the existing SnapTok Preview to keep the Library. A check fetches `updates/preview.json` from the `master` branch with no sign-in. Version 1.0.0 shows the offered build, download size and **What’s new** before download. **Not now** returns to the check screen. The user can check again whenever they choose.
 
 The Preview manifest alone requests Android's permission to install packages and exposes the app-update cache to the system installer through a temporary read grant. Android may ask the user to allow installs from SnapTok before presenting the installer. The updater rejects an APK whose size or SHA-256 differs from the manifest, whose package or build number differs from the offered SnapTok update, or whose signing certificates differ from the installed build. The new build number must be higher than the installed one.
 
