@@ -90,6 +90,60 @@ class PhotoPipelineTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun tiktokVideoAliasHonoursAllThreePhotoModesAndUsesPlayableSoundtrack() = runBlocking {
+        val instrument = InstrumentationRegistry.getInstrumentation()
+        val context = instrument.targetContext
+        val root = File(context.cacheDir, "photo-modes-${UUID.randomUUID()}").apply { mkdirs() }
+        val red = png(Color.RED, size = 320)
+        val blue = png(Color.BLUE, size = 320)
+        val sound = instrument.context.assets.open("audio-only.m4a").use { it.readBytes() }
+        val page = meta(listOf(listOf("$CDN/red.png"), listOf("$CDN/blue.png")))
+        val items = """[{"urlList":["$CDN/red.png"]},{"urlList":["$CDN/blue.png"]}]"""
+        val embed = """<script id="__FRONTITY_CONNECT_STATE__">{"source":{"data":{"/embed/v2/1234567890":{"videoData":{
+            "itemInfos":{"id":"1234567890"},"imagePostInfo":{"displayImages":$items},
+            "musicInfos":{"playUrl":["$CDN/unplayable","$CDN/music"]}}}}}}</script>""".toByteArray()
+        try {
+            for (mode in listOf("images", "slideshow", "both")) {
+                val requests = mutableListOf<String>()
+                val downloader = PhotoDownloader(context) { url ->
+                    requests += url.toString()
+                    val body = when (url.toString()) {
+                        PAGE -> page
+                        EMBED -> embed
+                        "$CDN/red.png" -> red
+                        "$CDN/blue.png" -> blue
+                        "$CDN/unplayable" -> "Not audio".toByteArray()
+                        "$CDN/music" -> sound
+                        else -> error("Unexpected fixture request $url")
+                    }
+                    Response(url, 200, body)
+                }
+                val job = DownloadJob("album", PAGE, photoMode = mode, slideSeconds = 2)
+                val directory = File(root, mode)
+                assertNull(downloader.downloadIfPhoto(job, directory) {})
+                assertNull(downloader.downloadTikTokVideoAlias(job, directory, "9876543210") {})
+                assertTrue(requests.isEmpty())
+                val result = requireNotNull(downloader.downloadTikTokVideoAlias(job, directory, "1234567890") {})
+                val outputs = listOf(result) + result.extraOutputs
+                val originals = outputs.filter { it.photo }
+                val slideshow = outputs.filter { !it.photo }
+                if (mode == "slideshow") assertTrue(originals.isEmpty()) else {
+                    assertEquals(2, originals.size)
+                    assertArrayEquals(red, originals[0].file.readBytes())
+                    assertArrayEquals(blue, originals[1].file.readBytes())
+                }
+                val expected = mutableListOf(PAGE)
+                if (mode != "images") expected += EMBED
+                expected += listOf("$CDN/red.png", "$CDN/blue.png")
+                if (mode == "images") assertTrue(slideshow.isEmpty()) else {
+                    PhotoSlideshow.verifySlideshow(slideshow.single().file, 4_000_000L, withMusic = true)
+                    expected += listOf("$CDN/unplayable", "$CDN/music")
+                }
+                assertEquals(expected, requests)
+            }
+        } finally { root.deleteRecursively() }
+    }
+
     @Test fun albumAndSoundtrackRequestsKeepTemporaryAndBlockedFailuresDistinct() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val root = File(context.cacheDir, "photo-retry-${UUID.randomUUID()}").apply { mkdirs() }
@@ -172,8 +226,8 @@ class PhotoPipelineTest {
         } finally { root.deleteRecursively() }
     }
 
-    private fun png(colour: Int): ByteArray {
-        val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+    private fun png(colour: Int, size: Int = 32): ByteArray {
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         return try {
             bitmap.eraseColor(colour)
             ByteArrayOutputStream().apply { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, this)) }.toByteArray()
@@ -202,6 +256,7 @@ class PhotoPipelineTest {
     private companion object {
         const val POST = "https://www.tiktok.com/@fixture/photo/1234567890"
         const val PAGE = "https://www.tiktok.com/@fixture/video/1234567890"
+        const val EMBED = "https://www.tiktok.com/embed/v2/1234567890"
         const val CDN = "https://a.tiktokcdn.com"
     }
 }

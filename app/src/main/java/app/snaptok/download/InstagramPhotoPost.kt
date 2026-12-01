@@ -109,7 +109,7 @@ internal object InstagramPhotoPost {
             val caption = post.optJSONObject("edge_media_to_caption")?.optJSONArray("edges")?.optJSONObject(0)
                 ?.optJSONObject("node")?.optString("text").orEmpty().take(4000)
             val creator = post.optJSONObject("owner")?.optString("username").orEmpty()
-            Sidecar(id, ids, hasCount, PhotoPost(id, caption.take(100).ifBlank { "Instagram photos" }, creator, caption, images, null))
+            Sidecar(id, ids, hasCount, PhotoPost(id, caption.take(100).ifBlank { "Instagram photos" }, creator, caption, images))
         } catch (_: JSONException) { null }
     }
 }

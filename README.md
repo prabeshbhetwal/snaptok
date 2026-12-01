@@ -25,7 +25,9 @@ Only download, edit or share content you are legally allowed to use. Follow appl
 3. Open SnapTok, tap **Choose files**, select the media in Android, then confirm the import. You can also share actual media files to SnapTok from another app.
 4. Open the result from **Library**. Use the available player, sharing and export actions. You can remove an entry from history and choose separately whether to delete the saved file.
 
-The default Gallery destinations are **Movies/SnapTok**, **Pictures/SnapTok** and **Music/SnapTok**. You can choose a different folder in Settings. A supported social link can open the original post so you can use the platform’s available controls.
+The default Gallery destinations are **Movies/SnapTok**, **Pictures/SnapTok** and **Music/SnapTok**. You can choose a different folder in Settings. The public Save screen opens supported post links so you can use the platform’s own controls. Recent saves open from the Save screen.
+
+The local **Personal Preview** build keeps the original link downloader and customization. It installs over an existing same-signed Preview using Android’s installer. [Personal Preview build and update instructions](docs/android-updates.md#personal-preview-apk)
 
 ## Build
 

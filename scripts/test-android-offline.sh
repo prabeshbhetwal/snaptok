@@ -49,7 +49,7 @@ fi
 snaptok_shell input keyevent KEYCODE_WAKEUP
 snaptok_shell wm dismiss-keyguard
 
-snaptok_classes='app.snaptok.data.MigrationTest,app.snaptok.data.UpgradeTest,app.snaptok.download.GalleryPublisherTest,app.snaptok.download.NativeEngineTest,app.snaptok.download.MediaPipelineTest,app.snaptok.ui.ManualInputTest,app.snaptok.ui.SavedMediaTest,app.snaptok.ui.LibraryFeatureTest,app.snaptok.download.PhotoPipelineTest#slideshowPreservesImagesAndLoopsSoundtrack,app.snaptok.download.PhotoPipelineTest#imageCandidatesAreValidatedBeforeKeepingTheAlbumsOriginalOrder,app.snaptok.download.PhotoPipelineTest#albumAndSoundtrackRequestsKeepTemporaryAndBlockedFailuresDistinct,app.snaptok.download.CustomFolderTest,app.snaptok.ui.ShareActivityTest,app.snaptok.download.ConstraintTest,app.snaptok.overlay.FloatingSaveTest#invalidClipboardReturnsToPreviousScreenWithoutAJob,app.snaptok.overlay.FloatingSaveTest#sizeDragAndLongPressHideWork,app.snaptok.ui.RecoveryFlowTest,app.snaptok.ui.DownloadNavigationTest'
+snaptok_classes='app.snaptok.data.MigrationTest,app.snaptok.data.UpgradeTest,app.snaptok.download.GalleryPublisherTest,app.snaptok.download.NativeEngineTest,app.snaptok.download.MediaPipelineTest,app.snaptok.ui.ManualInputTest,app.snaptok.ui.SavedMediaTest,app.snaptok.ui.LibraryFeatureTest,app.snaptok.download.PhotoPipelineTest#slideshowPreservesImagesAndLoopsSoundtrack,app.snaptok.download.PhotoPipelineTest#imageCandidatesAreValidatedBeforeKeepingTheAlbumsOriginalOrder,app.snaptok.download.PhotoPipelineTest#albumAndSoundtrackRequestsKeepTemporaryAndBlockedFailuresDistinct,app.snaptok.download.PhotoPipelineTest#tiktokVideoAliasHonoursAllThreePhotoModesAndUsesPlayableSoundtrack,app.snaptok.download.CustomFolderTest,app.snaptok.ui.ShareActivityTest,app.snaptok.download.ConstraintTest,app.snaptok.overlay.FloatingSaveTest#invalidClipboardReturnsToPreviousScreenWithoutAJob,app.snaptok.overlay.FloatingSaveTest#sizeDragAndLongPressHideWork,app.snaptok.ui.RecoveryFlowTest,app.snaptok.ui.DownloadNavigationTest,app.snaptok.ui.PublicImportFlowTest#sharedMediaMakesAnIndependentSavedCopy'
 sh scripts/build-local.sh :app:connectedDebugAndroidTest \
     "-Pandroid.testInstrumentationRunnerArguments.class=$snaptok_classes" \
     --no-daemon --no-parallel --max-workers=1 \
@@ -65,8 +65,8 @@ import xml.etree.ElementTree as ET
 build = Path('work/build-directory.txt').read_text().strip()
 cases = [case for path in Path(build, 'outputs/androidTest-results/connected').rglob('*.xml')
          for case in ET.parse(path).getroot().iter('testcase')]
-assert len(cases) == 29, f'Expected 29 native tests, found {len(cases)}'
+assert len(cases) == 32, f'Expected 32 native tests, found {len(cases)}'
 assert all(not any(case.find(tag) is not None for tag in ('failure', 'error', 'skipped'))
            for case in cases), 'Native tests failed, errored or skipped'
-print('Offline Android integration: 29 passed; 0 failures/errors/skips')
+print('Offline Android integration: 32 passed; 0 failures/errors/skips')
 PY

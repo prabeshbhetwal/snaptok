@@ -16,8 +16,8 @@ android {
         applicationId = "app.snaptok"
         minSdk = 29
         targetSdk = 35
-        versionCode = 19
-        versionName = "0.6.6"
+        versionCode = 22
+        versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += runtimeAbis }
         buildConfigField("boolean", "PUBLIC_PREVIEW", "true")
@@ -37,13 +37,18 @@ android {
             require(publicProfile == "true" || publicProfile == "false") { "snaptokPublicPreview must be true or false." }
             buildConfigField("boolean", "PUBLIC_PREVIEW", publicProfile)
         }
-        // Local testing only: retain the installed preview's signer for safe upgrades.
-        // Public releases must use a dedicated release key / Play App Signing.
+        // The existing Preview channel uses this signer for in-place Library-preserving upgrades.
+        // Production distribution uses a dedicated release key or Play App Signing.
         create("preview") {
             initWith(getByName("release"))
             signingConfig = signingConfigs.getByName("debug")
             isDebuggable = false
             matchingFallbacks += listOf("release")
+        }
+        // This local variant keeps the owner's existing signature and download workflow.
+        create("personalPreview") {
+            initWith(getByName("preview"))
+            buildConfigField("boolean", "PUBLIC_PREVIEW", "false")
         }
     }
     compileOptions {
@@ -57,6 +62,12 @@ android {
     sourceSets["androidTest"].assets.srcDir("$projectDir/schemas")
     testOptions { unitTests.isIncludeAndroidResources = true }
     lint { abortOnError = true }
+}
+androidComponents.onVariants(androidComponents.selector().withBuildType("personalPreview")) { variant ->
+    variant.outputs.forEach { output ->
+        output.versionCode.set(21)
+        output.versionName.set("1.0.0")
+    }
 }
 val verifyPackagedRuntime = tasks.register("verifyPackagedRuntime") {
     doLast {
@@ -80,6 +91,9 @@ tasks.matching { it.name == "kspPreviewKotlin" }.configureEach {
 }
 tasks.matching { it.name == "kspReleaseKotlin" }.configureEach {
     mustRunAfter(tasks.matching { it.name == "kspDebugKotlin" || it.name == "kspPreviewKotlin" })
+}
+tasks.matching { it.name == "kspPersonalPreviewKotlin" }.configureEach {
+    mustRunAfter(tasks.matching { it.name in setOf("kspDebugKotlin", "kspPreviewKotlin", "kspReleaseKotlin") })
 }
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.04.01"))

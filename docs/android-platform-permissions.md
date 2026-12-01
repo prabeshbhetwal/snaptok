@@ -1,6 +1,6 @@
 # Android Preview platform permissions
 
-Reviewed 1 December 2026. The project has no documented approval for automated extraction from the seven services below. The public Android 0.6.6 Preview opens supported post links so users can use the platform’s own controls, then imports media explicitly selected or shared through Android. Use an official download or export method and respect the rights that apply to your content. [Authorised use and privacy](android-terms.md)
+Reviewed 1 December 2026. The project has no documented approval for automated extraction from the seven services below. The public Android Preview opens supported post links so users can use the platform’s own controls, then imports media explicitly selected or shared through Android. Use an official download or export method and respect the rights that apply to your content. [Authorised use and privacy](android-terms.md)
 
 | Service | Published conditions | Official option where available |
 | --- | --- | --- |

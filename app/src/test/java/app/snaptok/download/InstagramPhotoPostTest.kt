@@ -20,7 +20,7 @@ class InstagramPhotoPostTest {
         assertEquals(MEDIA, post.id)
         assertEquals("Fixture creator", post.creator)
         assertEquals(listOf(FIRST, SECOND), post.images.map { it.single() })
-        assertNull(post.music)
+        assertTrue(post.soundtrackUrls.isEmpty())
     }
 
     @Test fun completeExplicitCountDoesNotNeedASecondRequest() = runBlocking {

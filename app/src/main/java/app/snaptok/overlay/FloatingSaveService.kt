@@ -10,7 +10,6 @@ import android.graphics.drawable.GradientDrawable
 import android.os.*
 import android.provider.Settings
 import android.view.*
-import android.widget.ImageButton
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -61,9 +60,8 @@ class FloatingSaveService : Service() {
         super.onCreate()
         manager = getSystemService(WindowManager::class.java)
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
-        if (BuildConfig.PUBLIC_PREVIEW) return
         prefs.registerOnSharedPreferenceChangeListener(changed)
-        scope.launch {
+        if (!BuildConfig.PUBLIC_PREVIEW) scope.launch {
             var previous: Map<String, String>? = null
             (application as SnapTokApplication).container.dao.observeAll().collect { jobs ->
                 val activeJobs = jobs.filter { it.status in listOf(JobStatus.QUEUED, JobStatus.DOWNLOADING, JobStatus.RETRYING, JobStatus.SAVING) }
@@ -82,16 +80,25 @@ class FloatingSaveService : Service() {
         scope.launch {
             FloatingFeedback.latest.collect { feedback ->
                 if (System.currentTimeMillis() - feedback.time < 5000) {
-                    button?.apply { message = if (feedback.text.contains("saved", true)) "✓" else if (feedback.text.contains("queue", true)) "+" else if (feedback.text.startsWith("Captur")) "…" else "!"; contentDescription = "${actionLabel()} · ${feedback.text}"; alpha = 1f; invalidate() }
+                    button?.apply {
+                        message = when {
+                            BuildConfig.PUBLIC_PREVIEW -> if (feedback.text == PUBLIC_LINK_READY) "✓" else "!"
+                            feedback.text.contains("saved", true) -> "✓"
+                            feedback.text.contains("queue", true) -> "+"
+                            feedback.text.startsWith("Captur") -> "…"
+                            else -> "!"
+                        }
+                        contentDescription = "${actionLabel()} · ${feedback.text}"
+                        alpha = 1f
+                        invalidate()
+                    }
                     feedbackClear?.cancel(); feedbackClear = scope.launch { delay(2500); button?.apply { message = ""; contentDescription = actionLabel(); alpha = opacity(prefs.getFloat("opacity", .45f)); invalidate() }; resetFade() }
                 }
             }
         }
     }
-    // Debug declares specialUse. Preview removes this service and exits before the foreground call.
-    @android.annotation.SuppressLint("ForegroundServiceType")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (BuildConfig.PUBLIC_PREVIEW || intent?.action == HIDE || !Settings.canDrawOverlays(this)) {
+        if (intent?.action == HIDE || !Settings.canDrawOverlays(this)) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -102,7 +109,9 @@ class FloatingSaveService : Service() {
             val hide = PendingIntent.getService(this, 0, Intent(this, FloatingSaveService::class.java).setAction(HIDE), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             val open = PendingIntent.getActivity(this, 801, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             val notification = NotificationCompat.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_download)
-                .setContentTitle("Floating Save is on").setContentText("Tap to save using your selected Floating Save mode.")
+                .setContentTitle("Floating Save is on")
+                .setContentText(if (BuildConfig.PUBLIC_PREVIEW) "Use the floating button to bring a copied link to Save."
+                    else "Tap to save using your selected Floating Save mode.")
                 .setContentIntent(open).addAction(0, "Hide button", hide).setOngoing(true).setOnlyAlertOnce(true).build()
             ServiceCompat.startForeground(this, 80101, notification,
                 if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
@@ -130,7 +139,7 @@ class FloatingSaveService : Service() {
             val inset = size / 4
             setPadding(inset, inset, inset, inset)
             alpha = opacity(prefs.getFloat("opacity", .45f))
-            setOnClickListener { saveCopiedLink() }
+            setOnClickListener { handleTap() }
             setOnLongClickListener {
                 longPressed = true
                 if (prefs.getBoolean("holdMenu", false)) runCatching { startActivity(Intent(this@FloatingSaveService, FloatingControlActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
@@ -183,12 +192,12 @@ class FloatingSaveService : Service() {
         registered = true
         updateVisibility(); resetFade()
     }
-    private fun saveCopiedLink() {
+    private fun handleTap() {
         val now = SystemClock.elapsedRealtime()
         if (now - lastTap < 800 || getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
         lastTap = now
         if (prefs.getBoolean("haptic", false)) button?.performHapticFeedback(if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY)
-        if (prefs.getBoolean(CurrentPostRules.MODE, false)) {
+        if (!BuildConfig.PUBLIC_PREVIEW && prefs.getBoolean(CurrentPostRules.MODE, false)) {
             if (!CurrentPostAccessibilityService.startCapture()) {
                 val message = "Enable SnapTok — Save current post in Android Accessibility settings, or select Save copied link."
                 FloatingFeedback.latest.value = SaveFeedback(message)
@@ -198,9 +207,16 @@ class FloatingSaveService : Service() {
         }
         try {
             startActivity(Intent(this, SaveClipboardActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
-        } catch (_: Exception) { Toast.makeText(this, "Open SnapTok to save the copied link.", Toast.LENGTH_SHORT).show() }
+        } catch (_: Exception) {
+            val message = if (BuildConfig.PUBLIC_PREVIEW) "Open SnapTok and paste the link in Save." else "Open SnapTok to save the copied link."
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        }
     }
-    private fun actionLabel() = if (prefs.getBoolean(CurrentPostRules.MODE, false)) "Save current TikTok post" else "Save copied video link"
+    private fun actionLabel() = when {
+        BuildConfig.PUBLIC_PREVIEW -> "Bring copied link to Save"
+        prefs.getBoolean(CurrentPostRules.MODE, false) -> "Save current TikTok post"
+        else -> "Save copied video link"
+    }
     @Suppress("DEPRECATION")
     private fun available(): Point {
         val size = if (Build.VERSION.SDK_INT >= 30) manager.currentWindowMetrics.bounds.let { Point(it.width(), it.height()) }
@@ -220,15 +236,19 @@ class FloatingSaveService : Service() {
     }
     override fun onConfigurationChanged(newConfig: Configuration) { super.onConfigurationChanged(newConfig); if (button != null) { restorePosition(); updatePosition() } }
     override fun onDestroy() {
-        if (CurrentPostCapture.busy.value) CurrentPostAccessibilityService.stopCapture()
+        if (!BuildConfig.PUBLIC_PREVIEW && CurrentPostCapture.busy.value) CurrentPostAccessibilityService.stopCapture()
+        val wasAttached = button?.isAttachedToWindow == true
         button?.let { runCatching { manager.removeView(it) } }; button = null
         if (registered) unregisterReceiver(screen)
         prefs.unregisterOnSharedPreferenceChangeListener(changed)
         mutableActive.value = false
         scope.cancel(); handler.removeCallbacksAndMessages(null)
         stopForeground(STOP_FOREGROUND_REMOVE)
-        if (!BuildConfig.PUBLIC_PREVIEW && prefs.getBoolean("restoreNotice", true)) runCatching {
-            val restore = PendingIntent.getActivity(this, 802, Intent(this, MainActivity::class.java).putExtra("restoreFloating", true), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        if ((!BuildConfig.PUBLIC_PREVIEW || wasAttached) && prefs.getBoolean("restoreNotice", true)) runCatching {
+            val intent = if (BuildConfig.PUBLIC_PREVIEW) Intent(this, FloatingControlActivity::class.java)
+                .setAction(FloatingControlActivity.ACTION_RESTORE_FLOATING) else
+                Intent(this, MainActivity::class.java).putExtra("restoreFloating", true)
+            val restore = PendingIntent.getActivity(this, 802, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             getSystemService(NotificationManager::class.java).notify(80102, NotificationCompat.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_download)
                 .setContentTitle("Floating Save is hidden").setContentText("Tap to restore the button.").setContentIntent(restore).setAutoCancel(true).addAction(0, "Restore", restore).build())
         }

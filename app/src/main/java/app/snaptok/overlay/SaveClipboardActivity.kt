@@ -1,6 +1,8 @@
 package app.snaptok.overlay
 
+import android.app.KeyguardManager
 import android.content.ClipboardManager
+import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
 import android.widget.Toast
@@ -13,7 +15,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.snaptok.BuildConfig
 import app.snaptok.SnapTokApplication
+import app.snaptok.ui.EXTRA_COPIED_POST_LINK
+import app.snaptok.ui.MainActivity
 import app.snaptok.ui.SnapTokTheme
+import app.snaptok.ui.publicPostLink
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import androidx.lifecycle.lifecycleScope
@@ -25,8 +30,8 @@ class SaveClipboardActivity : ComponentActivity() {
     private var captureRequested = false
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (BuildConfig.PUBLIC_PREVIEW || savedInstanceState != null) { finish(); return }
         captureRequested = intent.hasExtra(CurrentPostCapture.EXTRA_TOKEN)
+        if (savedInstanceState != null || (BuildConfig.PUBLIC_PREVIEW && captureRequested)) { finish(); return }
         if (captureRequested) {
             ticket = CurrentPostCapture.tickets.take(intent.getStringExtra(CurrentPostCapture.EXTRA_TOKEN), SystemClock.elapsedRealtime())
             if (ticket == null) {
@@ -36,14 +41,23 @@ class SaveClipboardActivity : ComponentActivity() {
         }
         setContent { SnapTokTheme((application as app.snaptok.SnapTokApplication).container.preferences.snapshot().theme) {
             Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                Card { Text(if (captureRequested) "Capturing this post…" else "Saving copied link…", Modifier.padding(20.dp)) }
+                val message = when {
+                    BuildConfig.PUBLIC_PREVIEW -> "Reading copied link…"
+                    captureRequested -> "Capturing this post…"
+                    else -> "Saving copied link…"
+                }
+                Card { Text(message, Modifier.padding(20.dp)) }
             }
         } }
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (BuildConfig.PUBLIC_PREVIEW || !hasFocus || handled || isFinishing) return
+        if (!hasFocus || handled || isFinishing) return
         handled = true
+        if (BuildConfig.PUBLIC_PREVIEW && getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
+            finish()
+            return
+        }
         if (captureRequested) {
             lifecycleScope.launch {
                 val capture = ticket ?: return@launch
@@ -68,11 +82,31 @@ class SaveClipboardActivity : ComponentActivity() {
         val text = runCatching { getSystemService(ClipboardManager::class.java).primaryClip?.let {
             if (it.itemCount > 0) it.getItemAt(0).text?.toString() else null
         } }.getOrNull()
-        if (text.isNullOrBlank()) {
+        if (BuildConfig.PUBLIC_PREVIEW) {
+            bringLinkToSave(text)
+        } else if (text.isNullOrBlank()) {
             Toast.makeText(this, "Copy a supported video link first.", Toast.LENGTH_LONG).show()
-            finish(); return
+            finish()
+        } else {
+            enqueue(text)
         }
-        enqueue(text)
+    }
+    private fun bringLinkToSave(text: String?) {
+        val link = text?.let(::publicPostLink)
+        val message = if (link == null) {
+            "Copy a supported HTTPS post link first."
+        } else if (runCatching {
+                startActivity(Intent(this, MainActivity::class.java)
+                    .putExtra(EXTRA_COPIED_POST_LINK, link.toString())
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+            }.isSuccess) {
+            PUBLIC_LINK_READY
+        } else {
+            "Open SnapTok and paste the link in Save."
+        }
+        FloatingFeedback.latest.value = SaveFeedback(message)
+        if (message != PUBLIC_LINK_READY) Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        finish()
     }
     private fun enqueue(text: String) {
         val app = application as SnapTokApplication

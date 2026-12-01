@@ -3,7 +3,7 @@ package app.snaptok.download
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.test.platform.app.InstrumentationRegistry
-import app.snaptok.core.VideoQuality
+import app.snaptok.data.DownloadJob
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,11 +24,9 @@ class MediaPipelineTest {
                 .put("formats", JSONArray().put(JSONObject().put("format_id", "video").put("url", File(root,"video-only.mp4").toURI().toString()).put("ext", "mp4").put("vcodec", "avc1").put("acodec", "none").put("width",320).put("height",240))
                     .put(JSONObject().put("format_id", "audio").put("url",File(root,"audio-only.m4a").toURI().toString()).put("ext","m4a").put("vcodec","none").put("acodec","aac")))
             val metadata = File(root, "info.json").apply { writeText(info.toString()) }
-            val output = File(root,"merged.mp4")
-            val arguments = listOf(
-                "--load-info-json", metadata.absolutePath, "--enable-file-urls", "-f", VideoQuality.selector(),
-                "--merge-output-format", "mp4", "-o", output.absolutePath,
-            )
+            val output = File(root, "video.mp4")
+            val arguments = nativeDownloadOptions(DownloadJob("fixture", "fixture"), root) +
+                listOf("--load-info-json", metadata.absolutePath, "--enable-file-urls")
             val stdout = NativeExtractor(context).execute(arguments)
             verifyNativeOutput(output, audioOnly = false, maxBytes = 10_000_000, metadata = info, extractorOutput = stdout)
             MediaMetadataRetriever().use { media -> media.setDataSource(output.absolutePath)
@@ -36,6 +34,29 @@ class MediaPipelineTest {
                 assertEquals("yes",media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO))
             }
         } finally { root.deleteRecursively() }
+    }
+
+    @Test fun nativeDownloadKeepsSoundWhenTheOnlyMp4FormatIsSilent() = withVerificationFixtures { root ->
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val av = File(root, "with-sound.mkv")
+        val encoder = File(context.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+        val remux = ProcessBuilder(encoder.absolutePath, "-nostdin", "-v", "error", "-i",
+            File(root, "sample-av.mp4").absolutePath, "-c", "copy", av.absolutePath).redirectErrorStream(true).start()
+        val remuxLog = remux.inputStream.bufferedReader().use { it.readText() }
+        assertEquals(remuxLog, 0, remux.waitFor())
+        fun format(file: File, id: String, audio: String) = JSONObject()
+            .put("format_id", id).put("url", file.toURI().toString()).put("ext", file.extension)
+            .put("width", 320).put("height", 240).put("vcodec", "avc1").put("acodec", audio)
+        val info = JSONObject().put("id", "fixture").put("title", "Audio fallback")
+            .put("extractor", "generic").put("extractor_key", "Generic")
+            .put("formats", JSONArray().put(format(av, "with-sound", "aac"))
+                .put(format(File(root, "video-only.mp4"), "silent", "none")))
+        val metadata = File(root, "source.json").apply { writeText(info.toString()) }
+        val options = nativeDownloadOptions(DownloadJob("fixture", "fixture"), root)
+        val stdout = NativeExtractor(context).execute(options + listOf("--enable-file-urls", "--load-info-json", metadata.absolutePath))
+        val selected = JSONObject(File(root, "video.info.json").readText())
+        assertEquals("with-sound", selected.getString("format_id"))
+        verifyNativeOutput(File(root, "video.mp4"), false, 10_000_000, selected, stdout)
     }
     @Test fun exportAudioAndTrimPreserveOriginal() = runBlocking {
         val instrument = InstrumentationRegistry.getInstrumentation(); val context = instrument.targetContext

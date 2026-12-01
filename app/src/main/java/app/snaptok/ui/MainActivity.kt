@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.filterIsInstance
 
 internal const val EXTRA_DOWNLOAD_DETAILS_ID = "downloadDetailsId"
 internal const val EXTRA_PLAY_DOWNLOAD_ID = "openJobId"
+internal const val EXTRA_COPIED_POST_LINK = "app.snaptok.extra.COPIED_POST_LINK"
 private const val FOCUSED_DOWNLOAD_STATE = "focusedDownloadId"
 private const val SELECTED_PAGE_STATE = "selectedPage"
 
@@ -72,6 +73,17 @@ class MainActivity : ComponentActivity() {
         if (!detailsId.isNullOrBlank()) {
             showDownload(detailsId)
             return
+        }
+        if (BuildConfig.PUBLIC_PREVIEW) {
+            val copied = intent.getStringExtra(EXTRA_COPIED_POST_LINK)
+            intent.removeExtra(EXTRA_COPIED_POST_LINK)
+            copied?.let(::publicPostLink)?.let { link ->
+                model.closePlayer()
+                focusedDownloadId = null
+                model.input.value = link.toString()
+                model.page.value = 0
+                return
+            }
         }
         intent.getStringExtra(EXTRA_PLAY_DOWNLOAD_ID)?.let { id ->
             focusedDownloadId = null
@@ -168,12 +180,12 @@ private fun SnapTokScreen(
             pageState.SaveableStateProvider(page) {
             when (page) {
                 0 -> if (BuildConfig.PUBLIC_PREVIEW) {
-                    PublicImportScreen(model, preferences.options) { model.page.value = 1 }
+                    PublicSaveScreen(model, jobs, preferences.options, { model.page.value = 1 }, showDownload)
                 } else {
                     SaveScreen(model, jobs, preferences, { platform ->
                         destinationPlatform = platform
                         model.page.value = 2
-                    }, { model.page.value = 1 })
+                    }, { model.page.value = 1 }, showDownload)
                 }
                 1 -> LibraryScreen(model, jobs, preferences, focusedDownloadId, showDownload, dismissDownload,
                     downloadUnavailable, ::chooseRetryFolder, handlesBack = tab == 1 && player == null)

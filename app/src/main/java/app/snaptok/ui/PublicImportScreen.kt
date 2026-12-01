@@ -13,14 +13,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -28,16 +25,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.snaptok.R
 import app.snaptok.core.PublicPreviewPolicy
 import app.snaptok.core.VideoLink
+import app.snaptok.data.DownloadJob
 import app.snaptok.data.DownloadOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -79,7 +77,13 @@ internal fun openPublicPost(context: Context, uri: Uri, notify: (String) -> Unit
 }
 
 @Composable
-internal fun PublicImportScreen(model: MainViewModel, defaults: DownloadOptions, library: () -> Unit) {
+internal fun PublicSaveScreen(
+    model: MainViewModel,
+    jobs: List<DownloadJob>,
+    defaults: DownloadOptions,
+    library: () -> Unit,
+    showDownload: (String) -> Unit,
+) {
     val context = LocalContext.current
     val status by model.mediaImport.collectAsStateWithLifecycle()
     val postText by model.input.collectAsStateWithLifecycle()
@@ -93,56 +97,49 @@ internal fun PublicImportScreen(model: MainViewModel, defaults: DownloadOptions,
         }
     }
     val busy = status == MediaImportStatus.Importing
-    val link = publicPostLink(postText)
+    val link = remember(postText) { publicPostLink(postText) }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(SnapTokLayout.PagePadding),
         verticalArrangement = Arrangement.spacedBy(SnapTokLayout.SectionGap),
     ) {
-        PageHeading(title = "Import media")
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(SnapTokLayout.PagePadding), verticalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
-                Text("From your device", style = MaterialTheme.typography.titleMedium)
-                Text("Choose MP4 videos, M4A audio, or JPEG, PNG and WebP photos. You can also share saved files from another app.")
-                OutlinedButton(onClick = {
-                    try {
-                        picker.launch(mediaTypes)
-                    } catch (_: ActivityNotFoundException) {
-                        model.notify("Android could not open the file picker.")
+        Column(verticalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
+            PageHeading(title = "Save a post")
+            SaveLinkField(postText, onChange = { model.input.value = it.take(MAX_SHARED_LINK_LENGTH) })
+            PasteLinkButton(onPaste = {
+                val clipboard = context.getSystemService(ClipboardManager::class.java).primaryClip
+                val text = clipboard?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
+                if (text.isNullOrBlank()) model.notify("Copy a post link first.")
+                else model.input.value = text.toString().take(MAX_SHARED_LINK_LENGTH)
+            })
+            if (postText.isNotBlank() && link == null) {
+                SettingsDetail("Enter one HTTPS post link from a supported platform.")
+            }
+            Button(
+                onClick = { link?.let { openPublicPost(context, it, model::notify) } },
+                enabled = link != null,
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Open original post") }
+            SettingsDetail(PublicPreviewPolicy.IMPORT_FROM_SOURCE)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
+            TextButton(onClick = {
+                try {
+                    picker.launch(mediaTypes)
+                } catch (_: ActivityNotFoundException) {
+                    model.notify("Android could not open the file picker.")
+                }
+            }, enabled = !busy) {
+                Text(if (selection.isEmpty()) "Import files" else "Choose other files")
+            }
+            if (selection.isNotEmpty()) {
+                OutlinedCard(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(SnapTokLayout.PagePadding), verticalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
+                        ImportSelection(selection, defaults, model, library, model::notify)
                     }
-                }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (selection.isEmpty()) "Choose files" else "Change files")
-                }
-                ImportSelection(selection, defaults, model, library, model::notify)
-            }
-        }
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(SnapTokLayout.PagePadding), verticalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
-                Text("Open a social post", style = MaterialTheme.typography.titleMedium)
-                Text(PublicPreviewPolicy.IMPORT_FROM_SOURCE)
-                OutlinedTextField(
-                    value = postText,
-                    onValueChange = { model.input.value = it.take(MAX_SHARED_LINK_LENGTH) },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("HTTPS post link") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                )
-                TextButton(onClick = {
-                    val clipboard = context.getSystemService(ClipboardManager::class.java).primaryClip
-                    val text = clipboard?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text
-                    if (text.isNullOrBlank()) model.notify("Copy a post link first.")
-                    else model.input.value = text.toString().take(MAX_SHARED_LINK_LENGTH)
-                }) { Text("Paste link") }
-                OutlinedButton(
-                    onClick = { link?.let { openPublicPost(context, it, model::notify) } },
-                    enabled = link != null,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Open original post") }
-                if (postText.isNotBlank() && link == null) {
-                    Text("Enter one HTTPS post link from a supported platform.", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
+        RecentSaves(jobs, library, model::openJob, showDownload)
         Text(stringResource(R.string.download_use_notice), style = MaterialTheme.typography.bodySmall)
     }
 }

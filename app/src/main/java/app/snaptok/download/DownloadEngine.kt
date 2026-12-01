@@ -33,7 +33,7 @@ data class DownloadedVideo(val file: File, val title: String, val creator: Strin
 class YtDlpEngine(private val context: Context) : DownloadEngine {
     private val extractor = NativeExtractor(context)
     private val mutex = Mutex()
-    // "Check post" only reads metadata, so it must not queue behind an hour-long download.
+    // Video format inspection only reads metadata, so it must not queue behind an hour-long download.
     private val inspectMutex = Mutex()
     override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo = mutex.withLock {
         PublicPreviewPolicy.requireDirectLinksEnabled()
@@ -52,6 +52,11 @@ class YtDlpEngine(private val context: Context) : DownloadEngine {
             downloadStandard(job, directory, progress)
         } catch (error: NativeExtractorException) {
             currentCoroutineContext().ensureActive()
+            nativeTikTokPhotoAliasId(job, error.message)?.let { id ->
+                return@withLock withTimeout(PHOTO_TIMEOUT_MS) {
+                    photoDownloader.downloadTikTokVideoAlias(job, directory, id, progress)
+                } ?: throw error
+            }
             val source = nativeAlbumFallback(job, error.message) ?: throw error
             downloadSocialAlbum(photoDownloader, source, job, directory, progress) ?: throw error
         }
@@ -78,18 +83,7 @@ class YtDlpEngine(private val context: Context) : DownloadEngine {
             check(context.cacheDir.usableSpace > 16 * 1024 * 1024) { "No space left for staging" }
             check(directory.isDirectory || directory.mkdirs()) { "Could not create download folder" }
             clearPreviousNativeOutput(directory)
-            val request = buildList {
-                addAll(listOf("--no-playlist", "--match-filter", "!is_live", "--playlist-items", job.itemIndex.toString()))
-                addAll(listOf("--no-mtime", "--newline", "--socket-timeout", "20", "--retries", "2", "--fragment-retries", "2"))
-                addAll(listOf("--downloader", "native", "--max-filesize", "${job.maxSizeMb}M", "--write-info-json", "--no-write-playlist-metafiles"))
-                if (job.audioOnly) {
-                    addAll(listOf("-f", "bestaudio/best", "--extract-audio", "--audio-format", "m4a"))
-                } else {
-                    addAll(listOf("-f", VideoQuality.selector(), "--merge-output-format", "mp4", "--remux-video", "mp4"))
-                }
-                VideoQuality.sort(job.qualityHeight)?.let { addAll(listOf("-S", it)) }
-                addAll(listOf("-o", File(directory, "video.%(ext)s").absolutePath, "--", job.url))
-            }
+            val request = nativeDownloadOptions(job, directory) + listOf("--", job.url)
             val output = extractor.execute(request, progress)
             val file = File(directory, if (job.audioOnly) "video.m4a" else "video.mp4")
             val info = File(directory, "video.info.json")
@@ -139,13 +133,43 @@ class YtDlpEngine(private val context: Context) : DownloadEngine {
     private companion object { const val PHOTO_TIMEOUT_MS = 10 * 60 * 1_000L }
 }
 
+internal fun nativeDownloadOptions(job: DownloadJob, directory: File): List<String> = buildList {
+    addAll(listOf("--no-playlist", "--match-filter", "!is_live", "--playlist-items", job.itemIndex.toString()))
+    addAll(listOf("--no-mtime", "--newline", "--socket-timeout", "20", "--retries", "2", "--fragment-retries", "2"))
+    addAll(listOf("--abort-on-unavailable-fragments", "--downloader", "native", "--max-filesize", "${job.maxSizeMb}M"))
+    addAll(listOf("--write-info-json", "--no-write-playlist-metafiles"))
+    if (job.audioOnly) {
+        addAll(listOf("-f", "bestaudio/best", "--extract-audio", "--audio-format", "m4a"))
+    } else {
+        addAll(listOf("-f", VideoQuality.selector(), "--merge-output-format", "mp4", "--remux-video", "mp4"))
+    }
+    VideoQuality.sort(job.qualityHeight)?.let { addAll(listOf("-S", it)) }
+    addAll(listOf("-o", File(directory, "video.%(ext)s").absolutePath))
+}
+
 private val providerError = Regex("ERROR: \\[([A-Za-z]+)\\] ([A-Za-z0-9_-]+): (.+)", RegexOption.IGNORE_CASE)
+private const val noVideoFormatsReport = "No video formats found!; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using  yt-dlp -U"
+
+private fun terminalProviderError(stderr: String?): MatchResult? {
+    val line = stderr?.lineSequence()?.map(String::trim)?.filter { it.startsWith("ERROR:", ignoreCase = true) }?.singleOrNull()
+    return line?.let(providerError::matchEntire)
+}
+
+internal fun nativeTikTokPhotoAliasId(job: DownloadJob, stderr: String?): String? {
+    if (job.itemIndex != 1 || job.audioOnly) return null
+    val (provider, id, reason) = terminalProviderError(stderr)?.destructured ?: return null
+    if (!provider.equals("TikTok", ignoreCase = true) || !id.matches(Regex("[0-9]{6,}"))) return null
+    return when (reason) {
+        "Requested format is not available. Use --list-formats for a list of available formats",
+        "No video formats found!", noVideoFormatsReport -> id
+        else -> null
+    }
+}
 
 /** A photo probe follows a definite native no-video result for a post with no selected video index. */
 internal fun nativeAlbumFallback(job: DownloadJob, stderr: String?): PhotoSource? {
-    if (job.itemIndex != 1 || stderr == null) return null
-    val terminal = stderr.lineSequence().map(String::trim).filter { it.startsWith("ERROR:", ignoreCase = true) }.singleOrNull() ?: return null
-    val (provider, id, reason) = providerError.matchEntire(terminal)?.destructured ?: return null
+    if (job.itemIndex != 1) return null
+    val (provider, id, reason) = terminalProviderError(stderr)?.destructured ?: return null
     return when {
         provider.equals("twitter", ignoreCase = true) && XPhotoPost.isUnselectedStatus(job.url) &&
             id == URI.create(job.url).rawPath.trimEnd('/').substringAfterLast('/') &&

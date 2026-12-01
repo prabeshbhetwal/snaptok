@@ -75,11 +75,17 @@ class DownloadWorkerTest {
             db.downloads().get(job.id))
     }
     @Test fun transientFailureRetriesThenStops() = runBlocking {
-        val result = worker().execute(db.downloads(), engine(IOException("Connection reset")), publisher, false)
-        assertEquals(ListenableWorker.Result.retry(), result)
-        assertEquals(JobStatus.RETRYING, db.downloads().get(job.id)!!.status)
-        worker(2).execute(db.downloads(), engine(IOException("Connection reset")), publisher, false)
-        assertEquals(JobStatus.FAILED, db.downloads().get(job.id)!!.status)
+        val dao = db.downloads()
+        val interruptedTransfer = engine(IOException("Connection reset"))
+        // WorkManager has previously rescheduled this request while waiting for constraints.
+        repeat(2) { index ->
+            assertEquals(ListenableWorker.Result.retry(), worker(5 + index).execute(dao, interruptedTransfer, publisher, false))
+            assertEquals(JobStatus.RETRYING, dao.get(job.id)!!.status)
+            assertEquals(index + 1, dao.get(job.id)!!.attempts)
+        }
+        worker(7).execute(dao, interruptedTransfer, publisher, false)
+        assertEquals(JobStatus.FAILED, dao.get(job.id)!!.status)
+        assertEquals(3, dao.get(job.id)!!.attempts)
     }
     @Test fun temporarilyUnavailableSourceSavesOnAutomaticRetry() = runBlocking {
         val dao = db.downloads()

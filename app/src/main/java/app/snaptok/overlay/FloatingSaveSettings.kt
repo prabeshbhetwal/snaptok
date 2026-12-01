@@ -25,12 +25,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.snaptok.BuildConfig
 import app.snaptok.R
 import app.snaptok.ui.SettingCard
 import kotlin.math.roundToInt
 
 @Composable
-fun FloatingSaveSettings() {
+fun FloatingSaveSettings(openNotificationSettings: (() -> Unit)? = null) {
     val context = LocalContext.current
     val serviceIntent = remember { Intent(context, FloatingSaveService::class.java) }
     val prefs = remember { context.getSharedPreferences(FloatingSaveService.PREFS, Context.MODE_PRIVATE) }
@@ -56,7 +57,12 @@ fun FloatingSaveSettings() {
                 catch (_: Exception) { Toast.makeText(context, "Open Android Settings and allow SnapTok to appear on top.", Toast.LENGTH_LONG).show() }
             })
         }
-        CurrentPostSettings()
+        if (BuildConfig.PUBLIC_PREVIEW) {
+            Text("Copy a post link, then tap the floating button to fill in Save. Open the original post when you’re ready.",
+                style = MaterialTheme.typography.bodySmall)
+        } else {
+            CurrentPostSettings()
+        }
         Box(Modifier.fillMaxWidth().height(88.dp), contentAlignment = Alignment.Center) {
             Box(Modifier.size(size.dp).alpha(opacity).background(Color(0xFF21302B), CircleShape).border(1.dp, MaterialTheme.colorScheme.primary, CircleShape), contentAlignment = Alignment.Center) {
                 Icon(painterResource(R.drawable.ic_download), "Floating Save preview", Modifier.size((size / 2).dp), tint = MaterialTheme.colorScheme.primary)
@@ -76,7 +82,12 @@ fun FloatingSaveSettings() {
                 Switch(enabled, { enabled = it; prefs.edit().putBoolean(key, it).apply() }, modifier = Modifier.semantics { contentDescription = label })
             }
         }
-        Text("The ring shows progress for one active download; the badge counts all active requests. A check mark means saved; an exclamation mark means attention is needed.", style = MaterialTheme.typography.bodySmall)
+        if (!BuildConfig.PUBLIC_PREVIEW) {
+            Text("The ring shows progress for one active download; the badge counts all active requests. A check mark means saved; an exclamation mark means attention is needed.", style = MaterialTheme.typography.bodySmall)
+        }
         Text("Requires Appear on top permission. Android keeps an ongoing service notification while it is on. Hidden on the lock screen. If Android stops the service or the phone restarts, enable it here again.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (openNotificationSettings != null) {
+            TextButton(onClick = openNotificationSettings) { Text("Android notification settings") }
+        }
     }
 }

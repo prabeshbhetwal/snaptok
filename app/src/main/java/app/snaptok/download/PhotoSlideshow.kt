@@ -77,7 +77,7 @@ object PhotoSlideshow {
         }
     }
 
-    private fun verifySourceSoundtrack(file: File) {
+    internal fun verifySourceSoundtrack(file: File) {
         val audio = try { readTracks(file).second }
         catch (_: IOException) { emptyList() }
         catch (_: IllegalArgumentException) { emptyList() }

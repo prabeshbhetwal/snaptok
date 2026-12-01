@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
@@ -24,29 +25,48 @@ import java.util.UUID
 class ManualInputTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context get() = instrumentation.targetContext
-    private val device get() = UiDevice.getInstance(instrumentation)
+    private val device = UiDevice.getInstance(instrumentation)
     private fun launchAndPaste(text: String) {
         context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         paste(text)
     }
+    private val editor get() = By.pkg(context.packageName).clazz("android.widget.EditText")
+
+    private fun showEditor() {
+        val list = UiSelector().packageName(context.packageName).scrollable(true)
+        assertTrue("Save form is not visible", UiScrollable(list).waitForExists(5_000))
+        UiScrollable(list).scrollToBeginning(8)
+        device.waitForIdle()
+        assertTrue("Save editor is not visible", device.wait(Until.hasObject(editor), 5_000))
+    }
+
+    private fun setLink(text: String) {
+        showEditor()
+        requireNotNull(device.findObject(editor)).text = text
+        assertTrue("The Save editor did not accept the edit", device.wait(Until.hasObject(editor.text(text)), 5_000))
+    }
+
     private fun paste(text: String) {
-        val target = By.desc("Paste link")
-        if (!device.wait(Until.hasObject(target), 2_000)) {
-            for (attempt in 1..8) {
-                if (device.hasObject(target)) break
-                val list = device.wait(Until.findObject(By.pkg(context.packageName).scrollable(true)), 5_000)
-                    ?: error("Save form is not visible")
-                val bounds = list.visibleBounds
-                val inset = bounds.height() / 6
-                device.swipe(bounds.centerX(), bounds.top + inset, bounds.centerX(), bounds.bottom - inset, 50)
-            }
-        }
-        val paste = device.wait(Until.findObject(target), 5_000) ?: error("Paste button missing")
+        showEditor()
+        val app = requireNotNull(instrumentation.uiAutomation.rootInActiveWindow)
+        check(app.packageName.toString() == context.packageName)
+        val label = requireNotNull(app.firstNode { it.contentDescription?.toString() == "Paste link" && it.isVisibleToUser })
+        val canClick: (AccessibilityNodeInfo) -> Boolean = { it.isEnabled && it.isVisibleToUser && it.isClickable }
+        val button = label.firstNode(canClick) ?: generateSequence(label.parent) { it.parent }.first(canClick)
         instrumentation.runOnMainSync {
             (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Test video link", text))
         }
-        paste.click()
-        assertTrue(device.wait(Until.hasObject(By.text(text)), 5_000))
+        // Activate the real Paste button while System UI is displaying the test-generated clipboard preview.
+        assertTrue("Paste action was rejected", button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        assertTrue("The Save editor did not receive the pasted link", device.wait(Until.hasObject(editor.text(text)), 5_000))
+    }
+
+    private fun AccessibilityNodeInfo.firstNode(predicate: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo? {
+        if (predicate(this)) return this
+        for (index in 0 until childCount) {
+            getChild(index)?.firstNode(predicate)?.let { return it }
+        }
+        return null
     }
     @Test fun explicitPasteAndSuccessfulSubmissionClearTheField() = runBlocking {
         val container = (context.applicationContext as SnapTokApplication).container
@@ -59,7 +79,8 @@ class ManualInputTest {
             qualityHeight = options.qualityHeight, destinationTreeUri = options.destinationTreeUri, destinationLabel = options.destinationLabel)
         container.dao.insert(job)
         try {
-            launchAndPaste(link)
+            launchAndPaste("https://www.tiktok.com/@snaptoktest/video/123456789")
+            paste(link)
             device.findObject(By.text("Download post")).click()
             assertTrue("Accepted input should clear", device.wait(Until.gone(By.text(link)), 5_000))
         } finally {
@@ -108,8 +129,7 @@ class ManualInputTest {
             requireNotNull(device.wait(Until.findObject(By.text("Slideshow")), 5_000)).click()
         }
         suspend fun submitPhoto(link: String): DownloadJob {
-            requireNotNull(device.wait(Until.findObject(By.text("Download post")), 5_000)).click()
-            assertTrue(device.wait(Until.gone(By.text(link)), 5_000))
+            requireNotNull(device.wait(Until.findObject(By.pkg(context.packageName).text("Download post")), 5_000)).click()
             return withTimeout(5_000) {
                 var job = container.dao.findUrl(link)
                 while (job == null) {
@@ -135,10 +155,11 @@ class ManualInputTest {
             chooseSlideshow()
             assertEquals("images", container.preferences.snapshot().options.photoMode)
 
-            paste(second)
+            setLink(second)
             assertEquals("images", submitPhoto(second).photoMode)
 
-            paste(first)
+            assertTrue(device.wait(Until.hasObject(By.pkg(context.packageName).text("Download post")), 5_000))
+            setLink(first)
             chooseSlideshow()
             val customised = submitPhoto(first)
             assertEquals("slideshow", customised.photoMode)

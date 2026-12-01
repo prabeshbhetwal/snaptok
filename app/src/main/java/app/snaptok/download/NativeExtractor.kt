@@ -137,10 +137,7 @@ internal class NativeExtractor(private val context: Context) {
         }
         val process = builder.start()
         process.outputStream.close()
-        val stdout = ProcessLog(process.inputStream) { line ->
-            val value = progressLine.matchEntire(line)?.groupValues?.get(1)?.toDoubleOrNull()
-            if (value != null) progress(value.toInt().coerceIn(0, 100))
-        }
+        val stdout = ProcessLog(process.inputStream, progress)
         val stderr = ProcessLog(process.errorStream)
         try {
             val result = process.waitFor()
@@ -156,7 +153,7 @@ internal class NativeExtractor(private val context: Context) {
         }
     }
 
-    private class ProcessLog(input: java.io.InputStream, onLine: (String) -> Unit = {}) {
+    internal class ProcessLog(input: java.io.InputStream, progress: ((Int) -> Unit)? = null) {
         private val stream = input.bufferedReader(Charsets.UTF_8)
         private val output = StringBuilder()
         private var truncated = false
@@ -164,9 +161,15 @@ internal class NativeExtractor(private val context: Context) {
         private val thread = Thread {
             try {
                 stream.forEachLine { line ->
+                    if (progress != null) {
+                        val value = progressLine.matchEntire(line)?.groupValues?.get(1)?.toDoubleOrNull()
+                        if (value != null) {
+                            progress(value.toInt().coerceIn(0, 100))
+                            return@forEachLine
+                        }
+                    }
                     if (output.length.toLong() + line.length + 1 <= MAX_LOG_CHARS) output.appendLine(line)
                     else truncated = true
-                    onLine(line)
                 }
             } catch (error: IOException) {
                 failure = error

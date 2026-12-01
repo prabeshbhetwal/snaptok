@@ -120,10 +120,12 @@ class DownloadQueueTest {
     @Test fun missingSavedFileCanBeQueuedAgain() = runBlocking {
         queue.enqueue(URL)
         val id = dao.incomplete().single().id
+        dao.start(id, 3)
         dao.saved(id,"Previously saved","content://missing/file")
         val recovery = DownloadQueue(dao,scheduler,fileExists={false})
         assertEquals("Saved file missing — downloading again",recovery.enqueue(URL))
         assertEquals(JobStatus.QUEUED,dao.get(id)!!.status)
+        assertEquals(0, dao.get(id)!!.attempts)
         assertTrue(scheduler.replaced)
     }
     @Test fun capturesNetworkSizeAndMediaSelection() = runBlocking {

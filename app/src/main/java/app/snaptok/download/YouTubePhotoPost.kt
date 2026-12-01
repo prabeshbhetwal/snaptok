@@ -6,7 +6,6 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import org.json.JSONTokener
-import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URI
@@ -31,7 +30,7 @@ internal object YouTubePhotoPost {
         connection.setRequestProperty("User-Agent", "Mozilla/5.0")
         try {
             when (val status = connection.responseCode) {
-                200 -> parse(readPage(connection), id)
+                200 -> parse(readPhotoPage(connection, MAX_PAGE_BYTES, "YouTube"), id)
                 in 300..399, 401, 404, 410 -> null
                 else -> throw IOException("HTTP Error $status: YouTube could not return the public post")
             }
@@ -88,29 +87,13 @@ internal object YouTubePhotoPost {
             title = caption.lineSequence().firstOrNull()?.take(160).orEmpty().ifBlank { "YouTube photo post" },
             creator = post.optJSONObject("authorText").text().trim().take(200),
             caption = caption.take(4000),
-            images = images,
-            music = null
+            images = images
         )
     }
 
     private fun trustedUrl(uri: URI, host: String): Boolean =
         uri.scheme == "https" && uri.host == host && uri.rawUserInfo == null &&
             uri.port == -1 && uri.rawQuery == null && uri.rawFragment == null
-
-    private fun readPage(connection: HttpURLConnection): String {
-        if (connection.contentLengthLong > MAX_PAGE_BYTES) throw PhotoPostException("The YouTube post response was too large.")
-        return connection.inputStream.use { input ->
-            val body = ByteArrayOutputStream()
-            val buffer = ByteArray(8192)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                if (body.size() + count > MAX_PAGE_BYTES) throw PhotoPostException("The YouTube post response was too large.")
-                body.write(buffer, 0, count)
-            }
-            body.toString(Charsets.UTF_8.name())
-        }
-    }
 
     private fun JSONArray?.objects(): Sequence<JSONObject> =
         if (this == null) emptySequence() else (0 until length()).asSequence().mapNotNull { optJSONObject(it) }
