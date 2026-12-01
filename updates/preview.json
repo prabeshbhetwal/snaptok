@@ -1,9 +1,9 @@
 {
-  "versionCode": 19,
-  "versionName": "0.6.6",
+  "versionCode": 22,
+  "versionName": "1.0.0",
   "minSdk": 29,
-  "size": 127241525,
-  "sha256": "42d532bf6613637e69a659e4c0cbbeb59fc4bb0fadd8a15028c7c38803bdecf4",
-  "url": "https://github.com/prabeshbhetwal/snaptok/releases/download/v0.6.6-preview/SnapTok-0.6.6-build19-universal-preview.apk",
-  "releaseNotes": "Keep your Library and import media saved through the platform’s download or export tools."
+  "size": 127298445,
+  "sha256": "c8ff6a2a7a92fe735e288293af0c1ecfcd5e151336ae9cc42f90cf416da48683",
+  "url": "https://github.com/prabeshbhetwal/snaptok/releases/download/v1.0.0-preview/SnapTok-1.0.0-build22-universal-preview.apk",
+  "releaseNotes": "The Save tab puts the link field and recent Library saves up front.\nChoose files or share them to SnapTok. Save photos as Images, Slideshow or Both.\nApp updates now show What’s new and the download size before you decide."
 }
