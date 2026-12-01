@@ -88,6 +88,8 @@ class FloatingSaveService : Service() {
             }
         }
     }
+    // Debug declares specialUse. Preview removes this service and exits before the foreground call.
+    @android.annotation.SuppressLint("ForegroundServiceType")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (BuildConfig.PUBLIC_PREVIEW || intent?.action == HIDE || !Settings.canDrawOverlays(this)) {
             stopSelf()

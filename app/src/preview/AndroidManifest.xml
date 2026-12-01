@@ -12,7 +12,7 @@
     </queries>
 
     <application>
-        <activity android:name=".ui.ShareActivity">
+        <activity android:name=".ui.ShareActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
