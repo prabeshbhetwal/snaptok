@@ -25,7 +25,7 @@ import java.util.UUID
 class ManualInputTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context get() = instrumentation.targetContext
-    private val device get() = UiDevice.getInstance(instrumentation)
+    private val device = UiDevice.getInstance(instrumentation)
     private fun launchAndPaste(text: String) {
         context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
         paste(text)
