@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
+import app.snaptok.BuildConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.UUID
 
@@ -22,7 +23,14 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         fun click() = node.performAction(actionId)
     }
     private val tick = Runnable { inspectSafely() }
-    override fun onServiceConnected() { instance = this; connected.value = true }
+    override fun onServiceConnected() {
+        if (BuildConfig.PUBLIC_PREVIEW) {
+            disableSelf()
+            return
+        }
+        instance = this
+        connected.value = true
+    }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         // No tree access, event content retention or monitoring outside a requested capture.
         if (attempt != null) schedule()
@@ -37,6 +45,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
     }
 
     private fun allowed(): Boolean {
+        if (BuildConfig.PUBLIC_PREVIEW) return false
         val prefs = getSharedPreferences(FloatingSaveService.PREFS, MODE_PRIVATE)
         return prefs.getBoolean(CurrentPostRules.MODE, false) && prefs.getBoolean(CurrentPostRules.CONSENT, false) &&
             !getSystemService(KeyguardManager::class.java).isKeyguardLocked
@@ -182,6 +191,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         private var instance: CurrentPostAccessibilityService? = null
         internal val connected = MutableStateFlow(false)
         internal fun startCapture(): Boolean {
+            if (BuildConfig.PUBLIC_PREVIEW) return false
             val service = instance ?: return false
             runCatching { service.begin() }.onFailure { service.cancel("Capture is unavailable. Use Share → SnapTok.") }
             return true

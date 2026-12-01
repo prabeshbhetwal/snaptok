@@ -2,8 +2,11 @@ package app.snaptok.data
 
 import android.content.Context
 import androidx.work.*
+import app.snaptok.BuildConfig
+import app.snaptok.core.PublicPreviewPolicy
 import app.snaptok.core.VideoLink
 import app.snaptok.download.DownloadWorker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -13,11 +16,13 @@ import java.util.concurrent.TimeUnit
 
 class DownloadQueue(private val dao: DownloadDao, private val scheduler: DownloadScheduler, private val defaultOptions: () -> DownloadOptions = { DownloadOptions() },
     private val fileExists: (String) -> Boolean = { true },
+    private val publicPreview: Boolean = BuildConfig.PUBLIC_PREVIEW,
     private val platformOptions: ((String) -> DownloadOptions)? = null) {
     private val lock = Mutex()
     val jobs = dao.observeAll()
 
     suspend fun enqueue(text: String, requested: DownloadOptions? = null): String = lock.withLock {
+        PublicPreviewPolicy.requireDirectLinksEnabled(publicPreview)
         val link = VideoLink.parse(text)
         val base = requested ?: platformOptions?.invoke(link.url) ?: defaultOptions()
         val options = if (base.audioOnly && base.destinationTreeUri == null) base.copy(destinationLabel = "Music · Music/SnapTok") else base
@@ -53,7 +58,8 @@ class DownloadQueue(private val dao: DownloadDao, private val scheduler: Downloa
     }
 
     suspend fun retry(id: String) = lock.withLock {
-        require(dao.get(id)?.requestKey?.startsWith("export:") != true) { "Export again from the original file." }
+        val job = dao.get(id) ?: return@withLock
+        requireDirectDownload(job)
         if (dao.reset(id) > 0) schedule(id, replace = true)
     }
 
@@ -74,7 +80,8 @@ class DownloadQueue(private val dao: DownloadDao, private val scheduler: Downloa
 
     private suspend fun recover(id: String, change: (DownloadOptions) -> DownloadOptions): String = lock.withLock {
         val job = requireNotNull(dao.get(id)) { "This download is no longer in Library." }
-        require(job.status == JobStatus.FAILED && !job.requestKey.startsWith("export:")) { "This download is no longer eligible for recovery." }
+        requireDirectDownload(job)
+        require(job.status == JobStatus.FAILED) { "This download is no longer eligible for recovery." }
         require(job.mediaUri == null && job.outputsJson == "[]") { "Delete the partial files before starting another download." }
         val options = change(DownloadOptions(
             qualityHeight = job.qualityHeight, destinationTreeUri = job.destinationTreeUri,
@@ -108,7 +115,25 @@ class DownloadQueue(private val dao: DownloadDao, private val scheduler: Downloa
         }
     }
     suspend fun reconcile() = lock.withLock {
-        dao.incomplete().forEach { schedule(it.id) }
+        for (job in dao.incomplete()) {
+            if (job.requestKey.startsWith("import:")) continue
+            if (job.requestKey.startsWith("export:")) {
+                dao.failUnfinished(job.id, "The export was interrupted. Export again from the original file.")
+                continue
+            }
+            if (publicPreview) {
+                if (dao.failUnfinished(job.id, PublicPreviewPolicy.IMPORT_FROM_SOURCE) == 1) {
+                    // The public worker independently rejects work that the scheduler fails to cancel.
+                    runCatching { scheduler.cancel(job.id) }.onFailure { if (it is CancellationException) throw it }
+                }
+            } else schedule(job.id)
+        }
+    }
+
+    private fun requireDirectDownload(job: DownloadJob) {
+        require(!job.requestKey.startsWith("export:")) { "Export again from the original file." }
+        require(!job.requestKey.startsWith("import:")) { PublicPreviewPolicy.IMPORT_INTERRUPTED }
+        PublicPreviewPolicy.requireDirectLinksEnabled(publicPreview)
     }
 
     private suspend fun schedule(id: String, replace: Boolean = false) = scheduler.schedule(id, replace)

@@ -33,8 +33,22 @@ sealed interface UiEvent {
     data class Accepted(val input: String) : UiEvent
 }
 
+internal sealed interface MediaImportStatus {
+    data object Ready : MediaImportStatus
+    data object Importing : MediaImportStatus
+    data class Saved(val count: Int) : MediaImportStatus
+    data class Failed(val message: String) : MediaImportStatus
+}
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val container = (application as SnapTokApplication).container
+    private val localImporter by lazy { LocalMediaImporter(application, container.dao, container.publisher, container.publication) }
+    private val importStatus = MutableStateFlow<MediaImportStatus>(MediaImportStatus.Ready)
+    internal val mediaImport = importStatus.asStateFlow()
+    private val selectedImportFiles = MutableStateFlow<List<Uri>>(emptyList())
+    internal val importSelection = selectedImportFiles.asStateFlow()
+    private val selectedImportSoundtrack = MutableStateFlow<Uri?>(null)
+    internal val importSoundtrack = selectedImportSoundtrack.asStateFlow()
     val jobs = container.queue.jobs.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     fun observeDownload(id: String): Flow<DownloadJob?> = container.dao.observe(id).distinctUntilChanged()
     val preferences = container.preferences.state
@@ -101,6 +115,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         catch (_: Exception) { message("Could not save that folder for $platform. Choose a writable folder.") }
     }
     fun refreshStorage() = viewModelScope.launch { storage.value = StorageManager(getApplication(), container.dao).summary() }
+    internal fun selectImportFiles(files: List<Uri>) {
+        if (importStatus.value == MediaImportStatus.Importing) return
+        importStatus.value = MediaImportStatus.Ready
+        selectedImportSoundtrack.value = null
+        selectedImportFiles.value = files
+    }
+    internal fun selectImportSoundtrack(uri: Uri?) {
+        if (importStatus.value != MediaImportStatus.Importing) selectedImportSoundtrack.value = uri
+    }
+    internal fun importFiles(files: List<Uri>, options: DownloadOptions, soundtrack: Uri?) {
+        if (importStatus.value == MediaImportStatus.Importing) return
+        importStatus.value = MediaImportStatus.Importing
+        viewModelScope.launch {
+            try {
+                val count = localImporter.importFiles(files, options, soundtrack)
+                selectedImportSoundtrack.value = null
+                importStatus.value = MediaImportStatus.Saved(count)
+                refreshStorage()
+            } catch (error: CancellationException) {
+                importStatus.value = MediaImportStatus.Ready
+                throw error
+            } catch (error: Exception) {
+                val detail = error.message?.take(240)?.takeUnless { "://" in it || "/data/" in it }
+                importStatus.value = MediaImportStatus.Failed(
+                    when (error) {
+                        is SecurityException -> "SnapTok could not read a file. Choose it again in Files."
+                        is IllegalArgumentException, is java.io.IOException ->
+                            detail ?: "Could not import the selected files. Check their format and available storage."
+                        else -> "Could not import the selected files. Check their format and available storage."
+                    }
+                )
+            }
+        }
+    }
     fun cleanCache() = viewModelScope.launch {
         val bytes = container.queue.cleanTemporaryFiles(File(getApplication<Application>().cacheDir, "staging"))
         message("Cleared ${android.text.format.Formatter.formatFileSize(getApplication(), bytes)} of inactive temporary files")
@@ -169,7 +217,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val old = previous
                 previous = current.associate { it.id to it.status }
                 if (old != null) current.forEach { job ->
-                    if (old[job.id] != job.status && job.status in listOf(JobStatus.SAVED, JobStatus.FAILED))
+                    if (!job.requestKey.startsWith("import:") && old[job.id] != job.status && job.status in listOf(JobStatus.SAVED, JobStatus.FAILED))
                         message(if (job.status == JobStatus.SAVED) "Download complete · ${job.destinationLabel}" else job.error ?: "Download failed")
                 }
             }

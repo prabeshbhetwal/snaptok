@@ -29,4 +29,17 @@ The selection requires 29 tests and zero failures, errors or skips. It covers al
 
 LiveSource/PhotoPublication and supplied live-photo checks are opt-in and excluded. A default-returning or skipped live test is never counted as provider validation. Physical Samsung/TikTok accessibility semantics, live provider extraction and interrupted background/process lifecycle remain separate checks. iOS remains paused.
 
+## Public Preview checks
+
+Use a separate fresh disposable Android emulator for the public Debug test profile:
+
+```sh
+ANDROID_SERIAL=emulator-5562 sh scripts/build-local.sh :app:connectedDebugAndroidTest \
+  -PsnaptokPublicPreview=true \
+  -Pandroid.testInstrumentationRunnerArguments.class=app.snaptok.ui.PublicImportFlowTest,app.snaptok.download.LocalMediaImporterTest,app.snaptok.download.NativeEngineTest,app.snaptok.download.MediaPipelineTest \
+  --no-parallel --max-workers=1
+```
+
+The profile tests the Files picker, local media sharing, safe handling of a shared post link, receipt preservation, photo slideshow sound and native execution. Test installation through the existing Preview updater on a separate disposable emulator using the exact signed APK planned for GitHub. [Preview update procedure](android-updates.md)
+
 Emulator setup follows the upstream [Android Emulator Runner documentation](https://github.com/ReactiveCircus/android-emulator-runner/blob/main/README.md). Local fresh-AVD options follow [Android emulator command-line documentation](https://developer.android.com/studio/run/emulator-commandline).

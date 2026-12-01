@@ -1,6 +1,6 @@
 # Android Preview platform permissions
 
-Reviewed 1 December 2026. The existing link routes request post and media data from each service using SnapTok or yt-dlp. The project has no documented approval for those automated routes. Platform support in the code describes what the app can process. It gives users neither content rights nor permission to use a particular download method. [Authorised use and privacy](android-terms.md)
+Reviewed 1 December 2026. The project has no documented approval for automated extraction from the seven services below. The public Android 0.6.6 Preview opens supported post links so users can use the platform’s own controls, then imports media explicitly selected or shared through Android. Use an official download or export method and respect the rights that apply to your content. [Authorised use and privacy](android-terms.md)
 
 | Service | Published conditions | Official option where available |
 | --- | --- | --- |
@@ -12,4 +12,4 @@ Reviewed 1 December 2026. The existing link routes request post and media data f
 | Twitch | Its terms restrict extraction and downloading except through permitted routes. [Terms](https://www.twitch.tv/p/en/terms-of-service/) | Video Producer provides downloads of the broadcaster’s own videos. Helix permits downloads of eligible clips by authorised broadcasters and editors. [Video Producer](https://help.twitch.tv/s/article/video-on-demand) · [Clips API](https://dev.twitch.tv/docs/api/reference/clips#get-clips-download) |
 | Reddit | Its agreement requires prior written consent for scraping. Its limited Data API terms do not grant a general media download feature. [User Agreement](https://redditinc.com/policies/user-agreement) · [Data API terms](https://redditinc.com/policies/data-api-terms) | Users can request an account data export from Reddit. [Account export](https://support.reddithelp.com/hc/en-us/articles/360043048352-How-do-I-request-a-copy-of-my-Reddit-data-and-information) |
 
-Pending the owner’s public feature decision, the GitHub Preview feed stays unpublished. If an official-export and local-import build is chosen, it can retain the existing package, signing certificate and Library. Its restrictions would also apply to queued transfers, retries, link inspection, the share sheet and TikTok current-post capture.
+The public Preview uses the existing package and signing certificate to retain the Library. Its policy also applies to previously queued transfers and retries. Twitch’s download API and Instagram’s media API require application and account authorisation for narrowly scoped access. Those integrations are outside the public Preview’s current route.

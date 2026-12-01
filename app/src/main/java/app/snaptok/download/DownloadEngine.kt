@@ -6,6 +6,7 @@ import app.snaptok.core.DownloadDiagnostics
 import app.snaptok.core.VideoQuality
 import app.snaptok.core.AvailableQualities
 import app.snaptok.core.MediaChoice
+import app.snaptok.core.PublicPreviewPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -35,6 +36,7 @@ class YtDlpEngine(private val context: Context) : DownloadEngine {
     // "Check post" only reads metadata, so it must not queue behind an hour-long download.
     private val inspectMutex = Mutex()
     override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo = mutex.withLock {
+        PublicPreviewPolicy.requireDirectLinksEnabled()
         val photoDownloader = PhotoDownloader(context)
         val explicitSource = when {
             XPhotoPost.isExplicit(job.url) -> PhotoSource.X
@@ -103,6 +105,7 @@ class YtDlpEngine(private val context: Context) : DownloadEngine {
         } }
 
     suspend fun inspect(url: String): AvailableQualities = inspectMutex.withLock {
+        PublicPreviewPolicy.requireDirectLinksEnabled()
         withTimeout(90_000L) { runInterruptible(Dispatchers.IO) {
             val request = listOf(
                 "--dump-single-json", "--skip-download", "--no-playlist", "--playlist-end", "50",
@@ -125,6 +128,7 @@ class YtDlpEngine(private val context: Context) : DownloadEngine {
     }
 
     suspend fun update(): String = mutex.withLock {
+        PublicPreviewPolicy.requireDirectLinksEnabled()
         inspectMutex.withLock {
             withTimeout(120_000L) { runInterruptible(Dispatchers.IO) { extractor.update() } }
         }

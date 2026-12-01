@@ -20,6 +20,7 @@ android {
         versionName = "0.6.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += runtimeAbis }
+        buildConfigField("boolean", "PUBLIC_PREVIEW", "true")
     }
     splits {
         abi {
@@ -31,6 +32,11 @@ android {
     }
     buildFeatures { compose = true; buildConfig = true }
     buildTypes {
+        getByName("debug") {
+            val publicProfile = providers.gradleProperty("snaptokPublicPreview").orElse("false").get()
+            require(publicProfile == "true" || publicProfile == "false") { "snaptokPublicPreview must be true or false." }
+            buildConfigField("boolean", "PUBLIC_PREVIEW", publicProfile)
+        }
         // Local testing only: retain the installed preview's signer for safe upgrades.
         // Public releases must use a dedicated release key / Play App Signing.
         create("preview") {

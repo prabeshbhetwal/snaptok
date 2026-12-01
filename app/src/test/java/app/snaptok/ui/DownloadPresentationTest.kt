@@ -1,5 +1,6 @@
 package app.snaptok.ui
 
+import app.snaptok.core.PublicPreviewPolicy
 import app.snaptok.data.DownloadJob
 import app.snaptok.data.JobStatus
 import app.snaptok.download.RETRY_WITHOUT_MUSIC_GUIDANCE
@@ -68,5 +69,14 @@ class DownloadPresentationTest {
         assertEquals(DownloadRecoveryAction.OPEN_ORIGINAL,
             downloadRecovery(failed.copy(error = "The source blocked this request. Open the original post to check access."), false).action)
         assertEquals(DownloadRecoveryAction.DELETE_PARTIAL, downloadRecovery(failed, true).action)
+    }
+
+    @Test fun publicPreviewOffersManualSourceAndRetainsImportCleanup() {
+        val failed = job.copy(status = JobStatus.FAILED, error = "The download was interrupted. Check your connection and retry.")
+        assertEquals(DownloadRecovery(DownloadRecoveryAction.OPEN_ORIGINAL, PublicPreviewPolicy.IMPORT_FROM_SOURCE),
+            downloadRecovery(failed, false, publicPreview = true))
+        val imported = failed.copy(url = "snaptok:import", requestKey = "import:fixture", error = PublicPreviewPolicy.IMPORT_INTERRUPTED)
+        assertEquals(DownloadRecovery(null, PublicPreviewPolicy.IMPORT_INTERRUPTED), downloadRecovery(imported, false, publicPreview = true))
+        assertEquals(DownloadRecoveryAction.DELETE_PARTIAL, downloadRecovery(imported, true, publicPreview = true).action)
     }
 }

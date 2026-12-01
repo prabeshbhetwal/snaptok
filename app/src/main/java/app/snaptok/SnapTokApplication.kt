@@ -3,6 +3,7 @@ package app.snaptok
 import android.app.Application
 import android.content.Context
 import androidx.room.Room
+import app.snaptok.core.PublicPreviewPolicy
 import app.snaptok.data.DownloadDatabase
 import app.snaptok.data.DownloadQueue
 import app.snaptok.data.AndroidDownloadScheduler
@@ -14,6 +15,7 @@ import app.snaptok.download.DownloadNotifications
 import app.snaptok.download.GalleryPublisher
 import app.snaptok.download.YtDlpEngine
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.withLock
 
 class SnapTokApplication : Application() {
     val container: AppContainer by lazy { AppContainer(this) }
@@ -21,7 +23,16 @@ class SnapTokApplication : Application() {
         super.onCreate()
         container.scope.launch {
             // Database-first enqueue is recoverable if the process stopped before scheduling.
-            runCatching { container.queue.reconcile() }
+            runCatching {
+                container.publication.withLock {
+                    for (job in container.dao.incomplete()) {
+                        if (job.requestKey.startsWith("import:")) {
+                            container.dao.failUnfinished(job.id, PublicPreviewPolicy.IMPORT_INTERRUPTED)
+                        }
+                    }
+                }
+                container.queue.reconcile()
+            }
         }
     }
 }
@@ -33,7 +44,7 @@ class AppContainer(context: Context) {
     val preferences = DownloadPreferences(context)
     val queue = DownloadQueue(dao, AndroidDownloadScheduler(context, dao), { preferences.snapshot().options },
         { uri -> try { context.contentResolver.openFileDescriptor(android.net.Uri.parse(uri), "r")?.use { true } ?: false } catch (_: Exception) { false } },
-        { url -> preferences.optionsFor(url) })
+        platformOptions = { url -> preferences.optionsFor(url) })
     val engine = YtDlpEngine(context)
     val publisher = GalleryPublisher(context)
     val notifications = DownloadNotifications(context, preferences)
