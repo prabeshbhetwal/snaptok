@@ -4,42 +4,28 @@ The original SnapTok Android app and its build tooling are licensed under [GPL�
 
 ## About
 
-SnapTok is an Android app that saves videos and photo posts from TikTok and X to your phone's gallery. Share a post to SnapTok from the Android share sheet, or paste a link into the app, and the download runs on the device using bundled yt-dlp and FFmpeg. Instagram, YouTube, Facebook, Reddit and Twitch routes are in beta. There is no account, backend, analytics or advertising.
+SnapTok organises videos, photos and audio in an Android Library. The public Preview imports files you choose in Android or share directly to SnapTok. For social posts, use the platform’s own download or export feature, then import the resulting media. SnapTok has no account, backend, analytics or advertising.
 
 Built for Android 10+. The first target phone is a Samsung Galaxy S24 Ultra.
 
 ## Features
 
-- Save from the Android share sheet or from manual input, including batches of up to 50 links.
-- Save supported photo posts as Images, a Slideshow, or Both. Slideshow timing and the soundtrack choice are captured when the job is queued.
-- Optional Floating Save button that reads a copied link without Accessibility access.
+- Import supported media from Android Files or the Android share sheet.
+- Keep selected images as originals or make a slideshow from them.
 - Library with search, favourites, collections, list/grid views and an integrated player.
 - Media tools that export trimmed or audio-only copies without changing originals.
-- Quality, folder, notification and size preferences, with storage reporting and cleanup.
+- Gallery or custom folder storage, with size preferences and temporary-file cleanup.
 
 ## How to use
 
 Only download, edit or share content you are legally allowed to use. Follow applicable law and the source platform’s terms. [Authorised use and Android privacy](docs/android-terms.md)
 
-1. Install the v0.6.6 ARM64 preview APK over the existing personal build to retain the existing app data.
-2. Open Settings to choose a default quality, destination folder and notification preferences. Android notification permission is also required for system alerts.
-3. In a supported app, choose **Share**, then **SnapTok** (possibly under **More**). The request is queued using your saved preferences; no second Download tap is required.
-4. On Save, tap **Paste link** and **Download post**. Open **Options** to choose a quality, check a post, save audio or enter a batch of up to 50 links. Photo choices made here apply to the current download. Accepted input clears automatically.
-5. Search your library by title, URL or platform. Saved cards show thumbnails and file details. Share sends the saved media; Remove deletes only the history entry after confirmation.
-6. Progress and failure notifications open the matching download. The completion notification opens the saved video or album. Tap a source URL to open the original post.
-7. For future Preview builds, open **Settings → App updates → Check for app update**. SnapTok downloads a verified update when one is published, and Android asks you to confirm installation. [Preview release setup](docs/android-updates.md)
+1. From an existing Preview, open **Settings → App updates → Check for app update**. Confirm **Update** in Android to keep your Library. [Preview release setup](docs/android-updates.md)
+2. Save or export media through the platform’s own app or website, when available for your post. [Platform download and export options](docs/android-platform-permissions.md)
+3. Open SnapTok, tap **Choose files**, select the media in Android, then confirm the import. You can also share actual media files to SnapTok from another app.
+4. Open the result from **Library**. Use the available player, sharing and export actions. You can remove an entry from history and choose separately whether to delete the saved file.
 
-The default destinations are **Movies/SnapTok** and **Pictures/SnapTok** in the gallery. Custom folders use Android's picker; some providers appear only in Files. New preferences apply to new jobs, while queued jobs and ordinary retries retain their options. **Retry with current defaults** applies changed preferences to a failed request.
-
-The APK bundles yt-dlp 2026.11.23. **Settings → Update engine** updates video extraction. Photo adapters ship with the app. SnapTok reads public posts without account credentials. It supports TikTok photo posts and their official short links. It can also render verified image-only X posts, Instagram carousels and YouTube community image posts as a slideshow. Mixed posts that expose video entries use the video selection flow. Facebook and Reddit gallery URLs currently have no album adapter. X multi-video posts use an explicit `/video/2` suffix when supplied, otherwise the first video. For an album without an accessible soundtrack, **Retry without music** is a one-off choice for that job. See the [provider checks](docs/provider-reliability.md) for measured coverage.
-
-Quality preferences never upscale. The source's best available supported MP4 at or below the preferred resolution is selected, falling back to the smallest available if necessary. FFmpeg combines separate video/audio streams when available. If the source reports audio but the result has none, the job fails rather than silently dropping sound. Silent files are labelled No audio track. A watermarked copy is accepted when that is what the source provides.
-
-## Floating Save
-
-Enable **Settings → Floating Save button**, then allow **Appear on top** in Android and return to SnapTok. Copy a supported link in another app and tap the floating button. A brief focused screen reads the copied text once, queues it and closes. Downloads continue in the background using existing defaults.
-
-Customise **size (48–80 dp)** and **visibility (25–100%)** in Settings. Drag to dock at either edge; hold to hide. The settings switch and ongoing notification also stop the overlay without cancelling downloads. Appearance and position persist, but the service does not automatically restart after a reboot or process termination. Copied-link mode does not require Accessibility. The optional current-post mode uses a separately enabled Accessibility Service only during an explicit capture. No continuous clipboard monitoring is used. See [current setup](docs/v0.6-current-post.md) and [original floating Save details](docs/v0.3.1-floating-save.md).
+The default Gallery destinations are **Movies/SnapTok**, **Pictures/SnapTok** and **Music/SnapTok**. You can choose a different folder in Settings. A supported social link can open the original post so you can use the platform’s available controls.
 
 ## Build
 
@@ -57,9 +43,9 @@ S24 Ultra APK: `app/build/outputs/apk/preview/app-arm64-v8a-preview.apk`. A univ
 
 ## Design
 
-- Kotlin + Jetpack Compose: home, manual input, status cards and settings.
-- Room: source URL, status, retries and published media URI.
-- WorkManager: durable unique requests, connectivity constraint, expedited start when quota allows and foreground download notification.
+- Kotlin and Jetpack Compose present the file import, Library and settings.
+- Room retains the existing Library schema and records saved file locations.
+- The public build stops legacy link transfers before extraction. Developer Debug retains WorkManager and the earlier provider adapters for local regression testing.
 - On-device yt-dlp, Python, FFmpeg and QuickJS. No paid API or backend.
 - MediaStore: default gallery publication uses `IS_PENDING`. Custom folders use a persisted SAF grant, verified temporary file and final rename; neither needs broad storage access.
 
@@ -77,7 +63,7 @@ Incomplete transfers use app-private cache so retries can reuse partial data. An
 
 A separate local iOS implementation remains paused and is outside this Android source update. The [photo-post validation record](docs/v0.5-photo-posts.md) records historical Android and iOS checks; physical iPhone testing remains outstanding.
 
-**Android 0.6.6 Preview** adds media verification, photo-post adapters and expanded link support. Build 19 replaces the prebuilt extractor runtime from build 18 with pinned, documented components.
+**Android 0.6.6 Preview, build 19** uses official platform downloads and file import. It keeps the existing Library and replaces the prebuilt native runtime from build 18 with pinned, documented components. Earlier link download features remain in the developer Debug build for regression testing. [Runtime sources](docs/android-native-source.md) · [Platform review](docs/android-platform-permissions.md)
 
 **Android 0.6.5 / build 17 Preview candidate** puts paste and download first, keeps one-off photo choices with their request, shows download recovery actions and makes platform defaults editable. See the [Android design notes](docs/android-design.md) for screen patterns and verification.
 

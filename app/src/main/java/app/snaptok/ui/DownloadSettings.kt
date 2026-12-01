@@ -13,6 +13,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import app.snaptok.BuildConfig
 import app.snaptok.R
+import app.snaptok.core.PublicPreviewPolicy
 import app.snaptok.core.VideoQuality
 import app.snaptok.data.DownloadOptions
 import app.snaptok.data.DownloadSettings
@@ -30,50 +31,57 @@ internal fun LazyListScope.settingsItems(
 ) {
     item { SettingsHeading() }
     item { SaveLocationCard(settings.options, chooseFolder, resetFolder = { model.resetFolder() }) }
-    item { DownloadQualityCard(settings.options.qualityHeight) { model.setDefaultQuality(it) } }
-    item {
-        SettingCard("Download notifications") {
-            SettingsToggle("Notify me", "Show download progress and alerts.", settings.notificationsEnabled) { enabled ->
-                model.changeSettings { it.copy(notificationsEnabled = enabled) }
-            }
-            if (settings.notificationsEnabled) {
-                SettingsToggle("Progress bar", "Show the download percentage.", settings.showProgress) { enabled ->
-                    model.changeSettings { it.copy(showProgress = enabled) }
+    if (!BuildConfig.PUBLIC_PREVIEW) {
+        item { DownloadQualityCard(settings.options.qualityHeight) { model.setDefaultQuality(it) } }
+        item {
+            SettingCard("Download notifications") {
+                SettingsToggle("Notify me", "Show download progress and alerts.", settings.notificationsEnabled) { enabled ->
+                    model.changeSettings { it.copy(notificationsEnabled = enabled) }
                 }
-                SettingsToggle("Download completed", "Open saved downloads from their notifications.", settings.showCompletion) { enabled ->
-                    model.changeSettings { it.copy(showCompletion = enabled) }
+                if (settings.notificationsEnabled) {
+                    SettingsToggle("Progress bar", "Show the download percentage.", settings.showProgress) { enabled ->
+                        model.changeSettings { it.copy(showProgress = enabled) }
+                    }
+                    SettingsToggle("Download completed", "Open saved downloads from their notifications.", settings.showCompletion) { enabled ->
+                        model.changeSettings { it.copy(showCompletion = enabled) }
+                    }
+                    SettingsToggle("Download failed", "Tell me when a download needs attention.", settings.showErrors) { enabled ->
+                        model.changeSettings { it.copy(showErrors = enabled) }
+                    }
                 }
-                SettingsToggle("Download failed", "Tell me when a download needs attention.", settings.showErrors) { enabled ->
-                    model.changeSettings { it.copy(showErrors = enabled) }
-                }
-            }
-            TextButton(onClick = systemNotifications) { Text("Android notification settings") }
-        }
-    }
-    item {
-        SettingCard("Photo defaults") {
-            PhotoOptions(settings.options) { value ->
-                model.changeSettings { current ->
-                    current.copy(options = current.options.copy(
-                        photoMode = value.photoMode,
-                        slideSeconds = value.slideSeconds,
-                        slideMusic = value.slideMusic
-                    ))
-                }
+                TextButton(onClick = systemNotifications) { Text("Android notification settings") }
             }
         }
+        item {
+            SettingCard("Photo defaults") {
+                PhotoOptions(settings.options) { value ->
+                    model.changeSettings { current ->
+                        current.copy(options = current.options.copy(
+                            photoMode = value.photoMode,
+                            slideSeconds = value.slideSeconds,
+                            slideMusic = value.slideMusic
+                        ))
+                    }
+                }
+            }
+        }
     }
-    item { SettingsSectionHeading("Updates") }
+    if (BuildConfig.BUILD_TYPE == "preview" || !BuildConfig.PUBLIC_PREVIEW) item { SettingsSectionHeading("Updates") }
     if (BuildConfig.BUILD_TYPE == "preview") item { AppUpdatesCard() }
-    item { DownloadEngineCard(engine, updating) { model.updateEngine() } }
+    if (!BuildConfig.PUBLIC_PREVIEW) item { DownloadEngineCard(engine, updating) { model.updateEngine() } }
     advancedSettingsItems(model, settings, presets, editPlatform)
     item {
         val uriHandler = LocalUriHandler.current
-        SettingCard("Privacy & supported links") {
-            Text("Public videos from TikTok, X, Instagram, YouTube, Facebook and Reddit, plus Twitch clips and recorded videos. Photo posts can produce slideshows on TikTok, X, Instagram and YouTube when the complete image sequence is available.")
-            SettingsDetail("Private or login-required posts, Stories and live streams are unavailable. Instagram can limit public access.")
-            SettingsDetail("Shared posts save the first video unless an X link selects a specific video. Use Check post to choose several.")
-            SettingsDetail("Downloads connect to their source. SnapTok reads the clipboard after a Paste or floating Save tap. Update checks contact GitHub. SnapTok has no account, ads or analytics.")
+        SettingCard(if (BuildConfig.PUBLIC_PREVIEW) "Privacy & usage" else "Privacy & supported links") {
+            if (BuildConfig.PUBLIC_PREVIEW) {
+                SettingsDetail(PublicPreviewPolicy.IMPORT_FROM_SOURCE)
+                SettingsDetail("SnapTok copies the media you select. Preview update checks contact GitHub. SnapTok has no account, ads or analytics.")
+            } else {
+                Text("Public videos from TikTok, X, Instagram, YouTube, Facebook and Reddit, plus Twitch clips and recorded videos. Photo posts can produce slideshows on TikTok, X, Instagram and YouTube when the complete image sequence is available.")
+                SettingsDetail("Private or login-required posts, Stories and live streams are unavailable. Instagram can limit public access.")
+                SettingsDetail("Shared posts save the first video unless an X link selects a specific video. Use Check post to choose several.")
+                SettingsDetail("Downloads connect to their source. SnapTok reads the clipboard after a Paste or floating Save tap. Update checks contact GitHub. SnapTok has no account, ads or analytics.")
+            }
             SettingsDetail(stringResource(R.string.download_use_notice))
             TextButton(onClick = {
                 try {
@@ -101,7 +109,8 @@ fun SettingCard(title: String, content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 internal fun SettingsHeading() {
-    Text("Download settings", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
+    Text(if (BuildConfig.PUBLIC_PREVIEW) "Settings" else "Download settings", Modifier.semantics { heading() },
+        style = MaterialTheme.typography.headlineLarge)
 }
 
 @Composable
@@ -123,7 +132,8 @@ internal fun SettingsDetail(text: String) {
 internal fun SaveLocationCard(options: DownloadOptions, chooseFolder: () -> Unit, resetFolder: () -> Unit) {
     SettingCard("Save location") {
         Text(options.destinationLabel, style = MaterialTheme.typography.bodyLarge)
-        SettingsDetail("New downloads use this folder. Some folders appear only in Files.")
+        SettingsDetail(if (BuildConfig.PUBLIC_PREVIEW) "New imports use this folder. Some folders appear only in Files."
+            else "New downloads use this folder. Some folders appear only in Files.")
         OutlinedButton(onClick = chooseFolder) { Text("Choose folder") }
         if (options.destinationTreeUri != null) {
             TextButton(onClick = resetFolder) { Text("Use default gallery folder") }

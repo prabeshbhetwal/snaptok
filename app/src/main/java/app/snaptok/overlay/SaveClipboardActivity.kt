@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import app.snaptok.BuildConfig
 import app.snaptok.SnapTokApplication
 import app.snaptok.ui.SnapTokTheme
 import kotlinx.coroutines.launch
@@ -24,7 +25,7 @@ class SaveClipboardActivity : ComponentActivity() {
     private var captureRequested = false
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState != null) { finish(); return }
+        if (BuildConfig.PUBLIC_PREVIEW || savedInstanceState != null) { finish(); return }
         captureRequested = intent.hasExtra(CurrentPostCapture.EXTRA_TOKEN)
         if (captureRequested) {
             ticket = CurrentPostCapture.tickets.take(intent.getStringExtra(CurrentPostCapture.EXTRA_TOKEN), SystemClock.elapsedRealtime())
@@ -41,7 +42,7 @@ class SaveClipboardActivity : ComponentActivity() {
     }
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (!hasFocus || handled || isFinishing) return
+        if (BuildConfig.PUBLIC_PREVIEW || !hasFocus || handled || isFinishing) return
         handled = true
         if (captureRequested) {
             lifecycleScope.launch {

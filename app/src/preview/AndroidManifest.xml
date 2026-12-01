@@ -1,5 +1,8 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" tools:node="remove" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" tools:node="remove" />
 
     <queries>
         <intent>
@@ -9,6 +12,20 @@
     </queries>
 
     <application>
+        <activity android:name=".ui.ShareActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="video/*" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="audio/*" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".overlay.FloatingControlActivity" tools:node="remove" />
+        <activity android:name=".overlay.SaveClipboardActivity" tools:node="remove" />
+        <service android:name=".overlay.FloatingSaveService" tools:node="remove" />
+        <service android:name=".overlay.CurrentPostAccessibilityService" tools:node="remove" />
         <provider
             android:name=".update.PreviewUpdateFileProvider"
             android:authorities="${applicationId}.preview-updates"

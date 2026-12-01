@@ -16,6 +16,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import android.content.pm.ServiceInfo
+import app.snaptok.BuildConfig
 import app.snaptok.R
 import app.snaptok.ui.MainActivity
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,6 +61,7 @@ class FloatingSaveService : Service() {
         super.onCreate()
         manager = getSystemService(WindowManager::class.java)
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
+        if (BuildConfig.PUBLIC_PREVIEW) return
         prefs.registerOnSharedPreferenceChangeListener(changed)
         scope.launch {
             var previous: Map<String, String>? = null
@@ -86,8 +88,13 @@ class FloatingSaveService : Service() {
             }
         }
     }
+    // Debug declares specialUse. Preview removes this service and exits before the foreground call.
+    @android.annotation.SuppressLint("ForegroundServiceType")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == HIDE || !Settings.canDrawOverlays(this)) { stopSelf(); return START_NOT_STICKY }
+        if (BuildConfig.PUBLIC_PREVIEW || intent?.action == HIDE || !Settings.canDrawOverlays(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         try {
             val notifications = getSystemService(NotificationManager::class.java)
             notifications.cancel(80102)
@@ -220,7 +227,7 @@ class FloatingSaveService : Service() {
         mutableActive.value = false
         scope.cancel(); handler.removeCallbacksAndMessages(null)
         stopForeground(STOP_FOREGROUND_REMOVE)
-        if (prefs.getBoolean("restoreNotice", true)) runCatching {
+        if (!BuildConfig.PUBLIC_PREVIEW && prefs.getBoolean("restoreNotice", true)) runCatching {
             val restore = PendingIntent.getActivity(this, 802, Intent(this, MainActivity::class.java).putExtra("restoreFloating", true), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             getSystemService(NotificationManager::class.java).notify(80102, NotificationCompat.Builder(this, CHANNEL).setSmallIcon(R.drawable.ic_download)
                 .setContentTitle("Floating Save is hidden").setContentText("Tap to restore the button.").setContentIntent(restore).setAutoCancel(true).addAction(0, "Restore", restore).build())

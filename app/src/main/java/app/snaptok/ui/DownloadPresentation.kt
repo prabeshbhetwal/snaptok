@@ -1,5 +1,7 @@
 package app.snaptok.ui
 
+import app.snaptok.BuildConfig
+import app.snaptok.core.PublicPreviewPolicy
 import app.snaptok.data.DownloadJob
 import app.snaptok.data.DOWNLOAD_SIZE_LIMITS
 import app.snaptok.data.JobStatus
@@ -35,14 +37,22 @@ internal fun activeDownload(job: DownloadJob) =
 
 internal val MAX_RETRY_SIZE_MB = DOWNLOAD_SIZE_LIMITS.last()
 
-internal fun downloadRecovery(job: DownloadJob, hasPublishedOutputs: Boolean): DownloadRecovery {
+internal fun downloadRecovery(
+    job: DownloadJob,
+    hasPublishedOutputs: Boolean,
+    publicPreview: Boolean = BuildConfig.PUBLIC_PREVIEW
+): DownloadRecovery {
     val message = job.error?.trim()?.takeIf { it.isNotBlank() }
     if (job.status == JobStatus.RETRYING) return DownloadRecovery(null, message?.substringBefore(". ")?.let {
         if (it.endsWith('.')) it else "$it."
     })
     if (job.status != JobStatus.FAILED && job.status != JobStatus.CANCELLED) return DownloadRecovery(null, message)
     if (hasPublishedOutputs) return DownloadRecovery(DownloadRecoveryAction.DELETE_PARTIAL, message)
-    if (job.requestKey.startsWith("export:")) return DownloadRecovery(null, message)
+    if (job.requestKey.startsWith("export:") || job.requestKey.startsWith("import:")) return DownloadRecovery(null, message)
+    if (publicPreview) {
+        val action = if (PublicPreviewPolicy.originalPost(job.url) != null) DownloadRecoveryAction.OPEN_ORIGINAL else null
+        return DownloadRecovery(action, PublicPreviewPolicy.IMPORT_FROM_SOURCE)
+    }
     if (job.status == JobStatus.CANCELLED) return DownloadRecovery(DownloadRecoveryAction.RETRY, message)
 
     // Older jobs persist user-facing messages. Only match recognised messages when offering a targeted fix.

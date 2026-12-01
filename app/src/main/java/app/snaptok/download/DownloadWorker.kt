@@ -3,9 +3,11 @@ package app.snaptok.download
 import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import app.snaptok.BuildConfig
 import app.snaptok.SnapTokApplication
 import app.snaptok.core.FailurePolicy
 import app.snaptok.core.DownloadFailure
+import app.snaptok.core.PublicPreviewPolicy
 import app.snaptok.data.DownloadDao
 import app.snaptok.data.JobStatus
 import app.snaptok.data.MediaOutput
@@ -27,9 +29,18 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
     override suspend fun doWork(): Result = execute(container.dao, container.engine, container.publisher, foreground = true)
 
     // The same lifecycle is tested with fake extraction/publication; no TikTok network in unit tests.
-    internal suspend fun execute(dao: DownloadDao, engine: DownloadEngine, publisher: VideoPublisher, foreground: Boolean): Result {
+    internal suspend fun execute(
+        dao: DownloadDao, engine: DownloadEngine, publisher: VideoPublisher, foreground: Boolean,
+        publicPreview: Boolean = BuildConfig.PUBLIC_PREVIEW
+    ): Result {
         val job = dao.get(jobId) ?: return Result.failure()
         if (job.status in listOf(JobStatus.SAVED, JobStatus.CANCELLED, JobStatus.FAILED)) return Result.success()
+        if (job.requestKey.startsWith("import:") || job.requestKey.startsWith("export:")) return Result.success()
+        // WorkManager can restore a previously scheduled download before the launcher opens.
+        if (publicPreview) {
+            dao.failUnfinished(jobId, PublicPreviewPolicy.IMPORT_FROM_SOURCE)
+            return Result.success()
+        }
         if (foreground) {
             val battery = applicationContext.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
             val plugged = battery?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0

@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.snaptok.BuildConfig
 import app.snaptok.core.VideoQuality
 import app.snaptok.data.DOWNLOAD_PLATFORMS
 import app.snaptok.data.DOWNLOAD_SIZE_LIMITS
@@ -36,7 +37,7 @@ fun SettingsScreen(model: MainViewModel, settings: DownloadSettings, folder: () 
     var pendingFolderPlatform by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(destinationPlatform) {
         if (destinationPlatform != null) {
-            editingPlatform = destinationPlatform
+            if (!BuildConfig.PUBLIC_PREVIEW) editingPlatform = destinationPlatform
             platformPresented()
         }
     }
@@ -52,7 +53,7 @@ fun SettingsScreen(model: MainViewModel, settings: DownloadSettings, folder: () 
     ) {
         settingsItems(model, settings, presets, updating, engine, folder, notifications) { editingPlatform = it }
     }
-    editingPlatform?.let { platform ->
+    editingPlatform?.takeUnless { BuildConfig.PUBLIC_PREVIEW }?.let { platform ->
         val preset = presets[platform]
         PlatformDefaultsDialog(
             platform = platform,
@@ -85,18 +86,23 @@ internal fun LazyListScope.advancedSettingsItems(
     presets: Map<String, PlatformPreset>,
     editPlatform: (String) -> Unit
 ) {
-    item { SettingsSectionHeading("More download settings") }
-    item { PlatformDefaultsCard(presets, editPlatform) }
+    if (!BuildConfig.PUBLIC_PREVIEW) {
+        item { SettingsSectionHeading("More download settings") }
+        item { PlatformDefaultsCard(presets, editPlatform) }
+    }
     item {
-        SettingCard("Download limits") {
-            SettingsToggle("Unmetered connections only", "Wait for a network Android marks as unmetered.", settings.options.unmetered) { enabled ->
-                model.changeSettings { it.copy(options = it.options.copy(unmetered = enabled)) }
-            }
-            SettingsToggle("Only while charging", "Queue downloads until the phone is charging.", settings.options.charging) { enabled ->
-                model.changeSettings { it.copy(options = it.options.copy(charging = enabled)) }
+        SettingCard(if (BuildConfig.PUBLIC_PREVIEW) "Import limits" else "Download limits") {
+            if (!BuildConfig.PUBLIC_PREVIEW) {
+                SettingsToggle("Unmetered connections only", "Wait for a network Android marks as unmetered.", settings.options.unmetered) { enabled ->
+                    model.changeSettings { it.copy(options = it.options.copy(unmetered = enabled)) }
+                }
+                SettingsToggle("Only while charging", "Queue downloads until the phone is charging.", settings.options.charging) { enabled ->
+                    model.changeSettings { it.copy(options = it.options.copy(charging = enabled)) }
+                }
             }
             var expanded by remember { mutableStateOf(false) }
-            Text("Maximum file size", style = MaterialTheme.typography.titleSmall)
+            Text(if (BuildConfig.PUBLIC_PREVIEW) "Maximum selection size" else "Maximum file size",
+                style = MaterialTheme.typography.titleSmall)
             Box {
                 OutlinedButton(onClick = { expanded = true }) { Text("${settings.options.maxSizeMb} MB") }
                 DropdownMenu(expanded, { expanded = false }) {
@@ -108,7 +114,8 @@ internal fun LazyListScope.advancedSettingsItems(
                     }
                 }
             }
-            SettingsDetail("The limit applies to new downloads. Combining media can use extra temporary space.")
+            SettingsDetail(if (BuildConfig.PUBLIC_PREVIEW) "This limit applies to the combined size of files in one import."
+                else "The limit applies to new downloads. Combining media can use extra temporary space.")
         }
     }
     item { SettingsSectionHeading("App preferences") }
@@ -117,7 +124,7 @@ internal fun LazyListScope.advancedSettingsItems(
         SettingsToggle("Reduce motion", "Use simpler transitions and static progress updates.", settings.reduceMotion) { enabled -> model.changeSettings { it.copy(reduceMotion = enabled) } }
         SettingsToggle("Grid library", "Display saved videos in two columns.", settings.grid) { enabled -> model.changeSettings { it.copy(grid = enabled) } }
     } }
-    item { app.snaptok.overlay.FloatingSaveSettings() }
+    if (!BuildConfig.PUBLIC_PREVIEW) item { app.snaptok.overlay.FloatingSaveSettings() }
     item { StorageSettings(model) }
 }
 

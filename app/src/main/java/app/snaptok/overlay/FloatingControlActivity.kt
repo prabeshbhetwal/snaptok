@@ -9,12 +9,14 @@ import androidx.compose.material3.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import app.snaptok.BuildConfig
 import app.snaptok.ui.MainActivity
 import app.snaptok.ui.SnapTokTheme
 
 class FloatingControlActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (BuildConfig.PUBLIC_PREVIEW) { finish(); return }
         val hideIntent = Intent(this, FloatingSaveService::class.java)
         setContent { SnapTokTheme((application as app.snaptok.SnapTokApplication).container.preferences.snapshot().theme) { Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) { Card { Column(Modifier.padding(24.dp)) {
             Text("SnapTok", style = MaterialTheme.typography.titleLarge)

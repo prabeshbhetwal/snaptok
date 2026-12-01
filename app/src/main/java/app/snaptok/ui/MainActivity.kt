@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.snaptok.BuildConfig
 import app.snaptok.data.*
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterIsInstance
@@ -102,7 +103,9 @@ class MainActivity : ComponentActivity() {
         super.onPostResume()
         if (intent.getBooleanExtra("restoreFloating", false)) {
             intent.removeExtra("restoreFloating")
-            if (android.provider.Settings.canDrawOverlays(this)) runCatching { ContextCompat.startForegroundService(this, Intent(this, app.snaptok.overlay.FloatingSaveService::class.java)) }
+            if (!BuildConfig.PUBLIC_PREVIEW && android.provider.Settings.canDrawOverlays(this)) {
+                runCatching { ContextCompat.startForegroundService(this, Intent(this, app.snaptok.overlay.FloatingSaveService::class.java)) }
+            }
         }
     }
 }
@@ -164,10 +167,14 @@ private fun SnapTokScreen(
         Crossfade(targetState = tab, animationSpec = tween(if (preferences.reduceMotion) 0 else 180), label = "Page transition", modifier = Modifier.padding(padding)) { page ->
             pageState.SaveableStateProvider(page) {
             when (page) {
-                0 -> SaveScreen(model, jobs, preferences, { platform ->
-                    destinationPlatform = platform
-                    model.page.value = 2
-                }, { model.page.value = 1 })
+                0 -> if (BuildConfig.PUBLIC_PREVIEW) {
+                    PublicImportScreen(model, preferences.options) { model.page.value = 1 }
+                } else {
+                    SaveScreen(model, jobs, preferences, { platform ->
+                        destinationPlatform = platform
+                        model.page.value = 2
+                    }, { model.page.value = 1 })
+                }
                 1 -> LibraryScreen(model, jobs, preferences, focusedDownloadId, showDownload, dismissDownload,
                     downloadUnavailable, ::chooseRetryFolder, handlesBack = tab == 1 && player == null)
                 else -> SettingsScreen(model, preferences, ::folder, destinationPlatform, { destinationPlatform = null }) {

@@ -1,6 +1,6 @@
 # Android Preview updates
 
-Build 16 adds **Settings → App updates**. Install it as an Android update over the existing SnapTok Preview to keep the Library. A check fetches `updates/preview.json` from the `master` branch with no sign-in. Until that file exists, the app displays that no compatible update is available. The user chooses when to check, download and hand the APK to Android for confirmation. **Update engine** still updates yt-dlp separately.
+Preview builds 16 and later have **Settings → App updates**. Install an Android update over the existing SnapTok Preview to keep the Library. A check fetches `updates/preview.json` from the `master` branch with no sign-in. The user chooses when to check, download and hand the APK to Android for confirmation.
 
 The Preview manifest alone requests Android's permission to install packages and exposes the app-update cache to the system installer through a temporary read grant. Android may ask the user to allow installs from SnapTok before presenting the installer. The updater rejects an APK whose size or SHA-256 differs from the manifest, whose package or build number differs from the offered SnapTok update, or whose signing certificates differ from the installed build. The new build number must be higher than the installed one.
 
@@ -17,6 +17,6 @@ Keep the manifest on an existing verified release while a newer one is being pre
 
 On 1 December 2026, build 17 ran the in-app update flow on a disposable Android 15 ARM64 emulator. A local HTTPS fixture served the planned manifest and the signed universal build 18 APK using the expected GitHub redirect path. SnapTok finished its verification and Android installed the update in place. After reopening SnapTok, the Library contained the same saved video, its file checksum was unchanged, and the video played.
 
-The public GitHub asset and feed are pending the final native build and matching source and notices. The original Android code is licensed under [GPL‑3.0-only](../LICENSE). [Native runtime audit](../THIRD_PARTY_NOTICES.md)
+Build 19 keeps the existing Preview package, signing certificate and Library schema. It uses the platform’s own download and export tools followed by media import. The release includes the matching native source archive and notices. The original Android code is licensed under [GPL‑3.0-only](../LICENSE). [Native runtime audit](../THIRD_PARTY_NOTICES.md)
 
 Verify that the applicable platform terms or approval cover the automated method before enabling a public route. For other routes, use the provider's own download or export tool. The authorised-use notice explains the user's responsibility for the content. [Platform review](android-platform-permissions.md) · [Authorised use and Android privacy](android-terms.md)

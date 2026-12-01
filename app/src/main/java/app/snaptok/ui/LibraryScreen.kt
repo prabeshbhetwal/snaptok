@@ -32,6 +32,8 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.snaptok.BuildConfig
+import app.snaptok.core.PublicPreviewPolicy
 import app.snaptok.core.matchesLibrarySearch
 import app.snaptok.core.videoPlatform
 import app.snaptok.data.*
@@ -249,16 +251,19 @@ private fun LibraryCard(
     val ended = job.status == JobStatus.FAILED || job.status == JobStatus.CANCELLED
     val active = activeDownload(job)
     val partial = ended && outputs.isNotEmpty()
-    val canRetry = ended && !partial && !job.requestKey.startsWith("export:")
+    val imported = job.requestKey.startsWith("import:") || job.url == "snaptok:import"
+    val canRetry = !BuildConfig.PUBLIC_PREVIEW && ended && !partial && !imported && !job.requestKey.startsWith("export:")
     val recovery = downloadRecovery(job, outputs.isNotEmpty())
-    val openOriginal = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, job.url.toUri())) }; Unit }
+    val openOriginal: (() -> Unit)? = PublicPreviewPolicy.originalPost(job.url)?.takeUnless { imported }?.let { url ->
+        { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }; Unit }
+    }
     val recoveryButton = recovery.action?.let { action ->
         val onClick = when (action) {
             DownloadRecoveryAction.WITHOUT_MUSIC -> retrySilent
             DownloadRecoveryAction.RETRY -> retry
             DownloadRecoveryAction.CHOOSE_FOLDER -> chooseFolder
             DownloadRecoveryAction.INCREASE_LIMIT -> increaseLimit
-            DownloadRecoveryAction.OPEN_ORIGINAL -> openOriginal
+            DownloadRecoveryAction.OPEN_ORIGINAL -> openOriginal ?: return@let null
             DownloadRecoveryAction.DELETE_PARTIAL -> delete
         }
         action to onClick
@@ -269,7 +274,8 @@ private fun LibraryCard(
     Card(modifier.then(if (settings.reduceMotion) Modifier else Modifier.animateContentSize()), shape = RoundedCornerShape(22.dp)) {
         Column(Modifier.padding(if (settings.grid) 12.dp else SnapTokLayout.SectionGap), verticalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(videoPlatform(job.url), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Text(if (imported) "Imported media" else videoPlatform(job.url), Modifier.weight(1f),
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 if (saved) IconButton(onClick = favourite, modifier = Modifier.size(SnapTokLayout.TouchTarget)) { Icon(if (job.favourite) SnapIcons.Favorite else SnapIcons.FavoriteBorder, if (job.favourite) "Remove favourite · ${job.title}" else "Favourite · ${job.title}", tint = if (job.favourite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
             }
             if (saved) job.mediaUri?.let { uri ->
@@ -304,7 +310,7 @@ private fun LibraryCard(
                     DropdownMenu(menu, { menu = false }) {
                         fun close(action: () -> Unit) { menu = false; action() }
                         if (!isDetail && (saved || showRecoveryButton)) DropdownMenuItem(text = { Text("Download details") }, onClick = { close(showDownload) })
-                        if (!showRecoveryButton || recovery.action != DownloadRecoveryAction.OPEN_ORIGINAL) {
+                        if (openOriginal != null && (!showRecoveryButton || recovery.action != DownloadRecoveryAction.OPEN_ORIGINAL)) {
                             DropdownMenuItem(text = { Text("Open original post") }, onClick = { close(openOriginal) })
                         }
                         DropdownMenuItem(text = { Text("Collection…") }, onClick = { close(organise) })

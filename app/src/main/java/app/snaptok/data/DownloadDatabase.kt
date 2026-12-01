@@ -82,6 +82,8 @@ interface DownloadDao {
     suspend fun savedOutputs(id: String, title: String, uri: String, outputs: String, destination: String): Int
     @Query("UPDATE downloads SET status = :status, error = :error WHERE id = :id AND status != 'Cancelled'")
     suspend fun failed(id: String, status: String, error: String)
+    @Query("UPDATE downloads SET status = 'Failed', error = :error WHERE id = :id AND status IN ('Queued', 'Downloading', 'Saving', 'Retrying')")
+    suspend fun failUnfinished(id: String, error: String): Int
     @Query("UPDATE downloads SET status = 'Cancelled', error = NULL WHERE id = :id AND status IN ('Queued', 'Retrying', 'Downloading')")
     suspend fun cancel(id: String): Int
     @Query("UPDATE downloads SET status = 'Queued', progress = 0, attempts = 0, error = NULL WHERE id = :id AND status IN ('Failed', 'Cancelled')")
