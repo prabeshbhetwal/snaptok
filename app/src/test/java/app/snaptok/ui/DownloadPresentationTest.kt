@@ -1,6 +1,5 @@
 package app.snaptok.ui
 
-import app.snaptok.core.PublicPreviewPolicy
 import app.snaptok.data.DownloadJob
 import app.snaptok.data.JobStatus
 import app.snaptok.download.RETRY_WITHOUT_MUSIC_GUIDANCE
@@ -71,12 +70,10 @@ class DownloadPresentationTest {
         assertEquals(DownloadRecoveryAction.DELETE_PARTIAL, downloadRecovery(failed, true).action)
     }
 
-    @Test fun publicPreviewOffersManualSourceAndRetainsImportCleanup() {
-        val failed = job.copy(status = JobStatus.FAILED, error = "The download was interrupted. Check your connection and retry.")
-        assertEquals(DownloadRecovery(DownloadRecoveryAction.OPEN_ORIGINAL, PublicPreviewPolicy.IMPORT_FROM_SOURCE),
-            downloadRecovery(failed, false, publicPreview = true))
-        val imported = failed.copy(url = "snaptok:import", requestKey = "import:fixture", error = PublicPreviewPolicy.IMPORT_INTERRUPTED)
-        assertEquals(DownloadRecovery(null, PublicPreviewPolicy.IMPORT_INTERRUPTED), downloadRecovery(imported, false, publicPreview = true))
-        assertEquals(DownloadRecoveryAction.DELETE_PARTIAL, downloadRecovery(imported, true, publicPreview = true).action)
+    @Test fun openableOriginalUrlAcceptsPublicHttpLinksOnly() {
+        assertEquals("https://www.tiktok.com/@test/video/1234567890", openableOriginalUrl(job.url))
+        assertNull(openableOriginalUrl("snaptok:import"))
+        assertNull(openableOriginalUrl("javascript:alert(1)"))
+        assertNull(openableOriginalUrl("file:///etc/passwd"))
     }
 }

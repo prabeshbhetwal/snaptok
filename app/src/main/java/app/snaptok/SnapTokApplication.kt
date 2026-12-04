@@ -1,20 +1,24 @@
 package app.snaptok
 
+import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
 import androidx.core.net.toUri
 import androidx.room.Room
-import app.snaptok.core.PublicPreviewPolicy
-import app.snaptok.data.DownloadDatabase
-import app.snaptok.data.DownloadQueue
+import app.snaptok.core.Entitlements
+import app.snaptok.core.FullAccessEntitlements
 import app.snaptok.data.AndroidDownloadScheduler
+import app.snaptok.data.DownloadDatabase
 import app.snaptok.data.DownloadPreferences
+import app.snaptok.data.DownloadQueue
 import app.snaptok.data.MIGRATION_1_2
 import app.snaptok.data.MIGRATION_2_3
 import app.snaptok.data.MIGRATION_3_4
+import app.snaptok.data.MIGRATION_4_5
 import app.snaptok.download.DownloadNotifications
 import app.snaptok.download.GalleryPublisher
 import app.snaptok.download.YtDlpEngine
+import app.snaptok.security.CookieVault
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.withLock
 
@@ -28,7 +32,7 @@ class SnapTokApplication : Application() {
                 container.publication.withLock {
                     for (job in container.dao.incomplete()) {
                         if (job.requestKey.startsWith("import:")) {
-                            container.dao.failUnfinished(job.id, PublicPreviewPolicy.IMPORT_INTERRUPTED)
+                            container.dao.failUnfinished(job.id, "That earlier local import was interrupted.")
                         }
                     }
                 }
@@ -37,16 +41,42 @@ class SnapTokApplication : Application() {
         }
     }
 }
+
 class AppContainer(context: Context) {
     val publication = kotlinx.coroutines.sync.Mutex()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    val database = Room.databaseBuilder(context, DownloadDatabase::class.java, "downloads.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build()
+    val database = Room.databaseBuilder(context, DownloadDatabase::class.java, "downloads.db")
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+        .build()
     val dao = database.downloads()
     val preferences = DownloadPreferences(context)
-    val queue = DownloadQueue(dao, AndroidDownloadScheduler(context, dao), { preferences.snapshot().options },
-        { uri -> try { context.contentResolver.openFileDescriptor(uri.toUri(), "r")?.use { true } ?: false } catch (_: Exception) { false } },
-        platformOptions = { url -> preferences.optionsFor(url) })
-    val engine = YtDlpEngine(context)
+    val cookieVault = CookieVault(context)
+    val entitlements: Entitlements = FullAccessEntitlements
+    val isLowRamDevice: Boolean = context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
+
+    val queue = DownloadQueue(
+        dao = dao,
+        scheduler = AndroidDownloadScheduler(context, dao),
+        defaultOptions = { preferences.snapshot().options },
+        fileExists = { uri ->
+            try {
+                context.contentResolver.openFileDescriptor(uri.toUri(), "r")?.use { true } ?: false
+            } catch (_: Exception) {
+                false
+            }
+        },
+        allowAnyHttps = { preferences.snapshot().allowAnyHttps },
+        allowPlaylists = { true },
+        skipDuplicates = { preferences.snapshot().skipDuplicates },
+        platformOptions = { url -> preferences.optionsFor(url) },
+    )
+    val engine = YtDlpEngine(
+        context = context,
+        cookieVault = cookieVault,
+        maxConcurrency = {
+            if (isLowRamDevice) 1 else preferences.snapshot().parallelDownloads.coerceIn(1, 3)
+        },
+    )
     val publisher = GalleryPublisher(context)
     val notifications = DownloadNotifications(context, preferences)
 }

@@ -7,7 +7,6 @@ import androidx.work.ListenableWorker
 import androidx.work.workDataOf
 import androidx.work.testing.TestListenableWorkerBuilder
 import app.snaptok.SnapTokApplication
-import app.snaptok.core.PublicPreviewPolicy
 import app.snaptok.data.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -56,23 +55,6 @@ class DownloadWorkerTest {
         assertEquals(JobStatus.SAVED, saved.status)
         assertEquals("content://media/external/video/media/1", saved.mediaUri)
         assertEquals("Example video", saved.title)
-    }
-    @Test fun publicPreviewWorkerStopsRestoredJobsBeforeExtractingOrPublishing() = runBlocking {
-        val receipts = encodeOutputs(listOf(MediaOutput("content://test/file", "video/mp4", "Partial")))
-        db.downloads().outputs(job.id, receipts)
-        val untouchedEngine = object : DownloadEngine {
-            override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo =
-                throw AssertionError("The public Preview started legacy extraction")
-        }
-        val untouchedPublisher = object : VideoPublisher {
-            override suspend fun publish(job: DownloadJob, video: DownloadedVideo): String =
-                throw AssertionError("The public Preview published a legacy download")
-        }
-
-        val result = worker().execute(db.downloads(), untouchedEngine, untouchedPublisher, foreground = false, publicPreview = true)
-        assertEquals(ListenableWorker.Result.success(), result)
-        assertEquals(job.copy(status = JobStatus.FAILED, error = PublicPreviewPolicy.IMPORT_FROM_SOURCE, outputsJson = receipts),
-            db.downloads().get(job.id))
     }
     @Test fun transientFailureRetriesThenStops() = runBlocking {
         val dao = db.downloads()

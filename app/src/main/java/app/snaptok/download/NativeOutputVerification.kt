@@ -13,14 +13,16 @@ internal fun clearPreviousNativeOutput(directory: File) {
     for (file in files) {
         val suffix = file.name.substringAfter("video.", "")
         val finishedMedia = file.name.startsWith("video.") && suffix.isNotEmpty() && '.' !in suffix && suffix !in resumableSuffixes
+        val sidecarSubtitle = file.name.startsWith("video.") && file.extension.lowercase() in subtitleSuffixes
         // Keep split streams and partial fragments for yt-dlp to resume.
-        if ((finishedMedia || file.name == "video.info.json") && file.isFile && !file.delete()) {
+        if ((finishedMedia || sidecarSubtitle || file.name == "video.info.json") && file.isFile && !file.delete()) {
             throw IOException("Could not clear a previous download attempt")
         }
     }
 }
 
 private val resumableSuffixes = setOf("part", "ytdl")
+private val subtitleSuffixes = setOf("srt", "vtt")
 
 internal fun verifyNativeOutput(file: File, audioOnly: Boolean, maxBytes: Long, metadata: JSONObject?, extractorOutput: String) {
     DownloadDiagnostics.skipReason(extractorOutput)?.let { throw IllegalStateException(it) }

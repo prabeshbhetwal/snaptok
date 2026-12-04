@@ -34,4 +34,12 @@ object SnapIcons {
     val MoreVert = icon("More", "M12 4 V5 M12 11 V12 M12 18 V19")
     val MusicNote = icon("Audio", "M9 18 V5 L20 3 V16 M9 17 C2 14 2 23 9 20 M20 15 C13 12 13 21 20 18 M9 9 L20 7")
     val VideoFile = icon("Video", "M4 3 H15 L20 8 V21 H4 Z M15 3 V8 H20 M9 11 L16 15 L9 19 Z")
+    val Check = icon("Done", "M5 12.5 L9.5 17 L19 7.5")
+    val ChevronRight = icon("Next", "M9 6 L15 12 L9 18")
+    val ChevronLeft = icon("Back", "M15 6 L9 12 L15 18")
+    val Shield = icon("Privacy", "M12 3 L19 6 V11 C19 15.5 16 19.5 12 21 C8 19.5 5 15.5 5 11 V6 Z")
+    val Link = icon("Link", "M10 14 A4 4 0 0 0 15.66 14 L18.49 11.17 A4 4 0 0 0 12.83 5.51 L11.5 6.84 M14 10 A4 4 0 0 0 8.34 10 L5.51 12.83 A4 4 0 0 0 11.17 18.49 L12.5 17.16")
+    val Share = icon("Share", "M15 8 L19 12 L15 16 M19 12 H9 A4 4 0 0 0 5 16 V18")
+    val Info = icon("Info", "M12 3 A9 9 0 1 1 11.99 3 M12 10 V16 M12 7 H12.01")
+    val Playlist = icon("Playlist", "M4 6 H16 M4 11 H16 M4 16 H11 M16 13 L21 16 L16 19 Z")
 }

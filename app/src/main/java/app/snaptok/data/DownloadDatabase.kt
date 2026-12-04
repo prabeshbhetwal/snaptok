@@ -1,9 +1,9 @@
 package app.snaptok.data
 
 import androidx.room.*
-import kotlinx.coroutines.flow.Flow
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.flow.Flow
 
 object JobStatus {
     const val QUEUED = "Queued"
@@ -43,8 +43,15 @@ data class DownloadJob(
     @ColumnInfo(defaultValue = "'images'") val photoMode: String = "images",
     @ColumnInfo(defaultValue = "3") val slideSeconds: Int = 3,
     @ColumnInfo(defaultValue = "1") val slideMusic: Boolean = true,
-    @ColumnInfo(defaultValue = "'[]'") val outputsJson: String = "[]"
-
+    @ColumnInfo(defaultValue = "'[]'") val outputsJson: String = "[]",
+    @ColumnInfo(defaultValue = "'mp4'") val container: String = "mp4",
+    @ColumnInfo(defaultValue = "'m4a'") val audioFormat: String = "m4a",
+    @ColumnInfo(defaultValue = "'none'") val subfolderMode: String = "none",
+    @ColumnInfo(defaultValue = "'id'") val filenameTemplate: String = "id",
+    @ColumnInfo(defaultValue = "1") val embedMetadata: Boolean = true,
+    @ColumnInfo(defaultValue = "0") val downloadSubtitles: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val useCookies: Boolean = false,
+    @ColumnInfo(defaultValue = "''") val customArgs: String = "",
 )
 
 @Dao
@@ -97,7 +104,7 @@ interface DownloadDao {
     suspend fun resetWithRecoveryOptions(id: String, tree: String?, label: String, limit: Int, music: Boolean, key: String): Int
 }
 
-@Database(entities = [DownloadJob::class], version = 4, exportSchema = true)
+@Database(entities = [DownloadJob::class], version = 5, exportSchema = true)
 abstract class DownloadDatabase : RoomDatabase() { abstract fun downloads(): DownloadDao }
 
 val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -129,5 +136,18 @@ val MIGRATION_3_4 = object : Migration(3, 4) {
         db.execSQL("ALTER TABLE downloads ADD COLUMN slideSeconds INTEGER NOT NULL DEFAULT 3")
         db.execSQL("ALTER TABLE downloads ADD COLUMN slideMusic INTEGER NOT NULL DEFAULT 1")
         db.execSQL("ALTER TABLE downloads ADD COLUMN outputsJson TEXT NOT NULL DEFAULT '[]'")
+    }
+}
+
+val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE downloads ADD COLUMN container TEXT NOT NULL DEFAULT 'mp4'")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN audioFormat TEXT NOT NULL DEFAULT 'm4a'")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN subfolderMode TEXT NOT NULL DEFAULT 'none'")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN filenameTemplate TEXT NOT NULL DEFAULT 'id'")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN embedMetadata INTEGER NOT NULL DEFAULT 1")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN downloadSubtitles INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN useCookies INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE downloads ADD COLUMN customArgs TEXT NOT NULL DEFAULT ''")
     }
 }

@@ -3,7 +3,7 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:description="@string/current_post_accessibility_description"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
-    android:packageNames="com.zhiliaoapp.musically,com.ss.android.ugc.trill"
+    android:packageNames="com.zhiliaoapp.musically,com.ss.android.ugc.trill,com.google.android.youtube,com.google.android.apps.youtube.music,app.revanced.android.youtube,com.instagram.android,com.twitter.android,com.reddit.frontpage,com.facebook.katana,com.facebook.lite,tv.twitch.android.app,com.pinterest,com.instagram.barcelona,xyz.blueskyweb.app,com.android.chrome,com.chrome.beta,com.chrome.dev,com.sec.android.app.sbrowser,com.sec.android.app.sbrowser.beta,org.mozilla.firefox,org.mozilla.firefox_beta,org.mozilla.fenix,org.mozilla.focus,com.brave.browser,com.microsoft.emmx,com.opera.browser,com.opera.gx,com.vivaldi.browser,com.duckduckgo.mobile.android,company.thebrowser.arc,com.kiwibrowser.browser"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:notificationTimeout="150"
     android:canRetrieveWindowContent="true"

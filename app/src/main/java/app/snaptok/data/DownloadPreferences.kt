@@ -9,8 +9,11 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 const val DEFAULT_DESTINATION = "Gallery · Movies/SnapTok"
-val DOWNLOAD_PLATFORMS = listOf("TikTok", "X", "Instagram", "YouTube", "Facebook", "Reddit", "Twitch")
+val DOWNLOAD_PLATFORMS = listOf("TikTok", "X", "Instagram", "YouTube", "Facebook", "Reddit", "Twitch", "Other HTTPS")
 val DOWNLOAD_SIZE_LIMITS = listOf(50, 100, 250, 500, 1024, 2048, 4096)
+val PLAYLIST_CAPS = listOf(25, 50, 100)
+val VIDEO_CONTAINERS = listOf("mp4", "mkv")
+val AUDIO_FORMATS = listOf("m4a", "original")
 
 data class PlatformPreset(val qualityHeight: Int, val destinationTreeUri: String?, val destinationLabel: String)
 
@@ -25,12 +28,23 @@ data class DownloadOptions(
     val audioOnly: Boolean = false,
     val photoMode: String = "images",
     val slideSeconds: Int = 3,
-    val slideMusic: Boolean = true
+    val slideMusic: Boolean = true,
+    val container: String = "mp4",
+    val audioFormat: String = "m4a",
+    val subfolderMode: String = "none",
+    val filenameTemplate: String = "id",
+    val embedMetadata: Boolean = true,
+    val downloadSubtitles: Boolean = false,
+    val useCookies: Boolean = false,
+    val customArgs: String = "",
 )
 
 internal fun DownloadOptions.withPlatformPreset(preset: PlatformPreset?): DownloadOptions = if (preset == null) this
-else copy(qualityHeight = preset.qualityHeight, destinationTreeUri = preset.destinationTreeUri,
-    destinationLabel = preset.destinationLabel)
+else copy(
+    qualityHeight = preset.qualityHeight,
+    destinationTreeUri = preset.destinationTreeUri,
+    destinationLabel = preset.destinationLabel,
+)
 
 data class DownloadSettings(
     val options: DownloadOptions = DownloadOptions(),
@@ -40,35 +54,80 @@ data class DownloadSettings(
     val showErrors: Boolean = true,
     val theme: String = "system",
     val grid: Boolean = false,
-    val reduceMotion: Boolean = false
+    val reduceMotion: Boolean = false,
+    val dynamicColor: Boolean = false,
+    val shareMode: String = "instant",
+    val allowAnyHttps: Boolean = true,
+    val parallelDownloads: Int = 2,
+    val playlistMode: String = "ask",
+    val playlistCap: Int = 50,
+    val skipDuplicates: Boolean = true,
+    val onboardingDone: Boolean = false,
 )
 
 class DownloadPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("download-settings", Context.MODE_PRIVATE)
     private val lock = Mutex()
-    private val mutable = MutableStateFlow(DownloadSettings(
-        DownloadOptions(prefs.getInt("quality", 0), prefs.getString("tree", null), prefs.getString("folder", DEFAULT_DESTINATION) ?: DEFAULT_DESTINATION,
-            prefs.getBoolean("unmetered", false), prefs.getBoolean("charging", false), prefs.getInt("maxSizeMb", 1024),
-            photoMode = prefs.getString("photoMode", "images") ?: "images", slideSeconds = prefs.getInt("slideSeconds", 3), slideMusic = prefs.getBoolean("slideMusic", true)),
-        prefs.getBoolean("notifications", true), prefs.getBoolean("progress", true),
-        prefs.getBoolean("completion", true), prefs.getBoolean("errors", true), prefs.getString("theme", "system") ?: "system", prefs.getBoolean("grid", false), prefs.getBoolean("reduceMotion", false)
-    ))
-    val state = mutable.asStateFlow()
-    private val presets = MutableStateFlow(DOWNLOAD_PLATFORMS.mapNotNull { platform ->
-        if (!prefs.getBoolean("override-$platform", false)) null
-        else platform to PlatformPreset(
-            prefs.getInt("quality-$platform", mutable.value.options.qualityHeight),
-            prefs.getString("tree-$platform", null),
-            prefs.getString("folder-$platform", DEFAULT_DESTINATION) ?: DEFAULT_DESTINATION
+    private val mutable = MutableStateFlow(
+        DownloadSettings(
+            options = DownloadOptions(
+                qualityHeight = prefs.getInt("quality", 0),
+                destinationTreeUri = prefs.getString("tree", null),
+                destinationLabel = prefs.getString("folder", DEFAULT_DESTINATION) ?: DEFAULT_DESTINATION,
+                unmetered = prefs.getBoolean("unmetered", false),
+                charging = prefs.getBoolean("charging", false),
+                maxSizeMb = prefs.getInt("maxSizeMb", 1024),
+                photoMode = prefs.getString("photoMode", "images") ?: "images",
+                slideSeconds = prefs.getInt("slideSeconds", 3),
+                slideMusic = prefs.getBoolean("slideMusic", true),
+                container = prefs.getString("container", "mp4") ?: "mp4",
+                audioFormat = prefs.getString("audioFormat", "m4a") ?: "m4a",
+                subfolderMode = prefs.getString("subfolderMode", "none") ?: "none",
+                filenameTemplate = prefs.getString("filenameTemplate", "id") ?: "id",
+                embedMetadata = prefs.getBoolean("embedMetadata", true),
+                downloadSubtitles = prefs.getBoolean("downloadSubtitles", false),
+                useCookies = prefs.getBoolean("useCookies", false),
+                customArgs = prefs.getString("customArgs", "") ?: "",
+            ),
+            notificationsEnabled = prefs.getBoolean("notifications", true),
+            showProgress = prefs.getBoolean("progress", true),
+            showCompletion = prefs.getBoolean("completion", true),
+            showErrors = prefs.getBoolean("errors", true),
+            theme = prefs.getString("theme", "system") ?: "system",
+            grid = prefs.getBoolean("grid", false),
+            reduceMotion = prefs.getBoolean("reduceMotion", false),
+            dynamicColor = prefs.getBoolean("dynamicColor", false),
+            shareMode = prefs.getString("shareMode", "instant") ?: "instant",
+            allowAnyHttps = prefs.getBoolean("allowAnyHttps", true),
+            parallelDownloads = prefs.getInt("parallelDownloads", 2).coerceIn(1, 3),
+            playlistMode = prefs.getString("playlistMode", "ask") ?: "ask",
+            playlistCap = prefs.getInt("playlistCap", 50).coerceIn(1, 100),
+            skipDuplicates = prefs.getBoolean("skipDuplicates", true),
+            onboardingDone = prefs.getBoolean("onboardingDone", false),
         )
-    }.toMap())
+    )
+    val state = mutable.asStateFlow()
+
+    private val presets = MutableStateFlow(
+        DOWNLOAD_PLATFORMS.mapNotNull { platform ->
+            if (!prefs.getBoolean("override-$platform", false)) null
+            else platform to PlatformPreset(
+                prefs.getInt("quality-$platform", mutable.value.options.qualityHeight),
+                prefs.getString("tree-$platform", null),
+                prefs.getString("folder-$platform", DEFAULT_DESTINATION) ?: DEFAULT_DESTINATION,
+            )
+        }.toMap()
+    )
     val platformPresets = presets.asStateFlow()
 
     fun snapshot() = state.value
+
     fun optionsFor(url: String): DownloadOptions {
-        val platform = app.snaptok.core.videoPlatform(url)
-        return snapshot().options.withPlatformPreset(presets.value[platform])
+        val detected = app.snaptok.core.videoPlatform(url)
+        val key = if (detected in DOWNLOAD_PLATFORMS) detected else "Other HTTPS"
+        return snapshot().options.withPlatformPreset(presets.value[key])
     }
+
     suspend fun savePlatform(platform: String, enabled: Boolean) = lock.withLock {
         storePlatform(platform, if (enabled) defaultPreset() else null)
     }
@@ -84,13 +143,13 @@ class DownloadPreferences(context: Context) {
     private suspend fun storePlatform(platform: String, preset: PlatformPreset?) {
         require(platform in DOWNLOAD_PLATFORMS) { "Unsupported download platform" }
         withContext(Dispatchers.IO) {
-            // Retain explicit commit() verification; KTX edit(commit = true) discards its Boolean result.
             @Suppress("UseKtx")
             val edit = prefs.edit().putBoolean("override-$platform", preset != null)
             if (preset == null) {
                 edit.remove("quality-$platform").remove("tree-$platform").remove("folder-$platform")
             } else {
-                edit.putInt("quality-$platform", preset.qualityHeight).putString("tree-$platform", preset.destinationTreeUri)
+                edit.putInt("quality-$platform", preset.qualityHeight)
+                    .putString("tree-$platform", preset.destinationTreeUri)
                     .putString("folder-$platform", preset.destinationLabel)
             }
             check(edit.commit())
@@ -99,22 +158,65 @@ class DownloadPreferences(context: Context) {
     }
 
     suspend fun update(transform: (DownloadSettings) -> DownloadSettings) = lock.withLock {
-        val value = transform(mutable.value)
+        val value = transform(mutable.value).let { next ->
+            next.copy(
+                parallelDownloads = next.parallelDownloads.coerceIn(1, 3),
+                playlistCap = next.playlistCap.coerceIn(1, 100),
+            )
+        }
         withContext(Dispatchers.IO) {
             @Suppress("UseKtx")
-            val committed = prefs.edit().putInt("quality", value.options.qualityHeight)
-                .putString("tree", value.options.destinationTreeUri).putString("folder", value.options.destinationLabel)
-                .putBoolean("notifications", value.notificationsEnabled).putBoolean("progress", value.showProgress)
-                .putBoolean("unmetered", value.options.unmetered).putBoolean("charging", value.options.charging).putInt("maxSizeMb", value.options.maxSizeMb)
-                .putString("photoMode", value.options.photoMode).putInt("slideSeconds", value.options.slideSeconds).putBoolean("slideMusic", value.options.slideMusic)
-                .putString("theme", value.theme).putBoolean("grid", value.grid).putBoolean("reduceMotion", value.reduceMotion)
-                .putBoolean("completion", value.showCompletion).putBoolean("errors", value.showErrors).commit()
+            val committed = prefs.edit()
+                .putInt("quality", value.options.qualityHeight)
+                .putString("tree", value.options.destinationTreeUri)
+                .putString("folder", value.options.destinationLabel)
+                .putBoolean("notifications", value.notificationsEnabled)
+                .putBoolean("progress", value.showProgress)
+                .putBoolean("unmetered", value.options.unmetered)
+                .putBoolean("charging", value.options.charging)
+                .putInt("maxSizeMb", value.options.maxSizeMb)
+                .putString("photoMode", value.options.photoMode)
+                .putInt("slideSeconds", value.options.slideSeconds)
+                .putBoolean("slideMusic", value.options.slideMusic)
+                .putString("container", value.options.container)
+                .putString("audioFormat", value.options.audioFormat)
+                .putString("subfolderMode", value.options.subfolderMode)
+                .putString("filenameTemplate", value.options.filenameTemplate)
+                .putBoolean("embedMetadata", value.options.embedMetadata)
+                .putBoolean("downloadSubtitles", value.options.downloadSubtitles)
+                .putBoolean("useCookies", value.options.useCookies)
+                .putString("customArgs", value.options.customArgs)
+                .putString("theme", value.theme)
+                .putBoolean("grid", value.grid)
+                .putBoolean("reduceMotion", value.reduceMotion)
+                .putBoolean("dynamicColor", value.dynamicColor)
+                .putString("shareMode", value.shareMode)
+                .putBoolean("allowAnyHttps", value.allowAnyHttps)
+                .putInt("parallelDownloads", value.parallelDownloads)
+                .putString("playlistMode", value.playlistMode)
+                .putInt("playlistCap", value.playlistCap)
+                .putBoolean("skipDuplicates", value.skipDuplicates)
+                .putBoolean("onboardingDone", value.onboardingDone)
+                .putBoolean("completion", value.showCompletion)
+                .putBoolean("errors", value.showErrors)
+                .commit()
             check(committed)
             mutable.value = value
         }
     }
 }
 
-fun downloadRequestKey(url: String, options: DownloadOptions) = "$url|${options.qualityHeight}|${options.destinationTreeUri.orEmpty()}" +
-    (if (options.itemIndex != 1) "|item=${options.itemIndex}" else "") + (if (options.audioOnly) "|audio" else "") +
-    (if (options.photoMode == "images") "" else "|photos=${options.photoMode}:${options.slideSeconds}:${options.slideMusic}")
+fun downloadRequestKey(url: String, options: DownloadOptions): String {
+    val base = "$url|${options.qualityHeight}|${options.destinationTreeUri.orEmpty()}" +
+        (if (options.itemIndex != 1) "|item=${options.itemIndex}" else "") +
+        (if (options.audioOnly) "|audio" else "") +
+        (if (options.photoMode == "images") "" else "|photos=${options.photoMode}:${options.slideSeconds}:${options.slideMusic}")
+    val extra = buildString {
+        if (!options.audioOnly && options.container != "mp4") append("|container=${options.container}")
+        if (options.audioOnly && options.audioFormat != "m4a") append("|afmt=${options.audioFormat}")
+        if (options.downloadSubtitles) append("|subs")
+        if (options.useCookies) append("|cookies")
+        if (options.customArgs.isNotBlank()) append("|args=${options.customArgs.trim().hashCode()}")
+    }
+    return base + extra
+}
