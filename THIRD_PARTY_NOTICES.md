@@ -21,6 +21,6 @@ The Android package includes native component notices under `assets/open-source/
 
 ## Native runtime in Android Preview
 
-Android Preview builds 19 through 1.0.0 (build 22) use pinned FFmpeg, FFprobe, CPython and QuickJS inputs for ARM64, ARMv7 and x86-64. FFmpeg is built without GPL or nonfree components. Python uses the Android system certificates. Earlier Preview builds through build 18 used youtubedl-android 0.18.1 and its prebuilt native executables. [Native source and build steps](docs/android-native-source.md)
+Android Preview builds 19 and later use pinned FFmpeg, FFprobe, CPython and QuickJS inputs for ARM64, ARMv7 and x86-64. FFmpeg is built without GPL or nonfree components. Python uses the Android system certificates. Earlier Preview builds through build 18 used youtubedl-android 0.18.1 and its prebuilt native executables. [Native source and build steps](docs/android-native-source.md)
 
 The original SnapTok Android code is licensed under [GPL‑3.0-only](LICENSE). Public APK distribution requires access to the corresponding source and applicable notices for the exact payloads shipped. [GPLv3 sections 5 and 6](https://opensource.org/license/gpl-3.0)

@@ -405,9 +405,10 @@ internal fun RecentSaves(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        val imported = job.requestKey.startsWith("import:") || job.url == "snaptok:import"
                         Text(job.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            "${videoPlatform(job.url)} · ${downloadStage(job)}",
+                            "${if (imported) "Imported media" else videoPlatform(job.url)} · ${downloadStage(job)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = if (ready) semantics.success else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
