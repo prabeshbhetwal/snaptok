@@ -17,6 +17,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.snaptok.BuildConfig
@@ -101,10 +103,13 @@ internal fun LazyListScope.advancedSettingsItems(
                 }
             }
             var expanded by remember { mutableStateOf(false) }
-            Text(if (BuildConfig.PUBLIC_PREVIEW) "Maximum selection size" else "Maximum file size",
-                style = MaterialTheme.typography.titleSmall)
+            val sizeTitle = if (BuildConfig.PUBLIC_PREVIEW) "Maximum selection size" else "Maximum file size"
+            Text(sizeTitle, style = MaterialTheme.typography.titleSmall)
             Box {
-                OutlinedButton(onClick = { expanded = true }) { Text("${settings.options.maxSizeMb} MB") }
+                OutlinedButton(
+                    onClick = { expanded = true },
+                    modifier = Modifier.semantics { contentDescription = "$sizeTitle, ${settings.options.maxSizeMb} MB" }
+                ) { Text("${settings.options.maxSizeMb} MB") }
                 DropdownMenu(expanded, { expanded = false }) {
                     DOWNLOAD_SIZE_LIMITS.forEach { mb ->
                         DropdownMenuItem(text = { Text("$mb MB") }, onClick = {
@@ -190,6 +195,7 @@ private fun PlatformDefaultsDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StorageSettings(model: MainViewModel) {
     val value by model.storage.collectAsStateWithLifecycle()
@@ -202,8 +208,8 @@ private fun StorageSettings(model: MainViewModel) {
             Text("Saved media · ${Formatter.formatFileSize(context, it.savedBytes)}")
             Text("Temporary files · ${Formatter.formatFileSize(context, it.temporaryBytes)}")
             Text("Phone storage available · ${Formatter.formatFileSize(context, it.freeBytes)}", style = MaterialTheme.typography.bodySmall)
-        } ?: LinearProgressIndicator(Modifier.fillMaxWidth())
-        Row { OutlinedButton(onClick = { confirm = true }) { Text("Clean up") }; TextButton(onClick = { model.refreshStorage() }) { Text("Refresh") } }
+        } ?: LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Loading storage summary"))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) { OutlinedButton(onClick = { confirm = true }) { Text("Clean up") }; TextButton(onClick = { model.refreshStorage() }) { Text("Refresh") } }
         Text("Saved size includes accessible files still in your history. Use each video's menu to delete a saved file.", style = MaterialTheme.typography.bodySmall)
     }
 }

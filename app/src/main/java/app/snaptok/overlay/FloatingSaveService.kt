@@ -14,6 +14,7 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import android.content.pm.ServiceInfo
 import app.snaptok.BuildConfig
 import app.snaptok.R
@@ -173,7 +174,7 @@ class FloatingSaveService : Service() {
                         val bounds = available()
                         position.x = if (position.x < bounds.x / 2) 0 else bounds.x
                         updatePosition()
-                        prefs.edit().putBoolean("right", position.x > 0).putFloat("y", position.y.toFloat() / bounds.y.coerceAtLeast(1)).apply()
+                        prefs.edit { putBoolean("right", position.x > 0); putFloat("y", position.y.toFloat() / bounds.y.coerceAtLeast(1)) }
                         view.isPressed = false
                     }
                     if (event.actionMasked == MotionEvent.ACTION_UP && !dragged && !longPressed) view.performClick()
@@ -244,7 +245,7 @@ class FloatingSaveService : Service() {
         mutableActive.value = false
         scope.cancel(); handler.removeCallbacksAndMessages(null)
         stopForeground(STOP_FOREGROUND_REMOVE)
-        if ((!BuildConfig.PUBLIC_PREVIEW || wasAttached) && prefs.getBoolean("restoreNotice", true)) runCatching {
+        if (wasAttached && prefs.getBoolean("restoreNotice", true)) runCatching {
             val intent = if (BuildConfig.PUBLIC_PREVIEW) Intent(this, FloatingControlActivity::class.java)
                 .setAction(FloatingControlActivity.ACTION_RESTORE_FLOATING) else
                 Intent(this, MainActivity::class.java).putExtra("restoreFloating", true)

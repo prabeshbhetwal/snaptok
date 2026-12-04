@@ -2,6 +2,7 @@ package app.snaptok
 
 import android.app.Application
 import android.content.Context
+import androidx.core.net.toUri
 import androidx.room.Room
 import app.snaptok.core.PublicPreviewPolicy
 import app.snaptok.data.DownloadDatabase
@@ -43,7 +44,7 @@ class AppContainer(context: Context) {
     val dao = database.downloads()
     val preferences = DownloadPreferences(context)
     val queue = DownloadQueue(dao, AndroidDownloadScheduler(context, dao), { preferences.snapshot().options },
-        { uri -> try { context.contentResolver.openFileDescriptor(android.net.Uri.parse(uri), "r")?.use { true } ?: false } catch (_: Exception) { false } },
+        { uri -> try { context.contentResolver.openFileDescriptor(uri.toUri(), "r")?.use { true } ?: false } catch (_: Exception) { false } },
         platformOptions = { url -> preferences.optionsFor(url) })
     val engine = YtDlpEngine(context)
     val publisher = GalleryPublisher(context)

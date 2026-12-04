@@ -4,6 +4,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import app.snaptok.data.DownloadOptions
 import kotlin.math.roundToInt
@@ -32,7 +35,10 @@ fun PhotoOptions(
         if (options.photoMode != "images") {
             Text("${options.slideSeconds} seconds per image", style = MaterialTheme.typography.labelLarge)
             Slider(options.slideSeconds.toFloat(), { change(options.copy(slideSeconds = it.roundToInt().coerceIn(2, 10))) }, valueRange = 2f..10f, steps = 7,
-                modifier = Modifier.semanticsLabel("Seconds per image"))
+                modifier = Modifier.semantics {
+                    contentDescription = "Seconds per image"
+                    stateDescription = "${options.slideSeconds} seconds"
+                })
             if (importDefaults) {
                 Text("Choose an optional soundtrack when you save a slideshow.", style = MaterialTheme.typography.bodySmall)
             } else {

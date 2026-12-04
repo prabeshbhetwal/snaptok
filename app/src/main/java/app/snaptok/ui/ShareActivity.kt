@@ -15,6 +15,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -31,7 +35,8 @@ class ShareActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!BuildConfig.PUBLIC_PREVIEW && intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+        val mimeType = intent.type?.substringBefore(';')?.trim()?.lowercase()
+        if (!BuildConfig.PUBLIC_PREVIEW && intent.action == Intent.ACTION_SEND && mimeType == "text/plain") {
             queueLink()
         } else {
             showSharedContent()
@@ -39,7 +44,7 @@ class ShareActivity : ComponentActivity() {
     }
 
     private fun showSharedContent() {
-        val request = runCatching { readPublicShare(intent) }.getOrDefault(PublicShare.Invalid)
+        val request = runCatching { readPublicShare(intent, packageName) }.getOrDefault(PublicShare.Invalid)
         setContent {
             val preferences by model.preferences.collectAsStateWithLifecycle()
             val status by model.mediaImport.collectAsStateWithLifecycle()
@@ -52,7 +57,7 @@ class ShareActivity : ComponentActivity() {
                         ) {
                             when (request) {
                                 is PublicShare.Post -> {
-                                    Text("Open a social post", style = MaterialTheme.typography.titleLarge)
+                                    Text("Open a social post", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                                     Text(PublicPreviewPolicy.IMPORT_FROM_SOURCE)
                                     Button(
                                         onClick = { openPublicPost(this@ShareActivity, request.uri, ::showMessage) },
@@ -60,12 +65,12 @@ class ShareActivity : ComponentActivity() {
                                     ) { Text("Open original post") }
                                 }
                                 is PublicShare.Files -> {
-                                    Text("Import shared media", style = MaterialTheme.typography.titleLarge)
+                                    Text("Import shared media", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                                     Text(stringResource(R.string.download_use_notice), style = MaterialTheme.typography.bodySmall)
                                     ImportSelection(request.uris, preferences.options, model, ::openLibrary, ::showMessage)
                                 }
                                 PublicShare.Invalid -> {
-                                    Text("Could not open this share", style = MaterialTheme.typography.titleLarge)
+                                    Text("Could not open this share", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                                     Text("Share a supported post link or up to $MAX_IMPORT_FILES readable media files.")
                                 }
                             }
@@ -99,12 +104,15 @@ class ShareActivity : ComponentActivity() {
                 Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                     Card {
                         Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("SnapTok", style = MaterialTheme.typography.titleLarge)
-                            Text(error.value ?: "Adding to your download queue…")
+                            Text("SnapTok", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                error.value ?: "Adding to your download queue…",
+                                Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                            )
                             if (error.value != null) TextButton(onClick = { finish() }) { Text("Back") }
                             else {
                                 Text(stringResource(R.string.download_use_notice), style = MaterialTheme.typography.bodySmall)
-                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                                LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Adding link to download queue"))
                             }
                         }
                     }
@@ -138,15 +146,17 @@ private fun Intent.sharedPostText(): String {
     return listOfNotNull(extra, item?.text?.toString(), link?.toString()).distinct().joinToString("\n")
 }
 
-internal fun readPublicShare(intent: Intent): PublicShare {
+internal fun readPublicShare(intent: Intent, internalPackage: String? = null): PublicShare {
     val action = intent.action
-    if (action == Intent.ACTION_SEND && intent.type == "text/plain") {
+    val mimeType = intent.type?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+    if (action == Intent.ACTION_SEND && mimeType == "text/plain") {
         val text = intent.sharedPostText()
         return publicPostLink(text)?.let { PublicShare.Post(it) } ?: PublicShare.Invalid
     }
     if (action != Intent.ACTION_SEND && action != Intent.ACTION_SEND_MULTIPLE) return PublicShare.Invalid
-    val mediaType = intent.type.orEmpty()
-    if (mediaType.substringBefore('/') !in setOf("video", "image", "audio") || mediaType.substringAfter('/', "").isEmpty() ||
+    val subtype = mimeType.substringAfter('/', "")
+    if (mimeType.substringBefore('/') !in setOf("video", "image", "audio") ||
+        !subtype.matches(Regex("[a-z0-9.+_-]+|\\*")) ||
         intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION == 0) return PublicShare.Invalid
 
     val extras = if (action == Intent.ACTION_SEND_MULTIPLE) {
@@ -159,7 +169,7 @@ internal fun readPublicShare(intent: Intent): PublicShare {
         if (clip.itemCount !in 1..MAX_IMPORT_FILES) return PublicShare.Invalid
         (0 until clip.itemCount).map { clip.getItemAt(it).uri ?: return PublicShare.Invalid }
     } else extras
-    if (uris.size !in 1..MAX_IMPORT_FILES || !uris.all(::isReadableContentUri)) return PublicShare.Invalid
+    if (uris.size !in 1..MAX_IMPORT_FILES || !uris.all { isReadableContentUri(it, internalPackage) }) return PublicShare.Invalid
     if (action == Intent.ACTION_SEND && uris.size != 1) return PublicShare.Invalid
     return PublicShare.Files(uris.distinct())
 }

@@ -1,6 +1,7 @@
 package app.snaptok.download
 
 import android.content.Context
+import androidx.core.net.toUri
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import app.snaptok.BuildConfig
@@ -60,15 +61,18 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             var lastProgress = -1
             var lastUpdate = 0L
             val video = try {
-                engine.download(job, directory) { progress ->
+                coroutineScope {
+                    val progressScope = this
+                    engine.download(job, directory) { progress ->
                         val now = System.currentTimeMillis()
                         if (progress != lastProgress && now - lastUpdate >= 1000) {
                             lastProgress = progress
                             lastUpdate = now
-                            runBlocking { dao.progress(jobId, progress) }
+                            progressScope.launch(Dispatchers.IO) { dao.progress(jobId, progress) }
                             if (foreground) container.notifications.progress(jobId, progress)
                         }
                     }
+                }
             } catch (error: TimeoutCancellationException) {
                 throw IOException("Download timed out", error)
             }
@@ -99,7 +103,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                             withContext(Dispatchers.IO) { outputs.indices.all { index ->
                                 val output = outputs[index]
                                 output.mimeType == assets[index].mimeType && applicationContext.contentResolver.matchesPublishedFile(
-                                    android.net.Uri.parse(output.uri), assets[index].file)
+                                    output.uri.toUri(), assets[index].file)
                             } }
                         }
                     }

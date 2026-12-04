@@ -19,7 +19,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -53,13 +55,17 @@ internal fun readSavedMedia(context: Context, uri: Uri): SavedMediaDetails {
 internal fun SavedVideoDetails(uri: String) {
     val context = LocalContext.current
     val state by produceState<Pair<Boolean, SavedMediaDetails?>>(false to null, uri) {
-        value = true to withContext(Dispatchers.IO) { runCatching { readSavedMedia(context, Uri.parse(uri)) }.getOrNull() }
+        value = true to withContext(Dispatchers.IO) { runCatching { readSavedMedia(context, uri.toUri()) }.getOrNull() }
     }
     val reservedHeight = (72 * LocalDensity.current.fontScale.coerceAtLeast(1f)).dp
     val media = state.second
-    Row(Modifier.fillMaxWidth().heightIn(min = reservedHeight), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = reservedHeight).semantics(mergeDescendants = true) {},
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Box(Modifier.size(72.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest), contentAlignment = Alignment.Center) {
-            media?.thumbnail?.let { Image(it.asImageBitmap(), "Saved media thumbnail", Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+            media?.thumbnail?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                 ?: Icon(if (media != null && media.width == 0) SnapIcons.MusicNote else SnapIcons.VideoFile, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (media == null) Text(if (state.first) "File details unavailable" else "Reading file details…", style = MaterialTheme.typography.bodySmall)

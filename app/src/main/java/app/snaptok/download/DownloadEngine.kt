@@ -80,7 +80,9 @@ class YtDlpEngine(private val context: Context) : DownloadEngine {
 
     private suspend fun downloadStandard(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo =
         withTimeout(60 * 60 * 1000L) { runInterruptible(Dispatchers.IO) {
-            check(context.cacheDir.usableSpace > 16 * 1024 * 1024) { "No space left for staging" }
+            @Suppress("UsableSpace")
+            val freeBytes = context.cacheDir.usableSpace
+            check(freeBytes > 16 * 1024 * 1024) { "No space left for staging" }
             check(directory.isDirectory || directory.mkdirs()) { "Could not create download folder" }
             clearPreviousNativeOutput(directory)
             val request = nativeDownloadOptions(job, directory) + listOf("--", job.url)

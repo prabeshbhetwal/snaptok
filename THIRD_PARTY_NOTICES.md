@@ -19,8 +19,8 @@ The Android package includes native component notices under `assets/open-source/
 
 `app/src/main/res/raw/ytdlp` contains the official yt-dlp 2026.11.23 Python zip executable. The zip records producing commit `696c0673e9e06bf50514a11e6796644771ce330e` and includes EJS 0.8.0. Its SHA-256 matches GitHub release metadata, `e8665ed64d6b9172773e812f891fb707a0cb1ee8d9ef4fc1acb00cabee4c5256`. [Producing source](https://github.com/yt-dlp/yt-dlp/tree/696c0673e9e06bf50514a11e6796644771ce330e) · [Release](https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23) · [EJS 0.8.0](https://github.com/yt-dlp/ejs/tree/4fb477f4af56880cfd324c48bd4294a2d2294e50)
 
-## Native runtime in Android Preview 0.6.6
+## Native runtime in Android Preview
 
-Build 19 uses pinned FFmpeg, FFprobe, CPython and QuickJS inputs for ARM64, ARMv7 and x86-64. FFmpeg is built without GPL or nonfree components. Python uses the Android system certificates. Earlier Preview builds through build 18 used youtubedl-android 0.18.1 and its prebuilt native executables. [Native source and build steps](docs/android-native-source.md)
+Android Preview builds 19 through 1.0.0 (build 22) use pinned FFmpeg, FFprobe, CPython and QuickJS inputs for ARM64, ARMv7 and x86-64. FFmpeg is built without GPL or nonfree components. Python uses the Android system certificates. Earlier Preview builds through build 18 used youtubedl-android 0.18.1 and its prebuilt native executables. [Native source and build steps](docs/android-native-source.md)
 
 The original SnapTok Android code is licensed under [GPL‑3.0-only](LICENSE). Public APK distribution requires access to the corresponding source and applicable notices for the exact payloads shipped. [GPLv3 sections 5 and 6](https://opensource.org/license/gpl-3.0)

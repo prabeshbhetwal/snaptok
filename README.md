@@ -22,7 +22,7 @@ Only download, edit or share content you are legally allowed to use. Follow appl
 
 1. From an existing Preview, open **Settings → App updates → Check for app update**. Confirm **Update** in Android to keep your Library. [Preview release setup](docs/android-updates.md)
 2. Save or export media through the platform’s own app or website, when available for your post. [Platform download and export options](docs/android-platform-permissions.md)
-3. Open SnapTok, tap **Choose files**, select the media in Android, then confirm the import. You can also share actual media files to SnapTok from another app.
+3. Open SnapTok, tap **Import files**, select the media in Android, then confirm **Import selected files**. You can also share actual media files to SnapTok from another app.
 4. Open the result from **Library**. Use the available player, sharing and export actions. You can remove an entry from history and choose separately whether to delete the saved file.
 
 The default Gallery destinations are **Movies/SnapTok**, **Pictures/SnapTok** and **Music/SnapTok**. You can choose a different folder in Settings. The public Save screen opens supported post links so you can use the platform’s own controls. Recent saves open from the Save screen.
@@ -64,6 +64,8 @@ Incomplete transfers use app-private cache so retries can reuse partial data. An
 ## Release status
 
 A separate local iOS implementation remains paused and is outside this Android source update. The [photo-post validation record](docs/v0.5-photo-posts.md) records historical Android and iOS checks; physical iPhone testing remains outstanding.
+
+**Android 1.0.0 Preview, build 22** (`v1.0.0-preview`) puts the post link field, **Paste link**, **Open original post**, **Import files**, and recent Library saves up front on the **Save** tab. You can select files in Android or share media directly to SnapTok, save selected photos as **Images**, **Slideshow** (with optional M4A soundtrack), or **Both**, and bring copied links to Save using the optional floating button. In-app **Settings → App updates** displays the offered build, download size, and **What’s new** release notes before download, and verifies APK size, SHA-256, package/build identity, and signing certificates before opening Android’s installer. Post-release hardening adds stricter URL path and internal-URI authority checks, safer MediaStore/SAF partial-file recovery, non-blocking slideshow progress updates, and Material 3 / TalkBack contrast, state-announcement, and touch-target improvements across all screens. [Preview updates](docs/android-updates.md) · [Platform review](docs/android-platform-permissions.md)
 
 **Android 0.6.6 Preview, build 19** uses official platform downloads and file import. It keeps the existing Library and replaces the prebuilt native runtime from build 18 with pinned, documented components. Earlier link download features remain in the developer Debug build for regression testing. [Runtime sources](docs/android-native-source.md) · [Platform review](docs/android-platform-permissions.md)
 

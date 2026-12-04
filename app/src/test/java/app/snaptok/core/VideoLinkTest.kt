@@ -27,6 +27,9 @@ class VideoLinkTest {
     @Test fun rejectsOverlongAndEncodedPaths() {
         reject("x".repeat(16385))
         reject("https://www.tiktok.com/@a/video/123456789%2f..")
+        reject("https://www.tiktok.com/@../video/123456789")
+        reject("https://www.tiktok.com/@./video/123456789")
+        reject("https://www.facebook.com/../videos/123456789/")
     }
     @Test fun normalisesXAndTwitterPostAliases() {
         assertEquals("https://x.com/i/status/1234567890", VideoLink.parse("https://twitter.com/user/status/1234567890?s=20").url)

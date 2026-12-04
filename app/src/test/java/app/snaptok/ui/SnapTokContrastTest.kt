@@ -24,6 +24,10 @@ class SnapTokContrastTest {
                 "tertiary container" to (palette.onTertiaryContainer to palette.tertiaryContainer),
                 "error" to (palette.onError to palette.error),
                 "error on surface" to (palette.error to palette.surface),
+                "error on card" to (palette.error to palette.surfaceContainerHighest),
+                "primary on card" to (palette.primary to palette.surfaceContainerHighest),
+                "tertiary on card" to (palette.tertiary to palette.surfaceContainerHighest),
+                "onSurfaceVariant on card" to (palette.onSurfaceVariant to palette.surfaceContainerHighest),
                 "error container" to (palette.onErrorContainer to palette.errorContainer),
                 "inverse surface" to (palette.inverseOnSurface to palette.inverseSurface)
             )
@@ -32,6 +36,10 @@ class SnapTokContrastTest {
                 assertTrue("dark=$dark, $role contrast=$contrast", contrast >= 4.5f)
             }
         }
+        val darkScheme = snapTokColours(true)
+        assertTrue(contrast(darkScheme.primary, Color.Black) >= 4.5f)
+        assertTrue(contrast(darkScheme.error, Color.Black) >= 4.5f)
+        assertTrue(contrast(Color(0xFFB9F6CA), Color(0xFF21302B)) >= 4.5f)
     }
 
     private fun contrast(first: Color, second: Color): Float {

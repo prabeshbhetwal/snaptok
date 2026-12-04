@@ -46,7 +46,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) openDownloadIntent(intent)
         else {
             focusedDownloadId = savedInstanceState.getString(FOCUSED_DOWNLOAD_STATE)
-            model.page.value = if (focusedDownloadId != null) 1 else savedInstanceState.getInt(SELECTED_PAGE_STATE)
+            model.page.value = if (focusedDownloadId != null) 1 else savedInstanceState.getInt(SELECTED_PAGE_STATE).coerceIn(0, 2)
         }
         setContent {
             val settings by model.preferences.collectAsStateWithLifecycle()
@@ -190,7 +190,9 @@ private fun SnapTokScreen(
                 1 -> LibraryScreen(model, jobs, preferences, focusedDownloadId, showDownload, dismissDownload,
                     downloadUnavailable, ::chooseRetryFolder, handlesBack = tab == 1 && player == null)
                 else -> SettingsScreen(model, preferences, ::folder, destinationPlatform, { destinationPlatform = null }) {
-                    context.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
+                    runCatching {
+                        context.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName))
+                    }.onFailure { model.notify("Android could not open notification settings.") }
                 }
             }
             }

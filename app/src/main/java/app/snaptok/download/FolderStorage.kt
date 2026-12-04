@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.Cursor
 import android.net.Uri
 import android.provider.DocumentsContract
+import androidx.core.net.toUri
 import app.snaptok.data.DownloadJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -19,17 +20,24 @@ class FolderStorage(private val context: Context) {
     private data class Child(val uri: Uri, val name: String, val flags: Int)
 
     suspend fun labelAndValidate(tree: Uri): String = withContext(Dispatchers.IO) {
-        val doc = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-        resolver.query(doc, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_FLAGS), null, null, null)?.use {
-            if (!it.moveToFirst() || it.getInt(1) and DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE == 0) unavailable()
-            if (tree.authority == "com.android.externalstorage.documents")
-                "Folder · " + DocumentsContract.getTreeDocumentId(tree).substringAfter(':')
-            else "Folder · " + it.getString(0)
-        } ?: unavailable()
+        try {
+            if (!DocumentsContract.isTreeUri(tree)) unavailable()
+            val doc = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+            resolver.query(doc, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_FLAGS), null, null, null)?.use {
+                if (!it.moveToFirst() || it.getInt(1) and DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE == 0) unavailable()
+                if (tree.authority == "com.android.externalstorage.documents")
+                    "Folder · " + DocumentsContract.getTreeDocumentId(tree).substringAfter(':')
+                else "Folder · " + (it.getString(0)?.takeIf(String::isNotBlank) ?: "Selected folder")
+            } ?: unavailable()
+        } catch (_: SecurityException) {
+            throw DestinationUnavailableException("Folder access was revoked. Choose the folder again in Settings, then retry.")
+        } catch (_: IllegalArgumentException) {
+            unavailable()
+        }
     }
 
     suspend fun publish(job: DownloadJob, video: DownloadedVideo): String = withContext(Dispatchers.IO) {
-        val tree = Uri.parse(requireNotNull(job.destinationTreeUri))
+        val tree = requireNotNull(job.destinationTreeUri).toUri()
         try {
             labelAndValidate(tree)
             val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
@@ -70,7 +78,11 @@ class FolderStorage(private val context: Context) {
         val uri = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         val rows = mutableListOf<Child>()
         resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_FLAGS), null, null, null)?.use { cursor: Cursor ->
-            while (cursor.moveToNext()) rows.add(Child(DocumentsContract.buildDocumentUriUsingTree(tree, cursor.getString(0)), cursor.getString(1), cursor.getInt(2)))
+            while (cursor.moveToNext()) {
+                val docId = cursor.getString(0) ?: continue
+                val name = cursor.getString(1).orEmpty()
+                rows.add(Child(DocumentsContract.buildDocumentUriUsingTree(tree, docId), name, cursor.getInt(2)))
+            }
         } ?: unavailable()
         return rows
     }

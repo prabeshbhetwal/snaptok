@@ -8,6 +8,7 @@ import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.core.net.toUri
 import app.snaptok.data.DownloadDao
 import app.snaptok.data.DownloadJob
 import app.snaptok.data.DownloadOptions
@@ -48,7 +49,11 @@ internal class LocalMediaImporter(
         soundtrack: Uri? = null,
     ): Int = withContext(Dispatchers.IO) {
         require(uris.size in 1..50) { "Choose between 1 and 50 files." }
-        require((uris + listOfNotNull(soundtrack)).all { it.scheme == "content" && !it.authority.isNullOrBlank() }) {
+        require((uris + listOfNotNull(soundtrack)).all { uri ->
+            val authority = uri.authority
+            uri.scheme == "content" && !authority.isNullOrBlank() &&
+                authority != context.packageName && !authority.startsWith("${context.packageName}.")
+        }) {
             "Choose files using Android’s file picker or share them from an app."
         }
         require(options.maxSizeMb in 10..4096 && options.slideSeconds in 2..10) { "Choose valid import settings." }
@@ -230,13 +235,16 @@ internal class LocalMediaImporter(
             val existing = dao.findRequest(requestKey)
             if (existing?.status == JobStatus.SAVED) {
                 val available = existing.outputs().let { recorded -> recorded.isNotEmpty() && recorded.all { output ->
-                    try { resolver.openFileDescriptor(Uri.parse(output.uri), "r")?.use { true } ?: false }
+                    try { resolver.openFileDescriptor(output.uri.toUri(), "r")?.use { true } ?: false }
                     catch (_: Exception) { false }
                 } }
                 if (available) return@withContext false
                 throw LocalMediaImportException("An earlier copy is unavailable. Remove its Library entry before importing it again.")
             }
             if (existing != null && existing.outputs().isNotEmpty()) {
+                if (existing.status == JobStatus.SAVING) {
+                    dao.failUnfinished(existing.id, "Import stopped. Delete the partial files in Library before retrying.")
+                }
                 throw LocalMediaImportException("Delete the partial files from the earlier import in Library, then choose the files again.")
             }
             val primary = plan.media.first()

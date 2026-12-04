@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -87,7 +88,7 @@ internal fun LazyListScope.settingsItems(
                 }
                 if (settings.options.photoMode != "images") {
                     Text("Maximum slideshow dimension", style = MaterialTheme.typography.titleSmall)
-                    VideoQualityPicker(settings.options.qualityHeight, model::setDefaultQuality) { size ->
+                    VideoQualityPicker(settings.options.qualityHeight, model::setDefaultQuality, accessibilityLabel = "Maximum slideshow dimension") { size ->
                         if (size == 0) "Automatic · up to 1080 px" else "$size px"
                     }
                     SettingsDetail("Caps the longer edge of new slideshows. Original files keep their dimensions.")
@@ -109,6 +110,7 @@ internal fun LazyListScope.settingsItems(
                 SettingsDetail("Downloads connect to their source. SnapTok reads the clipboard after a Paste or floating Save tap. Update checks contact GitHub. SnapTok has no account, ads or analytics.")
             }
             SettingsDetail(stringResource(R.string.download_use_notice))
+            SettingsDetail("Licensed under GPL-3.0-only with LGPL-2.1 FFmpeg notices included in the app package.")
             TextButton(onClick = {
                 try {
                     uriHandler.openUri("https://github.com/prabeshbhetwal/snaptok/blob/master/docs/android-terms.md")
@@ -118,6 +120,15 @@ internal fun LazyListScope.settingsItems(
                     model.notify("Android could not open the usage and privacy notice.")
                 }
             }) { Text("Usage and privacy notice") }
+            TextButton(onClick = {
+                try {
+                    uriHandler.openUri("https://github.com/prabeshbhetwal/snaptok/blob/master/THIRD_PARTY_NOTICES.md")
+                } catch (_: ActivityNotFoundException) {
+                    model.notify("Android could not open the open-source notices.")
+                } catch (_: IllegalArgumentException) {
+                    model.notify("Android could not open the open-source notices.")
+                }
+            }) { Text("Open-source notices") }
         }
     }
     if (BuildConfig.BUILD_TYPE != "preview") item { Text("SnapTok ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelMedium) }
@@ -170,16 +181,25 @@ internal fun SaveLocationCard(options: DownloadOptions, chooseFolder: () -> Unit
 @Composable
 internal fun DownloadQualityCard(height: Int, change: (Int) -> Unit) {
     SettingCard("Default video quality") {
-        VideoQualityPicker(height, change)
+        VideoQualityPicker(height, change, accessibilityLabel = "Default video quality")
         SettingsDetail("SnapTok prefers this quality or lower for new shares. It never upscales videos.")
     }
 }
 
 @Composable
-internal fun VideoQualityPicker(height: Int, change: (Int) -> Unit, label: (Int) -> String = VideoQuality::label) {
+internal fun VideoQualityPicker(
+    height: Int,
+    change: (Int) -> Unit,
+    accessibilityLabel: String? = null,
+    label: (Int) -> String = VideoQuality::label
+) {
     var expanded by remember { mutableStateOf(false) }
+    val selectedLabel = label(height)
     Box {
-        OutlinedButton(onClick = { expanded = true }) { Text(label(height)) }
+        OutlinedButton(
+            onClick = { expanded = true },
+            modifier = if (accessibilityLabel != null) Modifier.semantics { contentDescription = "$accessibilityLabel, $selectedLabel" } else Modifier
+        ) { Text(selectedLabel) }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             VideoQuality.defaults.forEach { candidate ->
                 DropdownMenuItem(text = { Text(label(candidate)) }, onClick = {
