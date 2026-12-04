@@ -19,9 +19,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -126,7 +128,7 @@ fun SaveScreen(
         text, batch, audio, busy, folderLabel, optionsExpanded,
         onChange = ::change,
         onPaste = {
-            val clip = context.getSystemService(ClipboardManager::class.java).primaryClip
+            val clip = runCatching { context.getSystemService(ClipboardManager::class.java)?.primaryClip }.getOrNull()
             val pasted = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
             if (pasted.isNullOrBlank()) model.notify("Copy a video link first") else change(pasted)
         },
@@ -333,7 +335,11 @@ private fun SaveForm(
                     }
                     Icon(SnapIcons.ArrowForward, null, Modifier.size(18.dp))
                 }
-                if (needsSelection) Text("Choose at least one video in Options.", style = MaterialTheme.typography.bodySmall)
+                if (needsSelection) Text(
+                    "Choose at least one video in Options.",
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodySmall
+                )
                 Button(
                     onClick = download,
                     enabled = downloadEnabled,

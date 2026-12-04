@@ -84,6 +84,8 @@ class DownloadPreferences(context: Context) {
     private suspend fun storePlatform(platform: String, preset: PlatformPreset?) {
         require(platform in DOWNLOAD_PLATFORMS) { "Unsupported download platform" }
         withContext(Dispatchers.IO) {
+            // Retain explicit commit() verification; KTX edit(commit = true) discards its Boolean result.
+            @Suppress("UseKtx")
             val edit = prefs.edit().putBoolean("override-$platform", preset != null)
             if (preset == null) {
                 edit.remove("quality-$platform").remove("tree-$platform").remove("folder-$platform")
@@ -99,13 +101,15 @@ class DownloadPreferences(context: Context) {
     suspend fun update(transform: (DownloadSettings) -> DownloadSettings) = lock.withLock {
         val value = transform(mutable.value)
         withContext(Dispatchers.IO) {
-            check(prefs.edit().putInt("quality", value.options.qualityHeight)
+            @Suppress("UseKtx")
+            val committed = prefs.edit().putInt("quality", value.options.qualityHeight)
                 .putString("tree", value.options.destinationTreeUri).putString("folder", value.options.destinationLabel)
                 .putBoolean("notifications", value.notificationsEnabled).putBoolean("progress", value.showProgress)
                 .putBoolean("unmetered", value.options.unmetered).putBoolean("charging", value.options.charging).putInt("maxSizeMb", value.options.maxSizeMb)
                 .putString("photoMode", value.options.photoMode).putInt("slideSeconds", value.options.slideSeconds).putBoolean("slideMusic", value.options.slideMusic)
                 .putString("theme", value.theme).putBoolean("grid", value.grid).putBoolean("reduceMotion", value.reduceMotion)
-                .putBoolean("completion", value.showCompletion).putBoolean("errors", value.showErrors).commit())
+                .putBoolean("completion", value.showCompletion).putBoolean("errors", value.showErrors).commit()
+            check(committed)
             mutable.value = value
         }
     }

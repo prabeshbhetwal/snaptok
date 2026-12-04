@@ -345,7 +345,7 @@ class PhotoDownloader internal constructor(
 
     private companion object {
         val tiktokPostHosts = setOf("tiktok.com", "www.tiktok.com", "m.tiktok.com")
-        val tiktokPostPath = Regex("/@[^/]+/(photo|video)/([0-9]{6,})/?")
+        val tiktokPostPath = Regex("/@[A-Za-z0-9_][A-Za-z0-9._-]*/(photo|video)/([0-9]{6,})/?")
     }
 }
 

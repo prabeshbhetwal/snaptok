@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.content.ContentResolver
 import android.provider.DocumentsContract
+import androidx.core.net.toUri
 import app.snaptok.data.DownloadJob
 import app.snaptok.data.DownloadDao
 import app.snaptok.data.JobStatus
@@ -31,7 +32,9 @@ internal fun ContentResolver.matchesPublishedFile(uri: Uri, staged: File): Boole
                     val count = source.read(left)
                     if (count < 0) break
                     existing.readFully(right, 0, count)
-                    if (!left.contentEquals(right)) return false
+                    for (index in 0 until count) {
+                        if (left[index] != right[index]) return false
+                    }
                 }
                 existing.read() == -1
             }
@@ -72,7 +75,7 @@ internal suspend fun VideoPublisher.publishExport(dao: DownloadDao, job: Downloa
 
 class GalleryPublisher(private val context: Context) : VideoPublisher {
     override suspend fun remove(uri: String): Unit = withContext(Dispatchers.IO) {
-        val value = Uri.parse(uri)
+        val value = uri.toUri()
         val resolver = context.contentResolver
         try {
             val removed = if (DocumentsContract.isDocumentUri(context, value)) DocumentsContract.deleteDocument(resolver, value)
@@ -114,14 +117,20 @@ class GalleryPublisher(private val context: Context) : VideoPublisher {
         @Suppress("DEPRECATION")
         val queryUri = if (Build.VERSION.SDK_INT == 29) MediaStore.setIncludePending(collection) else collection
         resolver.query(queryUri, arrayOf(MediaStore.Video.Media._ID, MediaStore.Video.Media.IS_PENDING), query, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
+            var existingUri: String? = null
+            while (cursor.moveToNext()) {
                 val uri = Uri.withAppendedPath(collection, cursor.getLong(0).toString())
                 if (cursor.getInt(1) == 0) {
-                    if (resolver.matchesPublishedFile(uri, video.file)) return@withContext uri.toString()
-                    throw DestinationUnavailableException("A conflicting file already exists in the selected folder. Choose another folder and download again.")
+                    if (resolver.matchesPublishedFile(uri, video.file)) {
+                        existingUri = existingUri ?: uri.toString()
+                    } else {
+                        throw DestinationUnavailableException("A conflicting file already exists in the selected folder. Choose another folder and download again.")
+                    }
+                } else {
+                    resolver.delete(uri, null, null)
                 }
-                resolver.delete(uri, null, null)
             }
+            if (existingUri != null) return@withContext existingUri
         }
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, name)
@@ -138,7 +147,7 @@ class GalleryPublisher(private val context: Context) : VideoPublisher {
             check(resolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null) == 1)
             uri.toString()
         } catch (error: Exception) {
-            resolver.delete(uri, null, null)
+            runCatching { resolver.delete(uri, null, null) }.onFailure { error.addSuppressed(it) }
             throw error
         }
     }

@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,9 +24,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -143,7 +146,7 @@ fun LibraryScreen(
                     TextButton(onClick = { dismissDownload(focusedDownloadId) }) { Text("Back to Library") }
                     Text("Download details", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
                 }
-                if (exporting) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                if (exporting) item { LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Exporting media copy")) }
                 item {
                     val current = job
                     if (current == null) LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Loading download details"))
@@ -199,7 +202,10 @@ fun LibraryScreen(
                         DropdownMenu(collectionsMenu, { collectionsMenu = false }) { (listOf("") + jobs.map { it.collection }.filter { it.isNotBlank() }.distinct()).forEach { value -> DropdownMenuItem(text = { Text(value.ifBlank { "All collections" }) }, onClick = { collection = value; collectionsMenu = false }) } }
                     }
                     Box { TextButton(onClick = { sortMenu = true }) { Text(sort); Icon(SnapIcons.ArrowDropDown, null) }; DropdownMenu(sortMenu, { sortMenu = false }) { listOf("Newest", "Oldest", "Title").forEach { value -> DropdownMenuItem(text = { Text(value) }, onClick = { sort = value; sortMenu = false }) } } }
-                    IconButton(onClick = { filtersVisible = !filtersVisible }) { Icon(SnapIcons.Tune, if (filtersVisible) "Hide library filters" else "Show library filters", tint = if (filter != "All") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
+                    IconButton(
+                        onClick = { filtersVisible = !filtersVisible },
+                        modifier = Modifier.semantics { stateDescription = if (filtersVisible) "Expanded" else "Collapsed" }
+                    ) { Icon(SnapIcons.Tune, if (filtersVisible) "Hide library filters" else "Show library filters", tint = if (filter != "All") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) }
                     IconButton(onClick = { model.changeSettings { it.copy(grid = !it.grid) } }) { Icon(if (settings.grid) SnapIcons.ViewList else SnapIcons.GridView, if (settings.grid) "Use list view" else "Use grid view") }
                 }
                 if (filtersVisible) FlowRow(horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
@@ -209,7 +215,10 @@ fun LibraryScreen(
                 }
             }
         }
-        if (exporting) item { Card { Column(Modifier.padding(16.dp)) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("Exporting a new file. Keep SnapTok open.", Modifier.padding(top = 8.dp)) } } }
+        if (exporting) item { Card { Column(Modifier.padding(16.dp)) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Exporting media copy"))
+            Text("Exporting a new file. Keep SnapTok open.", Modifier.padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite })
+        } } }
         if (filtered.isEmpty()) item { Column(Modifier.fillMaxWidth().padding(vertical = 36.dp), horizontalAlignment = Alignment.CenterHorizontally) { Icon(SnapIcons.VideoLibrary, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.outline); Spacer(Modifier.height(16.dp)); Text("Nothing here yet", style = MaterialTheme.typography.titleMedium); Text("Try a different filter or save your first video.", style = MaterialTheme.typography.bodySmall) } }
         items(filtered.chunked(if (settings.grid) 2 else 1), key = { row -> row.joinToString { it.id } }) { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -388,6 +397,10 @@ private fun DownloadStatusPreview() {
 @Composable
 private fun RetrySizeDialog(job: DownloadJob, dismiss: () -> Unit, retry: (Int) -> Unit) {
     val limits = DOWNLOAD_SIZE_LIMITS.filter { it > job.maxSizeMb }
+    if (limits.isEmpty()) {
+        LaunchedEffect(job.id) { dismiss() }
+        return
+    }
     var limit by rememberSaveable(job.id) { mutableIntStateOf(limits.first()) }
     var expanded by remember { mutableStateOf(false) }
     AlertDialog(onDismissRequest = dismiss, title = { Text("Increase file size limit") }, text = {
@@ -412,7 +425,7 @@ private fun MediaTile(uri: String, audio: Boolean) {
     val context = LocalContext.current
     val media by produceState<SavedMediaDetails?>(null, uri) { value = withContext(Dispatchers.IO) { runCatching { readSavedMedia(context, uri.toUri()) }.getOrNull() } }
     Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest), contentAlignment = Alignment.Center) {
-        media?.thumbnail?.let { Image(it.asImageBitmap(), "Saved media thumbnail", Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        media?.thumbnail?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
             ?: Icon(if (audio) SnapIcons.MusicNote else SnapIcons.VideoFile, null, Modifier.size(40.dp))
     }
 }
@@ -424,12 +437,24 @@ fun ConfirmDialog(title: String, body: String, action: String, dismiss: () -> Un
 
 @Composable
 private fun ExportDialog(job: DownloadJob, dismiss: () -> Unit, export: (Long, Long?, Boolean) -> Unit) {
-    var start by remember { mutableStateOf("0") }; var end by remember { mutableStateOf("") }; var audio by remember { mutableStateOf(job.audioOnly) }
+    var start by rememberSaveable(job.id) { mutableStateOf("0") }
+    var end by rememberSaveable(job.id) { mutableStateOf("") }
+    var audio by rememberSaveable(job.id) { mutableStateOf(job.audioOnly) }
     val valid = start.toLongOrNull()?.let { it >= 0 && it <= 86400 && (end.isBlank() || end.toLongOrNull()?.let { finish -> finish > it && finish <= 86400 } == true) } == true
     AlertDialog(onDismissRequest = dismiss, title = { Text("Create a new copy") }, text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("The original stays unchanged. Times are in seconds. Leave End blank to use the rest of the file.", style = MaterialTheme.typography.bodySmall)
-        OutlinedTextField(start, { start = it }, label = { Text("Start (seconds)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-        OutlinedTextField(end, { end = it }, label = { Text("End (optional)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-        Row(verticalAlignment = Alignment.CenterVertically) { Text("Audio only", Modifier.weight(1f)); Switch(audio, { audio = it }, enabled = !job.audioOnly) }
+        OutlinedTextField(start, { start = it }, label = { Text("Start (seconds)") }, isError = start.isNotBlank() && start.toLongOrNull()?.let { it in 0..86400 } != true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+        OutlinedTextField(end, { end = it }, label = { Text("End (optional)") }, isError = end.isNotBlank() && !valid, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+        if (!valid && (start.isNotBlank() || end.isNotBlank())) {
+            Text("Enter whole seconds between 0 and 86400, with End after Start.", Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = SnapTokLayout.TouchTarget)
+                .toggleable(audio, enabled = !job.audioOnly, role = Role.Switch) { audio = it },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Audio only", Modifier.weight(1f))
+            Switch(audio, onCheckedChange = null, enabled = !job.audioOnly)
+        }
     } }, confirmButton = { TextButton(enabled = valid, onClick = { export(start.toLong(), end.toLongOrNull(), audio) }) { Text("Export copy") } }, dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } })
 }

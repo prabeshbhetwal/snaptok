@@ -11,6 +11,7 @@ import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -58,26 +59,38 @@ internal class AppUpdateViewModel(application: Application, private val feed: Pr
         val available = current.value as? AppUpdateState.Available ?: return
         val update = available.update
         current.value = AppUpdateState.Downloading(update)
-        downloadJob = viewModelScope.launch {
+        var launchedJob: Job? = null
+        launchedJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val apk = File(directory, "preview-${update.versionCode}-${UUID.randomUUID()}.apk")
             var keep = false
             try {
                 withContext(Dispatchers.IO) {
                     if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Could not create update directory")
                 }
-                feed.download(update, apk) { bytes -> current.value = AppUpdateState.Downloading(update, bytes) }
+                feed.download(update, apk) { bytes ->
+                    if (downloadJob === launchedJob) current.value = AppUpdateState.Downloading(update, bytes)
+                }
                 withContext(Dispatchers.IO) { installer.verify(apk, update.versionCode) }
-                current.value = AppUpdateState.Ready(update, apk)
-                keep = true
+                if (downloadJob === launchedJob) {
+                    current.value = AppUpdateState.Ready(update, apk)
+                    keep = true
+                }
             } catch (error: CancellationException) {
-                current.value = available.copy(message = "Update download cancelled.")
+                if (downloadJob === launchedJob && current.value is AppUpdateState.Downloading) {
+                    current.value = available.copy(message = "Update download cancelled.")
+                }
                 throw error
             } catch (error: Exception) {
-                current.value = available.copy(message = updateError(error, "Could not download the update. Try again."))
+                if (downloadJob === launchedJob) {
+                    current.value = available.copy(message = updateError(error, "Could not download the update. Try again."))
+                }
             } finally {
+                if (downloadJob === launchedJob) downloadJob = null
                 if (!keep) withContext(NonCancellable + Dispatchers.IO) { apk.delete() }
             }
         }
+        downloadJob = launchedJob
+        launchedJob.start()
     }
 
     fun deferUpdate() {
@@ -90,6 +103,10 @@ internal class AppUpdateViewModel(application: Application, private val feed: Pr
         val ready = current.value as? AppUpdateState.Ready ?: return null
         current.value = AppUpdateState.OpeningInstaller
         try {
+            if (withContext(Dispatchers.IO) { !ready.apk.isFile }) {
+                current.value = AppUpdateState.Available(ready.update, message = "The downloaded update is unavailable. Download it again.")
+                return null
+            }
             val allowInstall = installer.canInstallPackages()
             val intent = if (allowInstall) withContext(Dispatchers.IO) { installer.installIntent(ready.apk, ready.update.versionCode) }
             else installer.permissionIntent()
@@ -99,7 +116,12 @@ internal class AppUpdateViewModel(application: Application, private val feed: Pr
             current.value = ready
             throw error
         } catch (error: Exception) {
-            current.value = ready.copy(message = updateError(error, "Android could not prepare the app update."))
+            val missingApk = withContext(Dispatchers.IO) { !ready.apk.isFile }
+            current.value = if (missingApk) {
+                AppUpdateState.Available(ready.update, message = updateError(error, "The downloaded update is unavailable. Download it again."))
+            } else {
+                ready.copy(message = updateError(error, "Android could not prepare the app update."))
+            }
             return null
         }
     }

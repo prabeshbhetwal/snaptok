@@ -3,6 +3,7 @@ package app.snaptok.ui
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.snaptok.SnapTokApplication
@@ -124,6 +125,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     internal fun selectImportSoundtrack(uri: Uri?) {
         if (importStatus.value != MediaImportStatus.Importing) selectedImportSoundtrack.value = uri
     }
+    internal fun clearImportSelection() {
+        if (importStatus.value == MediaImportStatus.Importing) return
+        selectedImportFiles.value = emptyList()
+        selectedImportSoundtrack.value = null
+        importStatus.value = MediaImportStatus.Ready
+    }
     internal fun importFiles(files: List<Uri>, options: DownloadOptions, soundtrack: Uri?) {
         if (importStatus.value == MediaImportStatus.Importing) return
         importStatus.value = MediaImportStatus.Importing
@@ -169,7 +176,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val file = File(getApplication<Application>().cacheDir, "export-$id.${if (audio) "m4a" else "mp4"}")
         try {
             require(job.mediaUri != null) { "Saved file unavailable" }
-            MediaTools.export(getApplication(), Uri.parse(job.mediaUri), file, Math.multiplyExact(startSeconds, 1000L), endSeconds?.let { Math.multiplyExact(it, 1000L) }, audio)
+            MediaTools.export(getApplication(), job.mediaUri.toUri(), file, Math.multiplyExact(startSeconds, 1000L), endSeconds?.let { Math.multiplyExact(it, 1000L) }, audio)
             val newJob = job.exportCopy(id, audio)
             container.publication.withLock { withContext(NonCancellable) {
                 container.publisher.publishExport(container.dao, newJob, DownloadedVideo(file, newJob.title, audioOnly = audio))

@@ -24,7 +24,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,18 +81,18 @@ internal fun AppUpdatesCardContent(
         SettingsDetail("Installed version ${BuildConfig.VERSION_NAME} · build ${BuildConfig.VERSION_CODE}")
         when (val value = state) {
             is AppUpdateState.Check -> {
-                value.message?.let { Text(it) }
+                value.message?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
                 Button(onClick = check) { Text("Check for app update") }
             }
             AppUpdateState.Checking -> {
-                Text("Checking for an app update…")
-                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text("Checking for an app update…", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Checking for app updates"))
             }
             is AppUpdateState.Available -> {
                 Text("Version ${value.update.versionName} is available", style = MaterialTheme.typography.titleSmall)
                 SettingsDetail("Build ${value.update.versionCode} · ${Formatter.formatFileSize(context, value.update.size)} download")
                 UpdateReleaseNotes(value.update.releaseNotes)
-                value.message?.let { Text(it) }
+                value.message?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
                     Button(onClick = download) { Text("Download update") }
                     TextButton(onClick = deferUpdate) { Text("Not now") }
@@ -98,24 +100,30 @@ internal fun AppUpdatesCardContent(
             }
             is AppUpdateState.Downloading -> {
                 val progress = (value.bytes.toDouble() / value.update.size).toFloat().coerceIn(0f, 1f)
-                Text(if (progress >= 1f) "Verifying update…" else "Downloading update…")
-                if (progress >= 1f) LinearProgressIndicator(Modifier.fillMaxWidth())
-                else LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth())
+                val statusLabel = if (progress >= 1f) "Verifying update…" else "Downloading update…"
+                Text(statusLabel, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                if (progress >= 1f) LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Verifying update"))
+                else LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().semanticsLabel("Downloading update"))
                 TextButton(onClick = cancelDownload) { Text("Cancel download") }
             }
             is AppUpdateState.Ready -> {
                 Text("Version ${value.update.versionName} is ready to install", style = MaterialTheme.typography.titleSmall)
                 SettingsDetail("Build ${value.update.versionCode}")
                 UpdateReleaseNotes(value.update.releaseNotes)
-                SettingsDetail(value.message ?: "Android will ask you to confirm the installation.")
+                Text(
+                    value.message ?: "Android will ask you to confirm the installation.",
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
                     Button(onClick = install) { Text("Install update") }
                     TextButton(onClick = discard) { Text("Discard update") }
                 }
             }
             AppUpdateState.OpeningInstaller -> {
-                Text("Preparing Android installer…")
-                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text("Preparing Android installer…", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Preparing Android installer"))
             }
         }
     }

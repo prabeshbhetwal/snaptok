@@ -11,12 +11,12 @@ data class VideoLink(val url: String) {
         private val channelClip = Regex("/(?:[A-Za-z0-9_]+/)?clip/($clipSlug)/?")
         private val sharedClip = Regex("/($clipSlug)/?")
         private val archiveVideo = Regex("/videos/([1-9][0-9]{0,19})/?")
-        private val instagramPost = Regex("/(?:[A-Za-z0-9._]+/)?(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)/?")
+        private val instagramPost = Regex("/(?:[A-Za-z0-9_][A-Za-z0-9._]*/)?(?:reel|reels|p|tv)/([A-Za-z0-9_-]+)/?")
         private val extraHosts = setOf("youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "music.youtube.com", "facebook.com", "www.facebook.com", "m.facebook.com", "web.facebook.com", "fb.watch", "reddit.com", "www.reddit.com", "old.reddit.com", "v.redd.it", "redd.it")
         private val xHosts = setOf("x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com")
         private val xPost = Regex("/(?:[A-Za-z0-9_]+/status|i/web/status)/([0-9]{6,})(?:/(video|photo)/([1-9][0-9]*))?/?")
         private val urlPattern = Regex("https?://[^\\s<>\"]+", RegexOption.IGNORE_CASE)
-        private val post = Regex("/@[^/]+/(?:video|photo)/[0-9]{6,}/?")
+        private val post = Regex("/@[A-Za-z0-9_][A-Za-z0-9._-]*/(?:video|photo)/[0-9]{6,}/?")
         private val short = Regex("/[A-Za-z0-9]+/?")
         private val namedShort = Regex("/t/[A-Za-z0-9]+/?")
 
@@ -28,6 +28,10 @@ data class VideoLink(val url: String) {
                 val host = uri.host?.lowercase() ?: return@mapNotNull null
                 if ((host !in hosts && host !in xHosts && host !in instagramHosts && host !in extraHosts && host !in twitchHosts) || uri.userInfo != null || uri.port != -1) return@mapNotNull null
                 val path = uri.rawPath.orEmpty()
+                if ('%' in path || '\\' in path || ".." in path || path.split('/').any { segment ->
+                        val cleaned = segment.removePrefix("@")
+                        cleaned.isNotEmpty() && cleaned.all { it == '.' }
+                    }) return@mapNotNull null
                 if (host in twitchHosts) {
                     if (host != "clips.twitch.tv") {
                         archiveVideo.matchEntire(path)?.let { return@mapNotNull VideoLink("https://www.twitch.tv/videos/${it.groupValues[1]}") }
@@ -50,7 +54,7 @@ data class VideoLink(val url: String) {
                         }
                         host.contains("facebook.com") -> {
                             if (path.trimEnd('/') in listOf("/watch", "/video.php") && query["v"]?.matches(Regex("[0-9]+")) == true) return@mapNotNull VideoLink("https://www.facebook.com/watch/?v=${query["v"]}")
-                            if (Regex("/(?:reel/[0-9]+|[^/]+/videos/(?:[^/]+/)?[0-9]+|share/[vr]/[A-Za-z0-9]+)/?").matches(path)) return@mapNotNull VideoLink("https://www.facebook.com${path.trimEnd('/')}/")
+                            if (Regex("/(?:reel/[0-9]+|[A-Za-z0-9_-][A-Za-z0-9._-]*/videos/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)?[0-9]+|share/[vr]/[A-Za-z0-9]+)/?").matches(path)) return@mapNotNull VideoLink("https://www.facebook.com${path.trimEnd('/')}/")
                         }
                         host == "fb.watch" && Regex("/[A-Za-z0-9_-]+/?").matches(path) -> return@mapNotNull VideoLink("https://fb.watch${path.trimEnd('/')}/")
                         host == "redd.it" && Regex("/[a-z0-9]+/?").matches(path) -> return@mapNotNull VideoLink("https://www.reddit.com/comments/${path.trim('/')}/")

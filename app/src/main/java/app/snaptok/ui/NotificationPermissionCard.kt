@@ -25,6 +25,12 @@ fun NotificationPermissionCard(enabled: Boolean) {
         Text("Know when it is saved",style=MaterialTheme.typography.titleSmall)
         Text("Allow notifications for progress, completion and errors.",style=MaterialTheme.typography.bodySmall)
         TextButton(onClick={ if(Build.VERSION.SDK_INT>=33) request.launch(Manifest.permission.POST_NOTIFICATIONS) }) { Text("Enable notifications") }
-        TextButton(onClick={ context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,context.packageName)) }) { Text("Open Android settings") }
+        TextButton(onClick={
+            runCatching {
+                context.startActivity(android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,context.packageName))
+            }.onFailure {
+                android.widget.Toast.makeText(context, "Open Android Settings to manage SnapTok notifications.", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }) { Text("Open Android settings") }
     } }
 }

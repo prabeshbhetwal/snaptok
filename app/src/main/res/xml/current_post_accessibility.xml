@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:description="@string/current_post_accessibility_description"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
     android:packageNames="com.zhiliaoapp.musically,com.ss.android.ugc.trill"
@@ -8,4 +9,5 @@
     android:canRetrieveWindowContent="true"
     android:canPerformGestures="false"
     android:isAccessibilityTool="false"
+    tools:targetApi="31"
     android:settingsActivity="app.snaptok.ui.MainActivity" />

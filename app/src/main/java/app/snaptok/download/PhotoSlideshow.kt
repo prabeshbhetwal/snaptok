@@ -68,6 +68,12 @@ object PhotoSlideshow {
                         ticker?.let { handler.postDelayed(it, 600) }
                     }
                 }
+                continuation.invokeOnCancellation {
+                    handler.post {
+                        ticker?.let(handler::removeCallbacks)
+                        exporter.cancel()
+                    }
+                }
                 exporter.start(composition, output.absolutePath)
                 ticker?.let(handler::post)
             }
@@ -81,6 +87,7 @@ object PhotoSlideshow {
         val audio = try { readTracks(file).second }
         catch (_: IOException) { emptyList() }
         catch (_: IllegalArgumentException) { emptyList() }
+        catch (_: RuntimeException) { emptyList() }
         if (audio.none { it.hasSamples }) {
             throw PhotoSoundtrackException("The downloaded soundtrack has no playable audio.")
         }

@@ -34,9 +34,14 @@ class ManualInputTest {
 
     private fun showEditor() {
         val list = UiSelector().packageName(context.packageName).scrollable(true)
-        assertTrue("Save form is not visible", UiScrollable(list).waitForExists(5_000))
-        UiScrollable(list).scrollToBeginning(8)
-        device.waitForIdle()
+        assertTrue(
+            "Save form is not visible",
+            device.wait(Until.hasObject(editor), 10_000) || UiScrollable(list).waitForExists(5_000)
+        )
+        if (UiScrollable(list).exists()) {
+            UiScrollable(list).scrollToBeginning(8)
+            device.waitForIdle()
+        }
         assertTrue("Save editor is not visible", device.wait(Until.hasObject(editor), 5_000))
     }
 

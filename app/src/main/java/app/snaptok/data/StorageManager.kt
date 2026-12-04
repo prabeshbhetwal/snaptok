@@ -1,8 +1,8 @@
 package app.snaptok.data
 
 import android.content.Context
-import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.core.net.toUri
 import app.snaptok.download.GalleryPublisher
 import app.snaptok.download.VideoPublisher
 import kotlinx.coroutines.Dispatchers
@@ -13,9 +13,11 @@ class StorageManager(private val context: Context, private val dao: DownloadDao,
     suspend fun summary(): StorageSummary = withContext(Dispatchers.IO) {
         val uris = dao.all().flatMap { it.outputs().map { output -> output.uri } }.distinct()
         val bytes = uris.sumOf { value -> runCatching {
-            context.contentResolver.query(Uri.parse(value), arrayOf(OpenableColumns.SIZE), null, null, null)?.use { if (it.moveToFirst()) it.getLong(0) else 0L } ?: 0L
+            context.contentResolver.query(value.toUri(), arrayOf(OpenableColumns.SIZE), null, null, null)?.use { if (it.moveToFirst()) it.getLong(0) else 0L } ?: 0L
         }.getOrDefault(0L) }
-        StorageSummary(bytes, java.io.File(context.cacheDir, "staging").walkTopDown().filter { it.isFile }.sumOf { it.length() }, context.cacheDir.usableSpace)
+        @Suppress("UsableSpace")
+        val freeBytes = context.cacheDir.usableSpace
+        StorageSummary(bytes, java.io.File(context.cacheDir, "staging").walkTopDown().filter { it.isFile }.sumOf { it.length() }, freeBytes)
     }
     suspend fun delete(job: DownloadJob): Unit = withContext(Dispatchers.IO) {
         val current = dao.get(job.id) ?: return@withContext
