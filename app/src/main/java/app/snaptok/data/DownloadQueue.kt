@@ -2,11 +2,10 @@ package app.snaptok.data
 
 import android.content.Context
 import androidx.work.*
-import app.snaptok.BuildConfig
-import app.snaptok.core.PublicPreviewPolicy
 import app.snaptok.core.VideoLink
 import app.snaptok.download.DownloadWorker
-import kotlinx.coroutines.CancellationException
+import app.snaptok.download.MediaNaming
+import app.snaptok.security.CustomArgsPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -14,27 +13,52 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-class DownloadQueue(private val dao: DownloadDao, private val scheduler: DownloadScheduler, private val defaultOptions: () -> DownloadOptions = { DownloadOptions() },
+class DownloadQueue(
+    private val dao: DownloadDao,
+    private val scheduler: DownloadScheduler,
+    private val defaultOptions: () -> DownloadOptions = { DownloadOptions() },
     private val fileExists: (String) -> Boolean = { true },
-    private val publicPreview: Boolean = BuildConfig.PUBLIC_PREVIEW,
-    private val platformOptions: ((String) -> DownloadOptions)? = null) {
+    private val allowAnyHttps: () -> Boolean = { true },
+    private val allowPlaylists: () -> Boolean = { true },
+    private val skipDuplicates: () -> Boolean = { true },
+    private val platformOptions: ((String) -> DownloadOptions)? = null,
+) {
     private val lock = Mutex()
     val jobs = dao.observeAll()
 
     suspend fun enqueue(text: String, requested: DownloadOptions? = null): String = lock.withLock {
-        PublicPreviewPolicy.requireDirectLinksEnabled(publicPreview)
-        val link = VideoLink.parse(text)
+        val link = VideoLink.parse(
+            text = text,
+            allowAnyHttps = allowAnyHttps(),
+            allowPlaylists = allowPlaylists(),
+        )
         val base = requested ?: platformOptions?.invoke(link.url) ?: defaultOptions()
-        val options = if (base.audioOnly && base.destinationTreeUri == null) base.copy(destinationLabel = "Music · Music/SnapTok") else base
-        require(options.itemIndex in 1..50 && options.maxSizeMb in 10..4096) { "Invalid download options" }
-        require(options.photoMode in listOf("images", "slideshow", "both") && options.slideSeconds in 2..10) { "Invalid photo-post options" }
-        val existing = dao.findRequest(downloadRequestKey(link.url, options))
+        val options = if (base.audioOnly && base.destinationTreeUri == null) {
+            base.copy(destinationLabel = "Music · Music/SnapTok")
+        } else {
+            base
+        }
+        validateOptions(options)
+
+        val key = downloadRequestKey(link.url, options)
+        val existing = dao.findRequest(key)
         if (existing != null) {
             if (existing.status == JobStatus.SAVED) {
-                val available = kotlinx.coroutines.withContext(Dispatchers.IO) { existing.outputs().let { outputs -> outputs.isNotEmpty() && outputs.all { fileExists(it.uri) } } }
-                if (available) return@withLock "Already saved"
+                val available = withContext(Dispatchers.IO) {
+                    existing.outputs().let { outputs -> outputs.isNotEmpty() && outputs.all { fileExists(it.uri) } }
+                }
+                if (available && skipDuplicates()) return@withLock "Already saved"
+                if (available) {
+                    // User disabled skipDuplicates: enqueue a distinct copy with a fresh requestKey suffix.
+                    val copyId = UUID.randomUUID().toString()
+                    val copyJob = newJob(copyId, link.url, options, "$key|copy=$copyId")
+                    dao.insert(copyJob)
+                    schedule(copyJob.id)
+                    return@withLock "Queued — you can keep scrolling"
+                }
                 dao.requestOptions(existing.id, options.unmetered, options.charging, options.maxSizeMb)
-                dao.missing(existing.id); schedule(existing.id, replace = true)
+                dao.missing(existing.id)
+                schedule(existing.id, replace = true)
                 return@withLock "Saved file missing — downloading again"
             }
             if (existing.status in listOf(JobStatus.FAILED, JobStatus.CANCELLED)) {
@@ -46,15 +70,36 @@ class DownloadQueue(private val dao: DownloadDao, private val scheduler: Downloa
             schedule(existing.id)
             return@withLock "Already queued"
         }
-        val job = DownloadJob(UUID.randomUUID().toString(), link.url,
-            qualityHeight = options.qualityHeight, destinationTreeUri = options.destinationTreeUri,
-            destinationLabel = options.destinationLabel, unmetered = options.unmetered, charging = options.charging,
-            maxSizeMb = options.maxSizeMb, itemIndex = options.itemIndex, audioOnly = options.audioOnly,
-            photoMode = options.photoMode, slideSeconds = options.slideSeconds, slideMusic = options.slideMusic,
-            requestKey = downloadRequestKey(link.url, options))
+
+        val job = newJob(UUID.randomUUID().toString(), link.url, options, key)
         dao.insert(job)
         schedule(job.id)
         "Queued — you can keep scrolling"
+    }
+
+    suspend fun enqueuePlaylist(
+        urls: List<String>,
+        requested: DownloadOptions? = null,
+        cap: Int = 50,
+    ): String {
+        val bounded = urls.distinct().take(cap.coerceIn(1, 100))
+        if (bounded.isEmpty()) return "No downloadable items found in this playlist"
+        var queued = 0
+        var existing = 0
+        for (itemUrl in bounded) {
+            val result = runCatching { enqueue(itemUrl, requested) }.getOrNull()
+            when {
+                result == null -> Unit
+                result.startsWith("Already") -> existing++
+                else -> queued++
+            }
+        }
+        return when {
+            queued > 0 && existing > 0 -> "Queued $queued items ($existing already in Library)"
+            queued > 0 -> "Queued $queued playlist items"
+            existing > 0 -> "All $existing playlist items are already in Library"
+            else -> "No supported items could be queued"
+        }
     }
 
     suspend fun retry(id: String) = lock.withLock {
@@ -74,7 +119,9 @@ class DownloadQueue(private val dao: DownloadDao, private val scheduler: Downloa
     }
 
     suspend fun retryWithoutMusic(id: String): String = recover(id) { options ->
-        require(options.slideMusic && options.photoMode in listOf("slideshow", "both")) { "This download has no requested slideshow soundtrack." }
+        require(options.slideMusic && options.photoMode in listOf("slideshow", "both")) {
+            "This download has no requested slideshow soundtrack."
+        }
         options.copy(slideMusic = false)
     }
 
@@ -83,13 +130,34 @@ class DownloadQueue(private val dao: DownloadDao, private val scheduler: Downloa
         requireDirectDownload(job)
         require(job.status == JobStatus.FAILED) { "This download is no longer eligible for recovery." }
         require(job.mediaUri == null && job.outputsJson == "[]") { "Delete the partial files before starting another download." }
-        val options = change(DownloadOptions(
-            qualityHeight = job.qualityHeight, destinationTreeUri = job.destinationTreeUri,
-            destinationLabel = job.destinationLabel, unmetered = job.unmetered, charging = job.charging,
-            maxSizeMb = job.maxSizeMb, itemIndex = job.itemIndex, audioOnly = job.audioOnly,
-            photoMode = job.photoMode, slideSeconds = job.slideSeconds, slideMusic = job.slideMusic
-        ))
-        val key = if (options.destinationTreeUri == job.destinationTreeUri && options.slideMusic == job.slideMusic) job.requestKey else downloadRequestKey(job.url, options)
+        val options = change(
+            DownloadOptions(
+                qualityHeight = job.qualityHeight,
+                destinationTreeUri = job.destinationTreeUri,
+                destinationLabel = job.destinationLabel,
+                unmetered = job.unmetered,
+                charging = job.charging,
+                maxSizeMb = job.maxSizeMb,
+                itemIndex = job.itemIndex,
+                audioOnly = job.audioOnly,
+                photoMode = job.photoMode,
+                slideSeconds = job.slideSeconds,
+                slideMusic = job.slideMusic,
+                container = job.container,
+                audioFormat = job.audioFormat,
+                subfolderMode = job.subfolderMode,
+                filenameTemplate = job.filenameTemplate,
+                embedMetadata = job.embedMetadata,
+                downloadSubtitles = job.downloadSubtitles,
+                useCookies = job.useCookies,
+                customArgs = job.customArgs,
+            )
+        )
+        val key = if (options.destinationTreeUri == job.destinationTreeUri && options.slideMusic == job.slideMusic) {
+            job.requestKey
+        } else {
+            downloadRequestKey(job.url, options)
+        }
         val existing = dao.findRequest(key)
         require(existing == null || existing.id == id) { "This download already has an entry with those options. Check Library." }
         require(dao.resetWithRecoveryOptions(id, options.destinationTreeUri, options.destinationLabel, options.maxSizeMb, options.slideMusic, key) == 1) {
@@ -114,6 +182,7 @@ class DownloadQueue(private val dao: DownloadDao, private val scheduler: Downloa
             bytes
         }
     }
+
     suspend fun reconcile() = lock.withLock {
         for (job in dao.incomplete()) {
             if (job.requestKey.startsWith("import:")) continue
@@ -121,19 +190,53 @@ class DownloadQueue(private val dao: DownloadDao, private val scheduler: Downloa
                 dao.failUnfinished(job.id, "The export was interrupted. Export again from the original file.")
                 continue
             }
-            if (publicPreview) {
-                if (dao.failUnfinished(job.id, PublicPreviewPolicy.IMPORT_FROM_SOURCE) == 1) {
-                    // The public worker independently rejects work that the scheduler fails to cancel.
-                    runCatching { scheduler.cancel(job.id) }.onFailure { if (it is CancellationException) throw it }
-                }
-            } else schedule(job.id)
+            schedule(job.id)
         }
     }
 
+    private fun validateOptions(options: DownloadOptions) {
+        require(options.itemIndex in 1..100 && options.maxSizeMb in 10..4096) { "Invalid download options" }
+        require(options.photoMode in listOf("images", "slideshow", "both") && options.slideSeconds in 2..10) {
+            "Invalid photo-post options"
+        }
+        require(options.container in VIDEO_CONTAINERS) { "Unsupported video container" }
+        require(options.audioFormat in AUDIO_FORMATS) { "Unsupported audio format" }
+        require(options.subfolderMode in MediaNaming.SUBFOLDERS.map { it.first }) { "Unsupported subfolder mode" }
+        require(options.filenameTemplate in MediaNaming.TEMPLATES.map { it.first }) { "Unsupported filename template" }
+        val argsResult = CustomArgsPolicy.parse(options.customArgs)
+        require(argsResult is CustomArgsPolicy.Result.Valid) {
+            (argsResult as CustomArgsPolicy.Result.Rejected).reason
+        }
+    }
+
+    private fun newJob(id: String, url: String, options: DownloadOptions, requestKey: String) = DownloadJob(
+        id = id,
+        url = url,
+        qualityHeight = options.qualityHeight,
+        destinationTreeUri = options.destinationTreeUri,
+        destinationLabel = options.destinationLabel,
+        unmetered = options.unmetered,
+        charging = options.charging,
+        maxSizeMb = options.maxSizeMb,
+        itemIndex = options.itemIndex,
+        audioOnly = options.audioOnly,
+        photoMode = options.photoMode,
+        slideSeconds = options.slideSeconds,
+        slideMusic = options.slideMusic,
+        container = options.container,
+        audioFormat = options.audioFormat,
+        subfolderMode = options.subfolderMode,
+        filenameTemplate = options.filenameTemplate,
+        embedMetadata = options.embedMetadata,
+        downloadSubtitles = options.downloadSubtitles,
+        useCookies = options.useCookies,
+        customArgs = options.customArgs.trim(),
+        requestKey = requestKey,
+    )
+
     private fun requireDirectDownload(job: DownloadJob) {
         require(!job.requestKey.startsWith("export:")) { "Export again from the original file." }
-        require(!job.requestKey.startsWith("import:")) { PublicPreviewPolicy.IMPORT_INTERRUPTED }
-        PublicPreviewPolicy.requireDirectLinksEnabled(publicPreview)
+        require(!job.requestKey.startsWith("import:")) { "This legacy local import cannot be re-downloaded." }
     }
 
     private suspend fun schedule(id: String, replace: Boolean = false) = scheduler.schedule(id, replace)
@@ -152,7 +255,13 @@ class AndroidDownloadScheduler(context: Context, private val dao: DownloadDao) :
         val job = dao.get(id) ?: return
         val request = OneTimeWorkRequestBuilder<DownloadWorker>()
             .setInputData(workDataOf("jobId" to id))
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(if (job.unmetered) NetworkType.UNMETERED else NetworkType.CONNECTED).setRequiresCharging(job.charging).setRequiresStorageNotLow(true).build())
+            .setConstraints(
+                Constraints.Builder()
+                    .setRequiredNetworkType(if (job.unmetered) NetworkType.UNMETERED else NetworkType.CONNECTED)
+                    .setRequiresCharging(job.charging)
+                    .setRequiresStorageNotLow(true)
+                    .build()
+            )
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
             .apply { if (!job.charging) setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST) }
             .addTag("downloads")

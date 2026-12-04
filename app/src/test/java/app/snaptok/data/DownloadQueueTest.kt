@@ -3,7 +3,6 @@ package app.snaptok.data
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import app.snaptok.core.PublicPreviewPolicy
 import kotlinx.coroutines.runBlocking
 import org.junit.*
 import org.junit.Assert.*
@@ -202,47 +201,29 @@ class DownloadQueueTest {
         assertEquals(partial, dao.get(id))
         assertEquals(2, scheduler.jobs.size)
     }
-    @Test fun publicPreviewStopsLegacyWorkAndPreservesSavedMediaAndImportReceipts() = runBlocking {
-        val publicQueue = DownloadQueue(dao, scheduler, publicPreview = true)
-        val receipts = encodeOutputs(listOf(MediaOutput("content://test/file", "video/mp4", "Partial")))
-        val queued = DownloadJob("queued", URL, requestKey = "old:queued", status = JobStatus.QUEUED)
-        val retrying = queued.copy(id = "retrying", requestKey = "old:retrying", status = JobStatus.RETRYING)
-        val saving = queued.copy(id = "saving", requestKey = "old:saving", status = JobStatus.SAVING, outputsJson = receipts)
-        val saved = queued.copy(id = "saved", requestKey = "old:saved", status = JobStatus.SAVED,
-            mediaUri = "content://media/1", favourite = true, collection = "Reference")
-        val localImport = queued.copy(id = "local", url = "snaptok:import", requestKey = "import:local",
-            status = JobStatus.SAVING, outputsJson = receipts)
-        val queuedJobs = listOf(queued, retrying, saving)
-        (queuedJobs + saved + localImport).forEach { dao.insert(it) }
-
-        publicQueue.reconcile()
-
-        queuedJobs.forEach { job ->
-            assertEquals(job.copy(status = JobStatus.FAILED, error = PublicPreviewPolicy.IMPORT_FROM_SOURCE), dao.get(job.id))
-        }
-        assertEquals(saved, dao.get(saved.id))
-        assertEquals(localImport, dao.get(localImport.id))
-        assertEquals(queuedJobs.map { it.id }.toSet(), scheduler.cancelled.toSet())
-        assertTrue(scheduler.jobs.isEmpty())
+    @Test fun openHttpsAndPlaylistItemsEnqueueAndRespectCap() = runBlocking {
+        val result = queue.enqueue("https://vimeo.com/123456789")
+        assertEquals("Queued — you can keep scrolling", result)
+        val playlistResult = queue.enqueuePlaylist(
+            listOf(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                "https://www.youtube.com/watch?v=9bZkp7q19f0",
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            ),
+            cap = 2,
+        )
+        assertEquals("Queued 2 playlist items", playlistResult)
+        assertEquals(3, dao.incomplete().size)
     }
 
-    @Test fun publicPreviewRejectsNewLinksAndEveryLegacyRetry() = runBlocking {
-        val publicQueue = DownloadQueue(dao, scheduler, publicPreview = true)
-        val failed = DownloadJob("failed", URL, status = JobStatus.FAILED, error = "Previous issue")
-        dao.insert(failed)
-        val operations: List<suspend () -> Unit> = listOf(
-            { publicQueue.enqueue(URL) },
-            { publicQueue.retry(failed.id) },
-            { publicQueue.retryWithFolder(failed.id, null, DEFAULT_DESTINATION) },
-            { publicQueue.retryWithSizeLimit(failed.id, 2048) },
-            { publicQueue.retryWithoutMusic(failed.id) },
-        )
-        for (operation in operations) {
-            try { operation(); fail("The public Preview accepted a legacy download") }
-            catch (error: IllegalArgumentException) { assertEquals(PublicPreviewPolicy.IMPORT_FROM_SOURCE, error.message) }
+    @Test fun blockedCustomArgsAreRejectedBeforeEnqueue() = runBlocking {
+        try {
+            queue.enqueue(URL, DownloadOptions(customArgs = "--exec 'rm -rf /'"))
+            fail("Unsafe custom yt-dlp flag should be rejected")
+        } catch (error: IllegalArgumentException) {
+            assertTrue(error.message!!.contains("blocked"))
         }
-        assertEquals(listOf(failed), dao.all())
-        assertTrue(scheduler.jobs.isEmpty())
+        assertTrue(dao.incomplete().isEmpty())
     }
 
     private class FakeScheduler : DownloadScheduler {

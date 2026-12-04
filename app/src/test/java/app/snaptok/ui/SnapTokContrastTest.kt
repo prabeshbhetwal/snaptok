@@ -8,9 +8,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SnapTokContrastTest {
-    @Test fun normalTextRolesMeetMinimumContrastInBothThemes() {
-        for (dark in listOf(false, true)) {
-            val palette = snapTokColours(dark)
+    @Test fun normalTextRolesMeetMinimumContrastAcrossLightDarkAndAmoled() {
+        val modes = listOf(
+            "light" to snapTokColours(dark = false, amoled = false),
+            "dark" to snapTokColours(dark = true, amoled = false),
+            "amoled" to snapTokColours(dark = true, amoled = true),
+        )
+        for ((mode, palette) in modes) {
             val roles = mapOf(
                 "background" to (palette.onBackground to palette.background),
                 "surface" to (palette.onSurface to palette.surface),
@@ -29,17 +33,17 @@ class SnapTokContrastTest {
                 "tertiary on card" to (palette.tertiary to palette.surfaceContainerHighest),
                 "onSurfaceVariant on card" to (palette.onSurfaceVariant to palette.surfaceContainerHighest),
                 "error container" to (palette.onErrorContainer to palette.errorContainer),
-                "inverse surface" to (palette.inverseOnSurface to palette.inverseSurface)
+                "inverse surface" to (palette.inverseOnSurface to palette.inverseSurface),
             )
             for ((role, colors) in roles) {
                 val contrast = contrast(colors.first, colors.second)
-                assertTrue("dark=$dark, $role contrast=$contrast", contrast >= 4.5f)
+                assertTrue("mode=$mode, $role contrast=$contrast", contrast >= 4.5f)
             }
         }
-        val darkScheme = snapTokColours(true)
-        assertTrue(contrast(darkScheme.primary, Color.Black) >= 4.5f)
-        assertTrue(contrast(darkScheme.error, Color.Black) >= 4.5f)
-        assertTrue(contrast(Color(0xFFB9F6CA), Color(0xFF21302B)) >= 4.5f)
+        val amoledScheme = snapTokColours(dark = true, amoled = true)
+        assertTrue(contrast(amoledScheme.primary, Color.Black) >= 4.5f)
+        assertTrue(contrast(amoledScheme.error, Color.Black) >= 4.5f)
+        assertTrue(contrast(amoledScheme.tertiary, Color.Black) >= 4.5f)
     }
 
     private fun contrast(first: Color, second: Color): Float {

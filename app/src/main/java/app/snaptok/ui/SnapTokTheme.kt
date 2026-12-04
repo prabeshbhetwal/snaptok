@@ -1,62 +1,301 @@
 package app.snaptok.ui
 
-import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
+import android.os.Build
 import androidx.activity.compose.LocalActivity
-import androidx.core.view.WindowCompat
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 
 internal object SnapTokLayout {
-    val PagePadding = 24.dp
-    val SectionGap = 16.dp
+    val PagePadding = 20.dp
+    val SectionGap = 20.dp
+    val GroupGap = 12.dp
     val ItemGap = 8.dp
     val TouchTarget = 48.dp
+    val BottomClearance = 56.dp
+    val MaxContentWidth = 640.dp
 }
 
-private val colours = darkColorScheme(
-    primary = Color(0xFFB9F6CA), onPrimary = Color(0xFF10291B),
-    secondary = Color(0xFFC3D5BE), onSecondary = Color(0xFF263727),
-    secondaryContainer = Color(0xFF234333), onSecondaryContainer = Color(0xFFD5FADF),
-    primaryContainer = Color(0xFF234333), onPrimaryContainer = Color(0xFFD5FADF),
-    tertiary = Color(0xFFE9C497), onTertiary = Color(0xFF392509),
-    tertiaryContainer = Color(0xFF48351B), onTertiaryContainer = Color(0xFFF3D0A5),
-    background = Color(0xFF101A18), onBackground = Color(0xFFF1F3E9),
-    surface = Color(0xFF101A18), onSurface = Color(0xFFF1F3E9),
-    surfaceVariant = Color(0xFF21302B), onSurfaceVariant = Color(0xFFBAC9BF),
-    surfaceContainer = Color(0xFF1B2822), surfaceContainerHigh = Color(0xFF21302B),
-    surfaceContainerHighest = Color(0xFF293A32), surfaceContainerLow = Color(0xFF17221E),
-    outline = Color(0xFF6F8377), outlineVariant = Color(0xFF46584C),
-    error = Color(0xFFFFB4A9), onError = Color(0xFF561E17),
-    errorContainer = Color(0xFF63312B), onErrorContainer = Color(0xFFFFDAD4),
-    inverseSurface = Color(0xFFE1ECE3), inverseOnSurface = Color(0xFF2C352F), inversePrimary = Color(0xFF226344)
+/** Semantic status accents kept strictly out of primary chrome (Titanium Monochrome). */
+data class SnapTokSemanticColors(
+    val success: Color,
+    val warning: Color,
+    val hairline: Color,
+    val capsule: Color,
+    val dock: Color,
 )
-private val lightColours = lightColorScheme(
-    primary = Color(0xFF226344), onPrimary = Color.White,
-    secondary = Color(0xFF4C624F), onSecondary = Color.White,
-    primaryContainer = Color(0xFFCDEED7), onPrimaryContainer = Color(0xFF10291B),
-    secondaryContainer = Color(0xFFE5EDCB), onSecondaryContainer = Color(0xFF23301B),
-    tertiary = Color(0xFF785A36), onTertiary = Color.White,
-    tertiaryContainer = Color(0xFFF6E4C9), onTertiaryContainer = Color(0xFF4E3518),
-    background = Color(0xFFF7F8F3), onBackground = Color(0xFF19221D),
-    surface = Color(0xFFF7F8F3), onSurface = Color(0xFF19221D),
-    surfaceContainer = Color(0xFFEEF1E9), surfaceContainerLow = Color(0xFFF2F5EF),
-    surfaceContainerHigh = Color(0xFFE6ECE2), surfaceContainerHighest = Color(0xFFDDE5D9),
-    surfaceVariant = Color(0xFFE0E9DD), onSurfaceVariant = Color(0xFF49584B),
-    outline = Color(0xFF6C7D6C), outlineVariant = Color(0xFFB7C5B7),
-    error = Color(0xFFA3362A), onError = Color.White,
-    errorContainer = Color(0xFFFFDBD3), onErrorContainer = Color(0xFF651B16),
-    inverseSurface = Color(0xFF2C352F), inverseOnSurface = Color(0xFFEFF4EA), inversePrimary = Color(0xFFB9F6CA)
-)
-internal fun snapTokColours(dark: Boolean): ColorScheme = if (dark) colours else lightColours
 
-@Composable fun SnapTokTheme(mode: String = "system", content: @Composable () -> Unit) {
-    val dark = mode == "dark" || (mode == "system" && isSystemInDarkTheme())
+private val DarkSemantic = SnapTokSemanticColors(
+    success = Color(0xFF34D399),
+    warning = Color(0xFFF59E0B),
+    hairline = Color(0x17FFFFFF),
+    capsule = Color(0xEB16161C),
+    dock = Color(0xDB121216),
+)
+
+private val AmoledSemantic = SnapTokSemanticColors(
+    success = Color(0xFF34D399),
+    warning = Color(0xFFF59E0B),
+    hairline = Color(0x1AFFFFFF),
+    capsule = Color(0xF2101014),
+    dock = Color(0xE60C0C0F),
+)
+
+private val LightSemantic = SnapTokSemanticColors(
+    success = Color(0xFF065F46),
+    warning = Color(0xFFB45309),
+    hairline = Color(0x170B0B0D),
+    capsule = Color(0xF0FFFFFF),
+    dock = Color(0xE6FFFFFF),
+)
+
+internal val LocalSnapTokSemanticColors = staticCompositionLocalOf { DarkSemantic }
+
+/** Titanium Monochrome Dark (Default flagship identity). */
+private val titaniumDark = darkColorScheme(
+    primary = Color(0xFFFFFFFF),
+    onPrimary = Color(0xFF060608),
+    primaryContainer = Color(0xFF1F1F26),
+    onPrimaryContainer = Color(0xFFF5F5F7),
+    secondary = Color(0xFFD6D8E0),
+    onSecondary = Color(0xFF0D0D11),
+    secondaryContainer = Color(0xFF1C1C23),
+    onSecondaryContainer = Color(0xFFE8E9EE),
+    tertiary = Color(0xFF34D399),
+    onTertiary = Color(0xFF042016),
+    tertiaryContainer = Color(0xFF0F2D22),
+    onTertiaryContainer = Color(0xFFA7F3D0),
+    background = Color(0xFF060608),
+    onBackground = Color(0xFFF5F5F7),
+    surface = Color(0xFF060608),
+    onSurface = Color(0xFFF5F5F7),
+    surfaceVariant = Color(0xFF1A1A20),
+    onSurfaceVariant = Color(0xFFA4A6B0),
+    surfaceContainerLowest = Color(0xFF060608),
+    surfaceContainerLow = Color(0xFF0D0D10),
+    surfaceContainer = Color(0xFF111115),
+    surfaceContainerHigh = Color(0xFF1A1A20),
+    surfaceContainerHighest = Color(0xFF23232B),
+    outline = Color(0xFF4A4B56),
+    outlineVariant = Color(0xFF26262F),
+    error = Color(0xFFF87171),
+    onError = Color(0xFF2B0707),
+    errorContainer = Color(0xFF3B1315),
+    onErrorContainer = Color(0xFFFECACA),
+    inverseSurface = Color(0xFFF5F5F7),
+    inverseOnSurface = Color(0xFF0B0B0D),
+    inversePrimary = Color(0xFF0B0B0D),
+)
+
+/** Titanium Monochrome AMOLED (True OLED #000000 canvas). */
+private val titaniumAmoled = titaniumDark.copy(
+    background = Color(0xFF000000),
+    surface = Color(0xFF000000),
+    onPrimary = Color(0xFF000000),
+    surfaceContainerLowest = Color(0xFF000000),
+    surfaceContainerLow = Color(0xFF070709),
+    surfaceContainer = Color(0xFF0C0C0F),
+    surfaceContainerHigh = Color(0xFF16161B),
+    surfaceContainerHighest = Color(0xFF202027),
+    surfaceVariant = Color(0xFF16161B),
+    outlineVariant = Color(0xFF22222B),
+)
+
+/** Titanium Monochrome Light (Cool gallery alabaster + carbon ink CTA). */
+private val titaniumLight = lightColorScheme(
+    primary = Color(0xFF0B0B0D),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFFE9E9EF),
+    onPrimaryContainer = Color(0xFF0B0B0D),
+    secondary = Color(0xFF3C3E46),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFEAEAEF),
+    onSecondaryContainer = Color(0xFF1A1B1F),
+    tertiary = Color(0xFF065F46),
+    onTertiary = Color(0xFFFFFFFF),
+    tertiaryContainer = Color(0xFFD1FAE5),
+    onTertiaryContainer = Color(0xFF064E3B),
+    background = Color(0xFFF8F8FA),
+    onBackground = Color(0xFF0B0B0D),
+    surface = Color(0xFFF8F8FA),
+    onSurface = Color(0xFF0B0B0D),
+    surfaceVariant = Color(0xFFEFEFF3),
+    onSurfaceVariant = Color(0xFF53555F),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFFFFFFF),
+    surfaceContainer = Color(0xFFFFFFFF),
+    surfaceContainerHigh = Color(0xFFEFEFF3),
+    surfaceContainerHighest = Color(0xFFE5E5EB),
+    outline = Color(0xFF70727E),
+    outlineVariant = Color(0xFFDFDFE7),
+    error = Color(0xFFB91C1C),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF7F1D1D),
+    inverseSurface = Color(0xFF141418),
+    inverseOnSurface = Color(0xFFF5F5F7),
+    inversePrimary = Color(0xFFFFFFFF),
+)
+
+/** Tim Gabe Level-4 Typography: single clean sans family, 4 sizes (26, 16, 14, 12), 2 weights (600, 400), tabular digits. */
+internal val SnapTokTypography = Typography(
+    headlineLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 26.sp,
+        lineHeight = 30.sp,
+        letterSpacing = (-0.65).sp,
+        fontFeatureSettings = "tnum",
+    ),
+    headlineMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 26.sp,
+        lineHeight = 30.sp,
+        letterSpacing = (-0.65).sp,
+        fontFeatureSettings = "tnum",
+    ),
+    titleLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+        letterSpacing = (-0.16).sp,
+        fontFeatureSettings = "tnum",
+    ),
+    titleMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+        letterSpacing = (-0.16).sp,
+        fontFeatureSettings = "tnum",
+    ),
+    titleSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        letterSpacing = 0.sp,
+        fontFeatureSettings = "tnum",
+    ),
+    bodyLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        letterSpacing = 0.sp,
+        fontFeatureSettings = "tnum",
+    ),
+    bodyMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 14.sp,
+        lineHeight = 20.sp,
+        letterSpacing = 0.sp,
+        fontFeatureSettings = "tnum",
+    ),
+    bodySmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 17.sp,
+        letterSpacing = 0.1.sp,
+        fontFeatureSettings = "tnum",
+    ),
+    labelLarge = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 14.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.sp,
+        fontFeatureSettings = "tnum",
+    ),
+    labelMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.15.sp,
+        fontFeatureSettings = "tnum",
+    ),
+    labelSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.15.sp,
+        fontFeatureSettings = "tnum",
+    ),
+)
+
+internal val SnapTokShapes = Shapes(
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(22.dp),
+    extraLarge = RoundedCornerShape(28.dp),
+)
+
+internal fun snapTokColours(dark: Boolean, amoled: Boolean = false): ColorScheme = when {
+    !dark -> titaniumLight
+    amoled -> titaniumAmoled
+    else -> titaniumDark
+}
+
+@Composable
+fun SnapTokTheme(
+    mode: String = "dark",
+    dynamicColor: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val amoled = mode == "amoled"
+    val dark = amoled || mode == "dark" || (mode == "system" && isSystemInDarkTheme())
+    val context = LocalContext.current
+    val scheme = if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val dynamic = if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        if (amoled) dynamic.copy(background = Color.Black, surface = Color.Black) else dynamic
+    } else {
+        snapTokColours(dark = dark, amoled = amoled)
+    }
+    val semantics = when {
+        !dark -> LightSemantic
+        amoled -> AmoledSemantic
+        else -> DarkSemantic
+    }
     val activity = LocalActivity.current
-    SideEffect { activity?.window?.let { window -> WindowCompat.getInsetsController(window, window.decorView).apply {
-        isAppearanceLightStatusBars = !dark; isAppearanceLightNavigationBars = !dark
-    } } }
-    MaterialTheme(colorScheme = snapTokColours(dark), content = content)
+    SideEffect {
+        activity?.window?.let { window ->
+            WindowCompat.getInsetsController(window, window.decorView).apply {
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
+            }
+        }
+    }
+    CompositionLocalProvider(LocalSnapTokSemanticColors provides semantics) {
+        MaterialTheme(
+            colorScheme = scheme,
+            typography = SnapTokTypography,
+            shapes = SnapTokShapes,
+            content = content,
+        )
+    }
 }

@@ -22,5 +22,11 @@ object VideoQuality {
 data class VideoFormat(val extension: String, val height: Int, val hasVideo: Boolean, val hasAudio: Boolean, val width: Int = height) {
     val resolution: Int get() = if (width > 0) minOf(width, height) else height
 }
-data class MediaChoice(val index: Int, val title: String)
-data class AvailableQualities(val url: String, val title: String, val heights: List<Int>, val items: List<MediaChoice> = emptyList())
+data class MediaChoice(val index: Int, val title: String, val url: String = "")
+data class AvailableQualities(
+    val url: String,
+    val title: String,
+    val heights: List<Int>,
+    val items: List<MediaChoice> = emptyList(),
+    val isPlaylist: Boolean = false,
+)

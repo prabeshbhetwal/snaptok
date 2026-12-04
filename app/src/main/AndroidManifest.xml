@@ -23,14 +23,6 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.SEND" />
-                <action android:name="android.intent.action.SEND_MULTIPLE" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="video/*" />
-                <data android:mimeType="image/*" />
-                <data android:mimeType="audio/*" />
-            </intent-filter>
         </activity>
         <activity android:name=".overlay.FloatingControlActivity" android:exported="false" android:excludeFromRecents="true" android:taskAffinity="" android:theme="@style/Theme.SnapTok.Share" />
         <activity android:name=".overlay.SaveClipboardActivity" android:exported="false"
@@ -39,7 +31,7 @@
         <service android:name=".overlay.FloatingSaveService" android:exported="false"
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-enabled floating media Save button; copied-link mode or separately consented, tap-triggered TikTok Share/Copy automation. Draggable overlay with notification stop control. No continuous clipboard monitoring." />
+                android:value="User-enabled floating media Save button; copied-link mode or separately consented, tap-triggered multi-platform browser URL and Share/Copy capture. Draggable overlay with notification stop control. No continuous clipboard monitoring." />
         </service>
         <service android:name=".overlay.CurrentPostAccessibilityService" android:exported="true"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"

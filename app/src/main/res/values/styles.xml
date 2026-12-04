@@ -3,8 +3,8 @@
         <item name="android:fontFamily">sans</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
-        <item name="android:statusBarColor">#101A18</item>
-        <item name="android:navigationBarColor">#101A18</item>
+        <item name="android:statusBarColor">#060608</item>
+        <item name="android:navigationBarColor">#060608</item>
         <item name="android:windowActionModeOverlay">true</item>
     </style>
     <style name="Theme.SnapTok.Share" parent="Theme.SnapTok">

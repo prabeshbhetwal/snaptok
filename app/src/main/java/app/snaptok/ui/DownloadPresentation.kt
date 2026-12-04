@@ -1,19 +1,30 @@
 package app.snaptok.ui
 
-import app.snaptok.BuildConfig
-import app.snaptok.core.PublicPreviewPolicy
-import app.snaptok.data.DownloadJob
 import app.snaptok.data.DOWNLOAD_SIZE_LIMITS
+import app.snaptok.data.DownloadJob
 import app.snaptok.data.JobStatus
 import app.snaptok.download.RETRY_WITHOUT_MUSIC_GUIDANCE
+import java.net.URI
 
 internal enum class DownloadRecoveryAction(val label: String) {
     WITHOUT_MUSIC("Retry without music"),
-    RETRY("Retry"), CHOOSE_FOLDER("Change folder"), INCREASE_LIMIT("Increase limit"),
-    OPEN_ORIGINAL("Open original post"), DELETE_PARTIAL("Delete partial files…")
+    RETRY("Retry"),
+    CHOOSE_FOLDER("Change folder"),
+    INCREASE_LIMIT("Increase limit"),
+    OPEN_ORIGINAL("Open original post"),
+    DELETE_PARTIAL("Delete partial files…"),
 }
 
 internal data class DownloadRecovery(val action: DownloadRecoveryAction?, val message: String?)
+
+internal fun openableOriginalUrl(rawUrl: String): String? {
+    val trimmed = rawUrl.trim()
+    val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase() ?: return null
+    if (scheme != "https" && scheme != "http") return null
+    if (uri.host.isNullOrBlank()) return null
+    return trimmed
+}
 
 internal fun downloadStage(job: DownloadJob): String = when (job.status) {
     JobStatus.QUEUED -> when {
@@ -40,22 +51,19 @@ internal val MAX_RETRY_SIZE_MB = DOWNLOAD_SIZE_LIMITS.last()
 internal fun downloadRecovery(
     job: DownloadJob,
     hasPublishedOutputs: Boolean,
-    publicPreview: Boolean = BuildConfig.PUBLIC_PREVIEW
 ): DownloadRecovery {
     val message = job.error?.trim()?.takeIf { it.isNotBlank() }
-    if (job.status == JobStatus.RETRYING) return DownloadRecovery(null, message?.substringBefore(". ")?.let {
-        if (it.endsWith('.')) it else "$it."
-    })
+    if (job.status == JobStatus.RETRYING) {
+        return DownloadRecovery(
+            null,
+            message?.substringBefore(". ")?.let { if (it.endsWith('.')) it else "$it." },
+        )
+    }
     if (job.status != JobStatus.FAILED && job.status != JobStatus.CANCELLED) return DownloadRecovery(null, message)
     if (hasPublishedOutputs) return DownloadRecovery(DownloadRecoveryAction.DELETE_PARTIAL, message)
     if (job.requestKey.startsWith("export:") || job.requestKey.startsWith("import:")) return DownloadRecovery(null, message)
-    if (publicPreview) {
-        val action = if (PublicPreviewPolicy.originalPost(job.url) != null) DownloadRecoveryAction.OPEN_ORIGINAL else null
-        return DownloadRecovery(action, PublicPreviewPolicy.IMPORT_FROM_SOURCE)
-    }
     if (job.status == JobStatus.CANCELLED) return DownloadRecovery(DownloadRecoveryAction.RETRY, message)
 
-    // Older jobs persist user-facing messages. Only match recognised messages when offering a targeted fix.
     val reason = message.orEmpty()
     val soundtrackIssue = reason.endsWith(RETRY_WITHOUT_MUSIC_GUIDANCE)
     val photoSizeLimit = reason == "The photo post exceeds the chosen size limit."
@@ -64,8 +72,11 @@ internal fun downloadRecovery(
             (soundtrackIssue || reason.startsWith("This post has no accessible music.") ||
                 reason.startsWith("The photos are available, but the music could not be downloaded.") ||
                 reason.startsWith("The downloaded soundtrack has no playable audio.")) ->
-            DownloadRecovery(DownloadRecoveryAction.WITHOUT_MUSIC, if (soundtrackIssue) reason.removeSuffix(RETRY_WITHOUT_MUSIC_GUIDANCE).trimEnd()
-            else "The soundtrack is unavailable. You can retry this slideshow without music.")
+            DownloadRecovery(
+                DownloadRecoveryAction.WITHOUT_MUSIC,
+                if (soundtrackIssue) reason.removeSuffix(RETRY_WITHOUT_MUSIC_GUIDANCE).trimEnd()
+                else "The soundtrack is unavailable. You can retry this slideshow without music.",
+            )
         reason.startsWith("The media exceeds your file size limit.") ||
             reason == "The photo post and slideshow exceed the chosen size limit." || photoSizeLimit -> {
             val canIncrease = job.maxSizeMb < MAX_RETRY_SIZE_MB
@@ -83,9 +94,10 @@ internal fun downloadRecovery(
             reason.startsWith("This folder provider cannot finish files safely.") ||
             reason == "Choose a writable destination folder." ||
             (job.destinationTreeUri != null && reason.startsWith("Storage access was denied.")) ->
-            DownloadRecovery(DownloadRecoveryAction.CHOOSE_FOLDER, reason.substringBefore(". ").let {
-                if (it.endsWith('.')) it else "$it."
-            })
+            DownloadRecovery(
+                DownloadRecoveryAction.CHOOSE_FOLDER,
+                reason.substringBefore(". ").let { if (it.endsWith('.')) it else "$it." },
+            )
         reason.startsWith("This video is private, removed or unavailable.") ||
             reason.startsWith("This post requires login or is not publicly accessible.") ||
             reason.startsWith("The source blocked this request.") ||
