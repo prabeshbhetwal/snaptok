@@ -1,9 +1,9 @@
 {
-  "versionCode": 22,
-  "versionName": "1.0.0",
+  "versionCode": 23,
+  "versionName": "2.0.0",
   "minSdk": 29,
-  "size": 127298445,
-  "sha256": "c8ff6a2a7a92fe735e288293af0c1ecfcd5e151336ae9cc42f90cf416da48683",
-  "url": "https://github.com/prabeshbhetwal/snaptok/releases/download/v1.0.0-preview/SnapTok-1.0.0-build22-universal-preview.apk",
-  "releaseNotes": "The Save tab puts the link field and recent Library saves up front.\nChoose files or share them to SnapTok. Save photos as Images, Slideshow or Both.\nApp updates now show What’s new and the download size before you decide."
+  "size": 127647945,
+  "sha256": "4483bf205b8f221a424b73bcc4ca3a25ab503f3ae8305e0fdec4dae64e97ac9e",
+  "url": "https://github.com/prabeshbhetwal/snaptok/releases/download/v2.0.0-preview/SnapTok-2.0.0-build23-universal-preview.apk",
+  "releaseNotes": "Titanium Monochrome design (Dark, AMOLED, Light & optional Material You) with Living Flow motion.\n1-tap multi-platform Floating Capture over TikTok, YouTube, Instagram, X, Reddit, and browsers.\n1,000+ public HTTPS sites, playlists, parallel queue (Room v5), AES-256-GCM Cookies Vault, and two-tier Settings."
 }
