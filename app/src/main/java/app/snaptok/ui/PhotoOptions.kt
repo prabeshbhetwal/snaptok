@@ -24,9 +24,15 @@ fun PhotoOptions(
             options.photoMode,
         ) { change(options.copy(photoMode = it)) }
         Text(
-            when (scope) {
-                PhotoOptionsScope.Defaults -> "Default for shared links, the floating Save button and new downloads."
-                PhotoOptionsScope.CurrentDownload -> "Applies to this download if the link opens a photo post."
+            when {
+                options.photoMode == "images" -> when (scope) {
+                    PhotoOptionsScope.Defaults -> "Saves original images in order for shared links and new downloads."
+                    PhotoOptionsScope.CurrentDownload -> "Saves original images in order for this post."
+                }
+                else -> when (scope) {
+                    PhotoOptionsScope.Defaults -> "Combines images in order without cropping for shared links and new downloads."
+                    PhotoOptionsScope.CurrentDownload -> "Combines images in order without cropping for this post."
+                }
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -45,20 +51,9 @@ fun PhotoOptions(
             )
             SettingsToggle(
                 "Include music",
-                "Uses the post’s available sound and repeats it to fit the slideshow. If unavailable, we ask you to retry without music.",
+                "Uses the post’s sound if available; otherwise offers a retry without music.",
                 options.slideMusic,
             ) { change(options.copy(slideMusic = it)) }
-            Text(
-                "Images keep their original order and fit without cropping. The slideshow uses your chosen timing.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        } else {
-            Text(
-                "Original images are saved individually. Image files do not include music.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }

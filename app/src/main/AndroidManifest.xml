@@ -9,12 +9,16 @@
     <application android:name=".SnapTokApplication" android:label="SnapTok"
         android:icon="@drawable/ic_snaptok" android:allowBackup="false" android:fullBackupContent="@xml/backup_rules" android:dataExtractionRules="@xml/data_extraction_rules"
         android:supportsRtl="true" android:theme="@style/Theme.SnapTok"
-        android:usesCleartextTraffic="false">
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:usesCleartextTraffic="false"
+        android:enableOnBackInvokedCallback="true"
+        tools:targetApi="33">
         <activity android:name=".ui.MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
         <activity android:name=".ui.ShareActivity" android:exported="true"
             android:excludeFromRecents="true" android:taskAffinity="" android:theme="@style/Theme.SnapTok.Share">
@@ -24,10 +28,28 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
+        <activity-alias android:name=".ui.ShareOptionsAlias" android:targetActivity=".ui.ShareActivity"
+            android:enabled="false" android:exported="true" android:label="@string/share_options_alias_label">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity-alias>
         <activity android:name=".overlay.FloatingControlActivity" android:exported="false" android:excludeFromRecents="true" android:taskAffinity="" android:theme="@style/Theme.SnapTok.Share" />
         <activity android:name=".overlay.SaveClipboardActivity" android:exported="false"
-            android:excludeFromRecents="true" android:taskAffinity="" android:configChanges="orientation|screenSize"
+            android:excludeFromRecents="true" android:taskAffinity=""
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale"
             android:theme="@style/Theme.SnapTok.Share" />
+        <service android:name=".overlay.SnapTokQuickSaveTileService" android:exported="true"
+            android:icon="@drawable/ic_download"
+            android:label="@string/qs_tile_save_link_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="false" />
+        </service>
         <service android:name=".overlay.FloatingSaveService" android:exported="false"
             android:foregroundServiceType="specialUse">
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"

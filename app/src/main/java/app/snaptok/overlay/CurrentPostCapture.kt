@@ -19,11 +19,33 @@ internal object CurrentPostRules {
         "url_bar",
         "location_bar_edit_text",
         "mozac_browser_toolbar_url_view",
-        "omniboxTextInput",
+        "url_bar_title",
+        "url_edit_text",
+        "toolbar_url",
+        "omnibarTextInput",
         "url_field",
         "address_bar",
         "search_box_text",
     )
+
+    private val browserPreferredIds: Map<String, List<String>> = mapOf(
+        "com.duckduckgo.mobile.android" to listOf("omnibarTextInput", "url_bar"),
+        "com.sec.android.app.sbrowser" to listOf("location_bar_edit_text", "url_bar"),
+        "com.sec.android.app.sbrowser.beta" to listOf("location_bar_edit_text", "url_bar"),
+        "org.mozilla.firefox" to listOf("mozac_browser_toolbar_url_view", "url_bar_title", "toolbar_url", "url_edit_text"),
+        "org.mozilla.firefox_beta" to listOf("mozac_browser_toolbar_url_view", "url_bar_title", "toolbar_url", "url_edit_text"),
+        "org.mozilla.fenix" to listOf("mozac_browser_toolbar_url_view", "url_bar_title", "toolbar_url", "url_edit_text"),
+        "org.mozilla.focus" to listOf("mozac_browser_toolbar_url_view", "url_bar_title", "url_edit_text"),
+        "com.opera.browser" to listOf("url_field", "url_bar"),
+        "com.opera.gx" to listOf("url_field", "url_bar"),
+    )
+
+    fun browserUrlBarIdsFor(packageName: String?): List<String> {
+        val preferred = packageName?.let(browserPreferredIds::get).orEmpty()
+        return (preferred + browserUrlBarIds).distinct()
+    }
+
+    val systemShareSheetPackages = setOf("com.android.intentresolver", "android")
 
     val profiles: List<AppCaptureProfile> = listOf(
         AppCaptureProfile(
@@ -41,7 +63,12 @@ internal object CurrentPostRules {
         ),
         AppCaptureProfile(
             name = "TikTok",
-            packages = setOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"),
+            packages = setOf(
+                "com.zhiliaoapp.musically",
+                "com.ss.android.ugc.trill",
+                "com.zhiliaoapp.musically.go",
+                "com.ss.android.ugc.trill.go",
+            ),
             expectedHosts = setOf("www.tiktok.com", "vt.tiktok.com", "vm.tiktok.com"),
             shareLabels = setOf("share", "share video", "share post", "share photo", "share photos"),
             copyLabels = setOf("copy link"),
@@ -122,21 +149,154 @@ internal object CurrentPostRules {
 
     fun label(value: CharSequence?) = value?.toString()?.replace('\u00a0', ' ')?.trim()?.replace(Regex("\\s+"), " ")?.lowercase(Locale.ROOT).orEmpty()
 
-    // Verified on TikTok 47.1.4 / S24 Ultra: "Share video 25K shares".
-    // Keep the entire shape anchored; never match profile shares, recipients or caption fragments.
-    private val countedShare = Regex("share (?:video|post|photos?|reel|short) [0-9]+(?:[.,][0-9]+)*[kmb]? shares?")
+    private data class LocaleSelectors(
+        val shareLabels: Set<String>,
+        val copyLabels: Set<String>,
+        val systemSheetCopyLabels: Set<String> = copyLabels,
+        val countedShare: Regex? = null,
+    )
 
-    fun isShare(value: CharSequence?, profile: AppCaptureProfile? = null): Boolean {
-        val label = label(value)
-        val allowed = profile?.shareLabels?.takeIf { it.isNotEmpty() }
-            ?: setOf("share", "share video", "share post", "share photo", "share photos")
-        return label in allowed || countedShare.matches(label)
+    // Verified on TikTok 47.1.4 / S24 Ultra: "Share video 25K shares".
+    // Keep every grammar anchored (^...$); never match profile shares, live streams, recipients or captions.
+    private val englishCountedShare = Regex(
+        "^share(?: (?:video|post|photos?|reel|short|tweet|clip|pin))?(?:\\s*[,·•.:]\\s*|\\s+)\\(?[0-9]+(?:[.,][0-9]+)*[kmbt]?\\)?(?: shares?)?$",
+    )
+
+    private val localeSelectors: Map<String, LocaleSelectors> = mapOf(
+        "en" to LocaleSelectors(
+            shareLabels = setOf("share", "share video", "share post", "share photo", "share photos"),
+            copyLabels = setOf("copy link", "copy url", "copy link to post"),
+            systemSheetCopyLabels = setOf("copy", "copy link", "copy url"),
+            countedShare = englishCountedShare,
+        ),
+        "es" to LocaleSelectors(
+            shareLabels = setOf("compartir", "compartir video", "compartir vídeo", "compartir publicación", "compartir foto", "compartir fotos", "compartir reel", "compartir short"),
+            copyLabels = setOf("copiar enlace", "copiar vínculo", "copiar link", "copiar enlace de la publicación"),
+            systemSheetCopyLabels = setOf("copiar", "copiar enlace", "copiar vínculo", "copiar link"),
+            countedShare = Regex("^compartir(?: (?:video|vídeo|publicación|fotos?|reel|short))?(?:\\s*[,·•.:]\\s*|\\s+)\\(?[0-9]+(?:[.,][0-9]+)*(?:\\s*mil|[kmbt])?\\)?(?: veces compartido)?$"),
+        ),
+        "fr" to LocaleSelectors(
+            shareLabels = setOf("partager", "partager la vidéo", "partager une vidéo", "partager la publication", "partager la photo", "partager les photos", "partager le reel"),
+            copyLabels = setOf("copier le lien", "copier le lien vers la publication"),
+            systemSheetCopyLabels = setOf("copier", "copier le lien"),
+            countedShare = Regex("^partager(?: (?:la vidéo|une vidéo|vidéo|la publication|publication|la photo|les photos|le reel))?(?:\\s*[,·•.:]\\s*|\\s+)\\(?[0-9]+(?:[.,\\s][0-9]+)*[kmbt]?\\)?(?: partages?)?$"),
+        ),
+        "de" to LocaleSelectors(
+            shareLabels = setOf("teilen", "video teilen", "beitrag teilen", "foto teilen", "fotos teilen", "reel teilen"),
+            copyLabels = setOf("link kopieren", "link zum beitrag kopieren"),
+            systemSheetCopyLabels = setOf("kopieren", "link kopieren"),
+            countedShare = Regex("^(?:(?:video|beitrag|fotos?|reel) )?teilen(?:\\s*[,·•.:]\\s*|\\s+)\\(?[0-9]+(?:[.,][0-9]+)*(?:\\s*tsd\\.?|[kmbt])?\\)?(?: mal geteilt)?$"),
+        ),
+        "pt" to LocaleSelectors(
+            shareLabels = setOf("compartilhar", "compartilhar vídeo", "compartilhar video", "compartilhar publicação", "compartilhar foto", "compartilhar fotos", "compartilhar reel"),
+            copyLabels = setOf("copiar link", "copiar endereço", "copiar link da publicação"),
+            systemSheetCopyLabels = setOf("copiar", "copiar link"),
+            countedShare = Regex("^compartilhar(?: (?:vídeo|video|publicação|fotos?|reel))?(?:\\s*[,·•.:]\\s*|\\s+)\\(?[0-9]+(?:[.,][0-9]+)*(?:\\s*mil|[kmbt])?\\)?(?: compartilhamentos?)?$"),
+        ),
+        "it" to LocaleSelectors(
+            shareLabels = setOf("condividi", "condividi video", "condividi post", "condividi foto", "condividi reel"),
+            copyLabels = setOf("copia link", "copia il link"),
+            systemSheetCopyLabels = setOf("copia", "copia link", "copia il link"),
+            countedShare = Regex("^condividi(?: (?:video|post|foto|reel))?(?:\\s*[,·•.:]\\s*|\\s+)\\(?[0-9]+(?:[.,][0-9]+)*[kmbt]?\\)?(?: condivisioni?)?$"),
+        ),
+        "id" to LocaleSelectors(
+            shareLabels = setOf("bagikan", "bagikan video", "bagikan postingan", "bagikan foto"),
+            copyLabels = setOf("salin tautan", "salin link"),
+            systemSheetCopyLabels = setOf("salin", "salin tautan", "salin link"),
+            countedShare = Regex("^bagikan(?: (?:video|postingan|foto))?(?:\\s*[,·•.:]\\s*|\\s+)\\(?[0-9]+(?:[.,][0-9]+)*(?:\\s*(?:rb|jt)|[kmbt])?\\)?$"),
+        ),
+        "tr" to LocaleSelectors(
+            shareLabels = setOf("paylaş", "videoyu paylaş", "gönderiyi paylaş", "fotoğrafı paylaş"),
+            copyLabels = setOf("bağlantıyı kopyala", "linki kopyala"),
+            systemSheetCopyLabels = setOf("kopyala", "bağlantıyı kopyala", "linki kopyala"),
+            countedShare = Regex("^(?:(?:videoyu|gönderiyi|fotoğrafı) )?paylaş(?:\\s*[,·•.:]\\s*|\\s+)\\(?[0-9]+(?:[.,][0-9]+)*(?:\\s*b|[kmbt])?\\)?$"),
+        ),
+        "ru" to LocaleSelectors(
+            shareLabels = setOf("поделиться", "поделиться видео", "поделиться публикацией", "поделиться постом"),
+            copyLabels = setOf("скопировать ссылку", "копировать ссылку"),
+            systemSheetCopyLabels = setOf("копировать", "скопировать", "скопировать ссылку", "копировать ссылку"),
+            countedShare = Regex("^поделиться(?: (?:видео|публикацией|постом))?(?:\\s*[,·•.:]\\s*|\\s+)\\(?[0-9]+(?:[.,][0-9]+)*(?:\\s*(?:тыс\\.?|млн)|[kmbt])?\\)?$"),
+        ),
+        "ja" to LocaleSelectors(
+            shareLabels = setOf("シェア", "共有", "動画をシェア", "動画を共有", "投稿をシェア", "投稿を共有"),
+            copyLabels = setOf("リンクをコピー", "urlをコピー"),
+            systemSheetCopyLabels = setOf("コピー", "リンクをコピー", "urlをコピー"),
+            countedShare = Regex("^(?:(?:動画|投稿)を?)?(?:シェア|共有)(?:\\s*[,·•.:、]\\s*|\\s*)[0-9]+(?:[.,][0-9]+)*[km万億]?$"),
+        ),
+        "ko" to LocaleSelectors(
+            shareLabels = setOf("공유", "공유하기", "동영상 공유", "게시물 공유"),
+            copyLabels = setOf("링크 복사", "url 복사"),
+            systemSheetCopyLabels = setOf("복사", "링크 복사", "url 복사"),
+            countedShare = Regex("^(?:(?:동영상|게시물) )?공유(?:하기)?(?:\\s*[,·•.:]\\s*|\\s+)[0-9]+(?:[.,][0-9]+)*[km만억]?$"),
+        ),
+        "zh" to LocaleSelectors(
+            shareLabels = setOf("分享", "转发", "轉發", "分享视频", "分享影片", "分享帖子", "分享貼文"),
+            copyLabels = setOf("复制链接", "複製連結", "复制网址", "複製網址"),
+            systemSheetCopyLabels = setOf("复制", "複製", "复制链接", "複製連結"),
+            countedShare = Regex("^(?:分享|转发|轉發)(?:视频|影片|帖子|貼文)?(?:\\s*[,·•.:、]\\s*|\\s*)[0-9]+(?:[.,][0-9]+)*[km万萬亿億]?$"),
+        ),
+        "ar" to LocaleSelectors(
+            shareLabels = setOf("مشاركة", "مشاركة الفيديو", "مشاركة المنشور"),
+            copyLabels = setOf("نسخ الرابط"),
+            systemSheetCopyLabels = setOf("نسخ", "نسخ الرابط"),
+        ),
+        "hi" to LocaleSelectors(
+            shareLabels = setOf("शेयर करें", "शेयर", "वीडियो शेयर करें", "पोस्ट शेयर करें"),
+            copyLabels = setOf("लिंक कॉपी करें"),
+            systemSheetCopyLabels = setOf("कॉपी करें", "लिंक कॉपी करें"),
+        ),
+        "vi" to LocaleSelectors(
+            shareLabels = setOf("chia sẻ", "chia sẻ video", "chia sẻ bài viết"),
+            copyLabels = setOf("sao chép liên kết", "sao chép đường dẫn"),
+            systemSheetCopyLabels = setOf("sao chép", "sao chép liên kết", "sao chép đường dẫn"),
+        ),
+    )
+
+    val supportedLanguages: Set<String> = localeSelectors.keys
+
+    private fun activeLocaleSelectors(language: String): List<LocaleSelectors> {
+        val code = language.lowercase(Locale.ROOT).substringBefore('-').substringBefore('_')
+        val primary = localeSelectors[code]
+        val english = localeSelectors.getValue("en")
+        return if (primary != null && code != "en") listOf(primary, english) else listOf(english)
     }
 
-    fun isCopy(value: CharSequence?, profile: AppCaptureProfile? = null): Boolean {
+    fun isShare(
+        value: CharSequence?,
+        profile: AppCaptureProfile? = null,
+        language: String = Locale.getDefault().language,
+    ): Boolean {
         val label = label(value)
-        val allowed = profile?.copyLabels?.takeIf { it.isNotEmpty() } ?: setOf("copy link")
-        return label in allowed
+        if (label.isEmpty()) return false
+        val profileAllowed = profile?.shareLabels?.takeIf { it.isNotEmpty() }
+            ?: setOf("share", "share video", "share post", "share photo", "share photos")
+        if (label in profileAllowed) return true
+        return activeLocaleSelectors(language).any { sel ->
+            label in sel.shareLabels || (sel.countedShare?.matches(label) == true)
+        }
+    }
+
+    fun isCopy(
+        value: CharSequence?,
+        profile: AppCaptureProfile? = null,
+        language: String = Locale.getDefault().language,
+    ): Boolean {
+        val label = label(value)
+        if (label.isEmpty()) return false
+        val profileAllowed = profile?.copyLabels?.takeIf { it.isNotEmpty() } ?: setOf("copy link")
+        if (label in profileAllowed) return true
+        val code = language.lowercase(Locale.ROOT).substringBefore('-').substringBefore('_')
+        val localized = localeSelectors[code]
+        return localized != null && code != "en" && label in localized.copyLabels
+    }
+
+    fun isSystemShareSheetCopy(
+        value: CharSequence?,
+        language: String = Locale.getDefault().language,
+    ): Boolean {
+        val label = label(value)
+        if (label.isEmpty()) return false
+        return activeLocaleSelectors(language).any { label in it.systemSheetCopyLabels }
     }
 
     /** Extracts a valid public URL from a browser address bar string (adding https:// if omitted by Chrome/Samsung). */
@@ -205,8 +365,40 @@ internal class CaptureTicketStore {
     @Synchronized fun clear() { ticket = null }
 }
 
+internal enum class CaptureFailureReason {
+    CONSENT_REQUIRED,
+    UNSUPPORTED_APP,
+    ADDRESS_BAR_HIDDEN,
+    NO_BROWSER_URL,
+    TREE_TRUNCATED,
+    AMBIGUOUS_CONTROLS,
+    LOCALE_UNSUPPORTED,
+    SHARE_NOT_FOUND,
+    COPY_NOT_FOUND,
+    APP_SWITCHED,
+    CLIPBOARD_TIMEOUT,
+    INTERRUPTED,
+}
+
+/** Privacy-safe structured diagnostic only: never retains screen text, captions, or URLs. */
+internal data class CaptureDiagnostic(
+    val reason: CaptureFailureReason,
+    val appName: String? = null,
+    val guidance: String,
+    val timestamp: Long = System.currentTimeMillis(),
+)
+
 internal object CurrentPostCapture {
     const val EXTRA_TOKEN = "currentPostCaptureToken"
     val tickets = CaptureTicketStore()
     val busy = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val lastDiagnostic = kotlinx.coroutines.flow.MutableStateFlow<CaptureDiagnostic?>(null)
+
+    fun recordFailure(reason: CaptureFailureReason, appName: String?, guidance: String) {
+        lastDiagnostic.value = CaptureDiagnostic(reason, appName, guidance)
+    }
+
+    fun clearDiagnostic() {
+        lastDiagnostic.value = null
+    }
 }

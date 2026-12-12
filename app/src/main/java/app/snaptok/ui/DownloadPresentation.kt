@@ -1,16 +1,94 @@
 package app.snaptok.ui
 
+import app.snaptok.core.VideoLink
+import app.snaptok.core.VideoQuality
+import app.snaptok.core.usesPhotoPostRoute
 import app.snaptok.data.DOWNLOAD_SIZE_LIMITS
 import app.snaptok.data.DownloadJob
+import app.snaptok.data.DownloadOptions
 import app.snaptok.data.JobStatus
+import app.snaptok.data.outputs
 import app.snaptok.download.RETRY_WITHOUT_MUSIC_GUIDANCE
 import java.net.URI
+
+internal fun formatSizeLimitMb(mb: Int): String =
+    if (mb >= 1024 && mb % 1024 == 0) "${mb / 1024} GB" else "$mb MB"
+
+internal fun platformDisplayName(platform: String, forSettings: Boolean = false): String =
+    if (platform == "Other HTTPS") {
+        if (forSettings) "Other websites" else "Web"
+    } else {
+        platform
+    }
+
+internal fun parseTimestampSeconds(raw: String): Long? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val seconds = if (':' in trimmed) {
+        val parts = trimmed.split(':')
+        if (parts.size !in 2..3 || parts.any { it.isBlank() || it.any { c -> !c.isDigit() } }) return null
+        val nums = parts.map { it.toLongOrNull() ?: return null }
+        when (nums.size) {
+            2 -> {
+                val (m, s) = nums
+                if (s >= 60L) return null
+                m * 60L + s
+            }
+            3 -> {
+                val (h, m, s) = nums
+                if (m >= 60L || s >= 60L) return null
+                h * 3600L + m * 60L + s
+            }
+            else -> return null
+        }
+    } else {
+        trimmed.toLongOrNull() ?: return null
+    }
+    return seconds.takeIf { it in 0L..86_400L }
+}
+
+internal fun formatDurationClock(totalSeconds: Long): String {
+    val safe = totalSeconds.coerceAtLeast(0L)
+    val h = safe / 3600L
+    val m = (safe % 3600L) / 60L
+    val s = safe % 60L
+    val sec = s.toString().padStart(2, '0')
+    return if (h > 0L) "$h:${m.toString().padStart(2, '0')}:$sec" else "$m:$sec"
+}
+
+internal fun currentDefaultsDiffer(job: DownloadJob, current: DownloadOptions): Boolean {
+    val resolvedFolder = if (job.audioOnly && current.destinationTreeUri == null) {
+        "Music · Music/SnapTok"
+    } else {
+        current.destinationLabel
+    }
+    return job.qualityHeight != current.qualityHeight ||
+        job.destinationTreeUri != current.destinationTreeUri ||
+        job.destinationLabel != resolvedFolder ||
+        job.unmetered != current.unmetered ||
+        job.charging != current.charging ||
+        job.maxSizeMb != current.maxSizeMb ||
+        job.photoMode != current.photoMode ||
+        job.slideSeconds != current.slideSeconds ||
+        job.slideMusic != current.slideMusic ||
+        job.container != current.container ||
+        job.audioFormat != current.audioFormat ||
+        job.subfolderMode != current.subfolderMode ||
+        job.filenameTemplate != current.filenameTemplate ||
+        job.embedMetadata != current.embedMetadata ||
+        job.downloadSubtitles != current.downloadSubtitles ||
+        job.useCookies != current.useCookies ||
+        job.customArgs.trim() != current.customArgs.trim()
+}
 
 internal enum class DownloadRecoveryAction(val label: String) {
     WITHOUT_MUSIC("Retry without music"),
     RETRY("Retry"),
     CHOOSE_FOLDER("Change folder"),
     INCREASE_LIMIT("Increase limit"),
+    UPDATE_ENGINE("Update engine & retry"),
+    SIGN_IN_COOKIES("Sign in with cookies"),
+    EDIT_FLAGS("Edit custom flags"),
     OPEN_ORIGINAL("Open original post"),
     DELETE_PARTIAL("Delete partial files…"),
 }
@@ -28,9 +106,9 @@ internal fun openableOriginalUrl(rawUrl: String): String? {
 
 internal fun downloadStage(job: DownloadJob): String = when (job.status) {
     JobStatus.QUEUED -> when {
-        job.charging && job.unmetered -> "Queued · unmetered network and charging required"
-        job.charging -> "Queued · charging required"
-        job.unmetered -> "Queued · unmetered network required"
+        job.charging && job.unmetered -> "Queued · waiting for Wi-Fi and charging"
+        job.charging -> "Queued · waiting for charging"
+        job.unmetered -> "Queued · waiting for Wi-Fi"
         else -> "Queued"
     }
     JobStatus.DOWNLOADING -> when {
@@ -45,6 +123,99 @@ internal fun downloadStage(job: DownloadJob): String = when (job.status) {
 
 internal fun activeDownload(job: DownloadJob) =
     job.status in listOf(JobStatus.QUEUED, JobStatus.DOWNLOADING, JobStatus.SAVING, JobStatus.RETRYING)
+
+internal fun capsuleSubtitle(job: DownloadJob): String = when {
+    job.status == JobStatus.SAVED -> "Saved"
+    job.status == JobStatus.DOWNLOADING && job.progress in 1..99 -> "${job.progress}%"
+    else -> downloadStage(job)
+}
+
+internal fun jobMediaType(job: DownloadJob): String = when {
+    job.outputs().any { it.mimeType.startsWith("image/") } -> "Photos"
+    job.audioOnly -> "Audio"
+    else -> "Video"
+}
+
+internal fun saveCtaLabel(
+    busy: Boolean,
+    audio: Boolean,
+    batch: Boolean,
+    batchLinkCount: Int = 0,
+    isPlaylist: Boolean = false,
+    selectedCount: Int = 1,
+    photoOnlyRoute: Boolean = false,
+): String {
+    if (busy) return "Adding to queue…"
+    val effectiveAudio = audio && !photoOnlyRoute
+    if (batch) {
+        if (batchLinkCount <= 0) return if (effectiveAudio) "Download audio batch" else "Download batch"
+        return if (effectiveAudio) {
+            "Download $batchLinkCount audio ${if (batchLinkCount == 1) "track" else "tracks"}"
+        } else {
+            "Download $batchLinkCount ${if (batchLinkCount == 1) "link" else "links"}"
+        }
+    }
+    if (isPlaylist && selectedCount > 0) {
+        return if (effectiveAudio) {
+            "Download $selectedCount audio ${if (selectedCount == 1) "track" else "tracks"}"
+        } else {
+            "Download $selectedCount ${if (selectedCount == 1) "item" else "items"}"
+        }
+    }
+    if (selectedCount > 1) {
+        return if (effectiveAudio) {
+            "Download $selectedCount audio tracks"
+        } else {
+            "Download $selectedCount videos"
+        }
+    }
+    if (effectiveAudio) return "Download audio"
+    return "Download post"
+}
+
+internal fun activeSaveOverrideBadges(
+    batch: Boolean,
+    audio: Boolean,
+    photoOnlyRoute: Boolean,
+    qualityOverride: Int?,
+    photoOverrideMode: String?,
+): List<String> = buildList {
+    val effectiveAudio = audio && !photoOnlyRoute
+    if (batch) add("Batch")
+    if (effectiveAudio) add("Audio")
+    if (!effectiveAudio && qualityOverride != null && !(photoOnlyRoute && photoOverrideMode == "images")) {
+        add(VideoQuality.label(qualityOverride))
+    }
+    if (!effectiveAudio && !batch && photoOverrideMode != null) {
+        add(
+            when (photoOverrideMode) {
+                "slideshow" -> "Slideshow"
+                "both" -> "Photos + slideshow"
+                else -> "Photos"
+            },
+        )
+    }
+}
+
+internal fun shareUrlSummary(url: String): String? {
+    val uri = runCatching { URI(url) }.getOrNull() ?: return null
+    val path = uri.rawPath.orEmpty().trimEnd('/')
+    val handle = Regex("/(@[A-Za-z0-9_][A-Za-z0-9._-]*)").find(path)?.groupValues?.get(1)
+    val kind = when {
+        VideoLink.isPlaylistUrl(url) -> "Playlist"
+        usesPhotoPostRoute(url) -> "Photo post"
+        "/reel/" in path || "/reels/" in path -> "Reel"
+        "/shorts/" in path -> "Short"
+        "/p/" in path && uri.host?.contains("instagram.com") == true -> "Post"
+        else -> null
+    }
+    return listOfNotNull(handle, kind).joinToString(" · ").ifBlank {
+        uri.host?.removePrefix("www.")?.let { host ->
+            val tail = path.removePrefix("/").take(26)
+            if (tail.isBlank()) host else "$host/$tail"
+        }
+    }
+}
 
 internal val MAX_RETRY_SIZE_MB = DOWNLOAD_SIZE_LIMITS.last()
 
@@ -83,8 +254,8 @@ internal fun downloadRecovery(
             val action = if (canIncrease) DownloadRecoveryAction.INCREASE_LIMIT else DownloadRecoveryAction.OPEN_ORIGINAL
             val detail = when {
                 photoSizeLimit -> "The photo post reached a download size limit."
-                canIncrease -> "The media exceeds this download’s ${job.maxSizeMb} MB limit."
-                else -> "The media exceeds SnapTok’s $MAX_RETRY_SIZE_MB MB limit."
+                canIncrease -> "The media exceeds this download’s ${formatSizeLimitMb(job.maxSizeMb)} limit."
+                else -> "The media exceeds SnapTok’s ${formatSizeLimitMb(MAX_RETRY_SIZE_MB)} limit."
             }
             DownloadRecovery(action, detail)
         }
@@ -98,8 +269,15 @@ internal fun downloadRecovery(
                 DownloadRecoveryAction.CHOOSE_FOLDER,
                 reason.substringBefore(". ").let { if (it.endsWith('.')) it else "$it." },
             )
+        reason.startsWith("The source could not provide the video. Try updating the download engine") ->
+            DownloadRecovery(DownloadRecoveryAction.UPDATE_ENGINE, message)
+        reason.startsWith("This post requires login or is not publicly accessible.") ||
+            reason.startsWith("The Cookies Vault encryption key was reset") ||
+            reason.startsWith("The Cookies Vault could not be read.") ->
+            DownloadRecovery(DownloadRecoveryAction.SIGN_IN_COOKIES, message)
+        reason.startsWith("Custom extractor flags were rejected") ->
+            DownloadRecovery(DownloadRecoveryAction.EDIT_FLAGS, message)
         reason.startsWith("This video is private, removed or unavailable.") ||
-            reason.startsWith("This post requires login or is not publicly accessible.") ||
             reason.startsWith("The source blocked this request.") ||
             reason.startsWith("The source is limiting requests.") ||
             reason.startsWith("This post has no supported video or TikTok photo album.") ||
@@ -109,6 +287,7 @@ internal fun downloadRecovery(
             DownloadRecovery(DownloadRecoveryAction.OPEN_ORIGINAL, message)
         reason.startsWith("The source is temporarily unavailable.") ||
             reason.startsWith("The download was interrupted.") ||
+            reason.startsWith("A secure HTTPS connection could not be verified.") ||
             reason.startsWith("Could not save the video. Check free storage,") ->
             DownloadRecovery(DownloadRecoveryAction.RETRY, message)
         else -> DownloadRecovery(null, message)

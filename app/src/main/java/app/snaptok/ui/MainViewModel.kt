@@ -6,13 +6,17 @@ import android.net.Uri
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.snaptok.BuildConfig
 import app.snaptok.SnapTokApplication
 import app.snaptok.core.AvailableQualities
+import app.snaptok.core.DownloadDiagnostics
+import app.snaptok.core.FailurePolicy
 import app.snaptok.core.VideoLink
 import app.snaptok.core.VideoQuality
 import app.snaptok.core.canContainPhotoPost
 import app.snaptok.core.parseBatch
 import app.snaptok.core.skippedNote
+import app.snaptok.core.videoPlatform
 import app.snaptok.data.*
 import app.snaptok.download.*
 import app.snaptok.security.CookieVault
@@ -23,6 +27,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
@@ -42,6 +47,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun observeDownload(id: String): Flow<DownloadJob?> = container.dao.observe(id).distinctUntilChanged()
     val preferences = container.preferences.state
     val platformPresets = container.preferences.platformPresets
+    fun optionsForUrl(url: String): DownloadOptions = container.preferences.optionsFor(url)
     val isLowRamDevice: Boolean = container.isLowRamDevice
     val entitlements = container.entitlements
 
@@ -66,12 +72,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val inspecting = MutableStateFlow(false)
     val qualities = MutableStateFlow<AvailableQualities?>(null)
     val engineVersion = MutableStateFlow(container.engine.version())
+    val engineStale = MutableStateFlow(container.engine.isStale())
+    val engineAgeDays = MutableStateFlow(container.engine.engineAgeDays())
+    val caRootCount = MutableStateFlow(container.engine.caRootCount())
     private var inspection: Job? = null
     val page = MutableStateFlow(0)
     val player = MutableStateFlow<DownloadJob?>(null)
     private var openingPlayback: Job? = null
     val storage = MutableStateFlow<StorageSummary?>(null)
     val exporting = MutableStateFlow(false)
+    val exportProgress = MutableStateFlow<Int?>(null)
+    val recentCompletedJobId = MutableStateFlow<String?>(null)
+    private var clearCompletedTask: Job? = null
+
+    fun dismissRecentCompletion() {
+        clearCompletedTask?.cancel()
+        recentCompletedJobId.value = null
+    }
 
     fun openJob(id: String) {
         openingPlayback?.cancel()
@@ -95,10 +112,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun favourite(job: DownloadJob) = viewModelScope.launch { container.dao.favourite(job.id, !job.favourite) }
     fun collection(job: DownloadJob, name: String) = viewModelScope.launch { container.dao.collection(job.id, name.trim().take(60)) }
 
+    fun setCollectionBulk(ids: Collection<String>, name: String) = viewModelScope.launch {
+        val list = ids.distinct()
+        if (list.isEmpty()) return@launch
+        val clean = name.trim().take(60)
+        container.dao.setCollectionForIds(list, clean)
+        val unit = if (list.size == 1) "item" else "items"
+        message(if (clean.isBlank()) "Removed ${list.size} $unit from collection" else "Added ${list.size} $unit to $clean")
+    }
+
+    fun setFavouriteBulk(ids: Collection<String>, favourite: Boolean) = viewModelScope.launch {
+        val list = ids.distinct()
+        if (list.isEmpty()) return@launch
+        container.dao.setFavouriteForIds(list, favourite)
+        val unit = if (list.size == 1) "item" else "items"
+        message(if (favourite) "Favourited ${list.size} $unit" else "Removed ${list.size} $unit from favourites")
+    }
+
+    fun renameCollection(oldName: String, newName: String) = viewModelScope.launch {
+        val oldClean = oldName.trim()
+        val newClean = newName.trim().take(60)
+        if (oldClean.isBlank() || newClean.isBlank() || oldClean == newClean) return@launch
+        val updated = container.dao.renameCollection(oldClean, newClean)
+        if (updated > 0) message("Renamed collection to $newClean")
+    }
+
+    fun deleteCollection(name: String) = viewModelScope.launch {
+        val clean = name.trim()
+        if (clean.isBlank()) return@launch
+        val updated = container.dao.clearCollection(clean)
+        if (updated > 0) message("Removed collection \"$clean\". Saved files kept.")
+    }
+
+    fun deleteFilesBulk(targets: List<DownloadJob>) = viewModelScope.launch {
+        val finished = targets.filter { it.status in listOf(JobStatus.SAVED, JobStatus.FAILED, JobStatus.CANCELLED) }
+        if (finished.isEmpty()) {
+            message("Only finished downloads can be deleted.")
+            return@launch
+        }
+        var deleted = 0
+        var failed = 0
+        try {
+            val storageManager = StorageManager(getApplication(), container.dao)
+            container.publication.withLock {
+                withContext(NonCancellable) {
+                    for (job in finished) {
+                        val outputs = job.outputs()
+                        val outcome = runCatching {
+                            if (outputs.isNotEmpty()) {
+                                storageManager.delete(job)
+                                outputs.forEach { SavedMediaCache.evict(it.uri) }
+                            } else {
+                                container.dao.removeFinished(job.id)
+                            }
+                            SavedMediaCache.evict(job.mediaUri)
+                        }
+                        if (outcome.isSuccess) deleted++ else failed++
+                    }
+                }
+            }
+            refreshStorage()
+            message(
+                when {
+                    failed == 0 && deleted == 1 -> "1 item deleted"
+                    failed == 0 -> "$deleted items deleted"
+                    deleted > 0 -> "Deleted $deleted items; $failed could not be removed."
+                    else -> "Could not delete selected files. Check folder access."
+                },
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            message("Could not delete selected files. Check folder access.")
+        }
+    }
+
     fun savePlatform(platform: String, enabled: Boolean) = viewModelScope.launch {
+        val label = platformDisplayName(platform, forSettings = true)
         try {
             container.preferences.savePlatform(platform, enabled)
-            message(if (enabled) "Current quality and folder saved for $platform" else "$platform uses global defaults")
+            message(if (enabled) "Current quality and folder saved for $label" else "$label uses app defaults")
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -107,40 +200,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setPlatformQuality(platform: String, height: Int) = viewModelScope.launch {
+        val label = platformDisplayName(platform, forSettings = true)
         try {
             require(height in VideoQuality.defaults)
             container.preferences.updatePlatform(platform) { it.copy(qualityHeight = height) }
-            message("Quality updated for $platform")
+            message("Quality updated for $label")
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
-            message("Could not save quality for $platform.")
+            message("Could not save quality for $label.")
         }
     }
 
     fun setPlatformFolder(platform: String, uri: Uri?) = viewModelScope.launch {
+        val display = platformDisplayName(platform, forSettings = true)
         try {
             val label = if (uri == null) DEFAULT_DESTINATION else validateFolder(uri)
             container.preferences.updatePlatform(platform) { it.copy(destinationTreeUri = uri?.toString(), destinationLabel = label) }
-            message("New $platform downloads will save to $label")
+            message("New $display downloads will save to $label")
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
-            message("Could not save that folder for $platform. Choose a writable folder.")
+            message("Could not save that folder for $display. Choose a writable folder.")
         }
     }
 
     fun refreshStorage() = viewModelScope.launch { storage.value = StorageManager(getApplication(), container.dao).summary() }
 
     fun cleanCache() = viewModelScope.launch {
-        val bytes = container.queue.cleanTemporaryFiles(File(getApplication<Application>().cacheDir, "staging"))
-        message("Cleared ${android.text.format.Formatter.formatFileSize(getApplication(), bytes)} of inactive temporary files")
+        val cacheDir = getApplication<Application>().cacheDir
+        val stagingBytes = container.queue.cleanTemporaryFiles(File(cacheDir, "staging"))
+        val exportBytes = if (!exporting.value) {
+            withContext(Dispatchers.IO) { StorageManager.cleanOrphanedExports(cacheDir) }
+        } else 0L
+        message("Cleared ${android.text.format.Formatter.formatFileSize(getApplication(), stagingBytes + exportBytes)} of inactive temporary files")
         refreshStorage()
     }
 
     fun deleteFile(job: DownloadJob) = viewModelScope.launch {
         try {
+            val uris = job.outputs().map { it.uri } + listOfNotNull(job.mediaUri)
             container.publication.withLock { withContext(NonCancellable) { StorageManager(getApplication(), container.dao).delete(job) } }
+            uris.forEach(SavedMediaCache::evict)
             message("File deleted")
             refreshStorage()
         } catch (e: CancellationException) {
@@ -153,6 +254,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun exportMedia(job: DownloadJob, startSeconds: Long, endSeconds: Long?, audio: Boolean) = viewModelScope.launch {
         if (exporting.value) return@launch
         exporting.value = true
+        exportProgress.value = null
         val id = UUID.randomUUID().toString()
         val file = File(getApplication<Application>().cacheDir, "export-$id.${if (audio) "m4a" else "mp4"}")
         try {
@@ -164,6 +266,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 Math.multiplyExact(startSeconds, 1000L),
                 endSeconds?.let { Math.multiplyExact(it, 1000L) },
                 audio,
+                onProgress = { pct -> exportProgress.value = pct },
             )
             val newJob = job.exportCopy(id, audio)
             container.publication.withLock {
@@ -180,6 +283,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             message("Could not export this media. Check the time range and that an audio track exists.")
         } finally {
             withContext(NonCancellable + Dispatchers.IO) { file.delete() }
+            exportProgress.value = null
             exporting.value = false
         }
     }
@@ -272,7 +376,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            message(e.message ?: "Could not queue these links")
+            val safeMessage = if (e is IllegalArgumentException) {
+                e.message ?: "Could not queue these links"
+            } else {
+                FailurePolicy.classify(e, container.engine.isStale()).message
+            }
+            message(safeMessage)
         } finally {
             busy.value = false
         }
@@ -286,6 +395,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 previous = current.associate { it.id to it.status }
                 if (old != null) current.forEach { job ->
                     if (!job.requestKey.startsWith("import:") && old[job.id] != job.status && job.status in listOf(JobStatus.SAVED, JobStatus.FAILED)) {
+                        if (job.status == JobStatus.SAVED) {
+                            recentCompletedJobId.value = job.id
+                            clearCompletedTask?.cancel()
+                            clearCompletedTask = viewModelScope.launch {
+                                delay(90_000L)
+                                if (recentCompletedJobId.value == job.id) recentCompletedJobId.value = null
+                            }
+                        }
                         message(if (job.status == JobStatus.SAVED) "Download complete · ${job.destinationLabel}" else job.error ?: "Download failed")
                     }
                 }
@@ -331,11 +448,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     useCookies = settings.options.useCookies,
                 )
             } catch (_: TimeoutCancellationException) {
-                message("Checking formats timed out. You can still try Best available.")
+                message("Checking formats timed out. You can still download in Best available.")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message(if (e is IllegalArgumentException) e.message.orEmpty() else "Could not check available formats. You can still try Best available.")
+                message(if (e is IllegalArgumentException) e.message.orEmpty() else "Could not check available formats. You can still download in Best available.")
             } finally {
                 inspecting.value = false
             }
@@ -361,7 +478,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val result = CustomArgsPolicy.parse(raw)
         if (result is CustomArgsPolicy.Result.Valid) {
             changeSettings { it.copy(options = it.options.copy(customArgs = raw.trim())) }
-            notify(if (raw.isBlank()) "Custom yt-dlp flags cleared" else "Custom yt-dlp flags saved")
+            notify(if (raw.isBlank()) "Custom extractor flags cleared" else "Custom extractor flags saved")
         }
         return result
     }
@@ -388,11 +505,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val summary = container.cookieVault.importCookies(content)
             cookieState.value = summary
             changeSettings { it.copy(options = it.options.copy(useCookies = true)) }
-            message("Encrypted ${summary.cookieCount} cookies across ${summary.domainCount} domains")
+            message("Saved ${summary.cookieCount} cookies across ${summary.domainCount} sites")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            message(e.message ?: "Could not import cookies. Check that the file uses Netscape cookies.txt format.")
+            val text = if (e is IllegalArgumentException) e.message else null
+            message(text ?: "Could not import cookies. Check that the file uses cookies.txt format.")
         }
     }
 
@@ -401,19 +519,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val summary = container.cookieVault.importCookies(raw)
             cookieState.value = summary
             changeSettings { it.copy(options = it.options.copy(useCookies = true)) }
-            message("Encrypted ${summary.cookieCount} cookies across ${summary.domainCount} domains")
+            message("Saved ${summary.cookieCount} cookies across ${summary.domainCount} sites")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            message(e.message ?: "Could not import cookies. Check that it uses Netscape cookies.txt format.")
+            val text = if (e is IllegalArgumentException) e.message else null
+            message(text ?: "Could not import cookies. Check that it uses cookies.txt format.")
         }
     }
+
+    fun setCookieDomainEnabled(domain: String, enabled: Boolean) = viewModelScope.launch {
+        runCatching { container.cookieVault.setDomainEnabled(domain, enabled) }
+            .onSuccess { updated -> if (updated != null) cookieState.value = updated }
+    }
+
+    fun setAllowGenericCookieSites(allow: Boolean) = viewModelScope.launch {
+        runCatching { container.cookieVault.setAllowGenericSites(allow) }
+            .onSuccess { updated -> if (updated != null) cookieState.value = updated }
+    }
+
+    fun buildSafeDiagnostics(job: DownloadJob): String = DownloadDiagnostics.buildSafeReport(
+        appVersion = BuildConfig.VERSION_NAME,
+        versionCode = BuildConfig.VERSION_CODE,
+        engineVersion = container.engine.version(),
+        apiLevel = android.os.Build.VERSION.SDK_INT,
+        platform = videoPlatform(job.url),
+        status = job.status,
+        url = job.url,
+        error = job.error,
+        attempts = job.attempts,
+        usesCookies = job.useCookies,
+    )
 
     fun clearCookies() = viewModelScope.launch {
         container.cookieVault.clear()
         cookieState.value = null
         changeSettings { it.copy(options = it.options.copy(useCookies = false)) }
-        message("Cookies Vault wiped and disabled")
+        message("Cookies Vault cleared and turned off")
     }
 
     fun chooseFolder(uri: Uri) = viewModelScope.launch {
@@ -509,7 +651,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (updating.value) return@launch
         updating.value = true
         try {
-            engineVersion.value = container.engine.update()
+            container.engine.update()
+            refreshEngineHealth()
             message("Download engine is up to date")
         } catch (e: CancellationException) {
             throw e
@@ -518,5 +661,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } finally {
             updating.value = false
         }
+    }
+
+    fun updateEngineAndRetry(jobId: String) = viewModelScope.launch {
+        if (updating.value) {
+            message("Engine update already in progress…")
+            return@launch
+        }
+        updating.value = true
+        try {
+            message("Updating download engine…")
+            container.engine.update()
+            refreshEngineHealth()
+            container.queue.retry(jobId)
+            message("Engine updated — retrying download")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            message("Engine update failed. Check your connection and try again.")
+        } finally {
+            updating.value = false
+        }
+    }
+
+    private fun refreshEngineHealth() {
+        engineVersion.value = container.engine.version()
+        engineStale.value = container.engine.isStale()
+        engineAgeDays.value = container.engine.engineAgeDays()
+        caRootCount.value = container.engine.caRootCount()
     }
 }

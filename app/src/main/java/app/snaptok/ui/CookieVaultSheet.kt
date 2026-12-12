@@ -1,21 +1,27 @@
 package app.snaptok.ui
 
 import android.content.ActivityNotFoundException
+import android.view.WindowManager
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import app.snaptok.security.CookieDomainStatus
 import app.snaptok.security.CookieVaultSummary
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -25,6 +31,8 @@ internal fun CookieVaultSheet(
     enabled: Boolean,
     reduceMotion: Boolean,
     onToggleEnabled: (Boolean) -> Unit,
+    onToggleDomain: (String, Boolean) -> Unit = { _, _ -> },
+    onToggleGenericSites: (Boolean) -> Unit = {},
     onImportUri: (android.net.Uri) -> Unit,
     onImportText: (String) -> Unit,
     onClear: () -> Unit,
@@ -32,9 +40,26 @@ internal fun CookieVaultSheet(
     onDismiss: () -> Unit,
 ) {
     val semantics = LocalSnapTokSemanticColors.current
-    var showPaste by rememberSaveable { mutableStateOf(false) }
-    var pasteText by rememberSaveable { mutableStateOf("") }
+    val activity = LocalActivity.current
+    // Keep pasted cookies strictly in volatile memory (never rememberSaveable) and protect screenshots.
+    var showPaste by remember { mutableStateOf(false) }
+    var pasteText by remember { mutableStateOf("") }
+    var revealPaste by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
+
+    DisposableEffect(activity) {
+        val window = activity?.window
+        val hadSecure = window != null && (window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE) != 0
+        if (window != null && !hadSecure) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onDispose {
+            pasteText = ""
+            if (window != null && !hadSecure) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            }
+        }
+    }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) onImportUri(uri)
@@ -42,9 +67,9 @@ internal fun CookieVaultSheet(
 
     if (confirmClear) {
         ConfirmDialog(
-            title = "Wipe Cookies Vault?",
-            body = "Overwrites and deletes the encrypted cookies stored on this device. Signed-in downloads will be turned off.",
-            action = "Wipe vault",
+            title = "Clear Cookies Vault?",
+            body = "Removes all saved sign-in cookies, rotates the device encryption key, and turns off signed-in downloads.",
+            action = "Clear vault",
             dismiss = { confirmClear = false },
         ) {
             confirmClear = false
@@ -77,33 +102,73 @@ internal fun CookieVaultSheet(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .border(1.dp, semantics.hairline, RoundedCornerShape(18.dp)),
+                    .border(SnapTokLayout.CardBorder, semantics.hairline, RoundedCornerShape(18.dp)),
                 shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        if (summary != null) "AES-256-GCM encrypted · ${summary.cookieCount} cookies"
+                        if (summary != null) "Encrypted on this device · ${summary.cookieCount} cookies"
                         else "Vault is empty",
                         style = MaterialTheme.typography.titleSmall,
                         color = if (summary != null) semantics.success else MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        if (summary != null) "${summary.domainCount} domains stored locally in Android Keystore. Excluded from cloud backup."
-                        else "Import a Netscape cookies.txt file if you need to download age-restricted or member-accessible videos you are signed into.",
+                        if (summary != null) {
+                            buildString {
+                                append("${summary.domainCount} sites · domain-scoped per download and excluded from backup.")
+                                if (summary.expiredCount > 0) append(" ${summary.expiredCount} expired skipped.")
+                                else if (summary.expiringSoonCount > 0) append(" ${summary.expiringSoonCount} expiring within 7 days.")
+                            }
+                        } else {
+                            "Import a cookies.txt file if you need to save age-restricted or member-only videos you’re signed into."
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = when {
+                            summary != null && summary.expiredCount > 0 -> MaterialTheme.colorScheme.error
+                            summary != null && summary.expiringSoonCount > 0 -> semantics.warning
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
                     )
                 }
             }
 
             if (summary != null) {
                 SettingsToggle(
-                    title = "Send cookies with downloads",
-                    detail = "Materialises an owner-only temporary file for yt-dlp, then zero-wipes it immediately after each job.",
+                    title = "Use cookies with downloads",
+                    detail = "Mounts only cookies matching the target site during a download, then wipes temporary access immediately.",
                     checked = enabled,
                     change = onToggleEnabled,
                 )
+
+                if (summary.domains.isNotEmpty()) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, semantics.hairline, RoundedCornerShape(18.dp)),
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                    ) {
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("Allowed sites", style = MaterialTheme.typography.titleSmall)
+                            summary.domains.forEachIndexed { index, domain ->
+                                if (index > 0) TitaniumHairline()
+                                DomainScopeRow(
+                                    status = domain,
+                                    vaultEnabled = enabled,
+                                    onToggle = { onToggleDomain(domain.domain, it) },
+                                )
+                            }
+                            TitaniumHairline()
+                            SettingsToggle(
+                                title = "Allow cookies on other public websites",
+                                detail = "Off by default so core social cookies are never mounted for third-party sites.",
+                                checked = summary.allowGenericSites,
+                                change = onToggleGenericSites,
+                            )
+                        }
+                    }
+                }
             }
 
             Button(
@@ -124,11 +189,17 @@ internal fun CookieVaultSheet(
             }
 
             OutlinedButton(
-                onClick = { showPaste = !showPaste },
+                onClick = {
+                    showPaste = !showPaste
+                    if (!showPaste) {
+                        pasteText = ""
+                        revealPaste = false
+                    }
+                },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 shape = RoundedCornerShape(16.dp),
             ) {
-                Text(if (showPaste) "Hide paste box" else "Paste Netscape cookies text")
+                Text(if (showPaste) "Hide paste box" else "Paste cookies.txt text")
             }
 
             if (showPaste) {
@@ -136,21 +207,36 @@ internal fun CookieVaultSheet(
                     value = pasteText,
                     onValueChange = { pasteText = it.take(100_000) },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Netscape cookies.txt") },
+                    label = { Text("cookies.txt contents (protected)") },
+                    visualTransformation = if (revealPaste) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        autoCorrectEnabled = false,
+                        keyboardType = KeyboardType.Password,
+                    ),
                     minLines = 3,
                     maxLines = 6,
                     shape = RoundedCornerShape(16.dp),
                 )
-                FilledTonalButton(
-                    onClick = {
-                        onImportText(pasteText)
-                        pasteText = ""
-                        showPaste = false
-                    },
-                    enabled = pasteText.isNotBlank(),
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                ) { Text("Encrypt and store") }
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = { revealPaste = !revealPaste }) {
+                        Text(if (revealPaste) "Mask text" else "Show text")
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            val raw = pasteText
+                            pasteText = ""
+                            revealPaste = false
+                            showPaste = false
+                            onImportText(raw)
+                        },
+                        enabled = pasteText.isNotBlank(),
+                        shape = RoundedCornerShape(14.dp),
+                    ) { Text("Save encrypted cookies") }
+                }
             }
 
             if (summary != null) {
@@ -158,14 +244,53 @@ internal fun CookieVaultSheet(
                     onClick = { confirmClear = true },
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                ) { Text("Wipe Cookies Vault") }
+                ) { Text("Clear Cookies Vault") }
             }
 
             Text(
-                "Privacy: SnapTok never uploads cookies anywhere except to the media host you explicitly download from. Use cookies only for accounts you own.",
+                "Privacy: SnapTok isolates cookies by target site and never sends social session cookies to unrelated hosts. Screenshots are blocked while this vault is open.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+}
+
+@Composable
+private fun DomainScopeRow(
+    status: CookieDomainStatus,
+    vaultEnabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
+    val semantics = LocalSnapTokSemanticColors.current
+    val nowSec = remember { System.currentTimeMillis() / 1000L }
+    val expiryHint = when {
+        status.isFullyExpired -> "All ${status.expiredCount} cookies expired · Re-import"
+        status.isExpiringSoon(nowSec) -> {
+            val days = (((status.earliestExpiryEpochSec ?: nowSec) - nowSec) / 86_400L).coerceAtLeast(1L)
+            "${status.activeCount} active · Expiring in ${days}d"
+        }
+        status.expiredCount > 0 -> "${status.activeCount} active · ${status.expiredCount} expired skipped"
+        else -> "${status.activeCount} active"
+    }
+    val detailColor = when {
+        status.isFullyExpired -> MaterialTheme.colorScheme.error
+        status.isExpiringSoon(nowSec) -> semantics.warning
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = SnapTokLayout.TouchTarget),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(status.domain, style = MaterialTheme.typography.titleSmall)
+            Text(expiryHint, style = MaterialTheme.typography.bodySmall, color = detailColor)
+        }
+        Switch(
+            checked = status.enabled && !status.isFullyExpired,
+            onCheckedChange = onToggle,
+            enabled = vaultEnabled && !status.isFullyExpired,
+        )
     }
 }

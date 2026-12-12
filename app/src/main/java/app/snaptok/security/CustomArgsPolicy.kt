@@ -1,125 +1,130 @@
 package app.snaptok.security
 
+import java.util.Locale
+
 /**
- * Validates optional user-supplied yt-dlp arguments before passing them to the native extractor.
+ * Validates optional user-supplied yt-dlp arguments using a strict exact-name allowlist
+ * with per-flag arity and typed value validation before passing them to the native extractor.
  *
  * Security invariants:
- * - No command execution, plugins, external configs, or post-processor injection.
- * - No arbitrary filesystem reads/writes, output overrides, archives, or batch files.
- * - No credential/cookie/netrc flags (cookies are managed solely by [CookieVault]).
- * - No external binaries, JS runtime overrides, or alternative downloaders.
- * - No positional URLs or argument terminators (`--`) that could override the validated target URL.
+ * - Exact-name allowlist prevents Python `optparse` prefix-abbreviation bypasses (e.g. `--outp`, `--use-postp`).
+ * - Per-flag arity prevents boolean-flag positional URL smuggling (e.g. `--geo-bypass http://127.0.0.1/...`).
+ * - Both inline (`--flag=value`) and separate-token values pass strict typed validators (no paths, URLs, proxies, or headers).
+ * - Disallows TLS weakening (`--no-check-certificates`), proxies (`--proxy`), FFmpeg injection (`--ppa`),
+ *   credential flags (`--cookies`, `--add-header`), and SnapTok-managed media/contract overrides.
  */
 object CustomArgsPolicy {
-    const val MAX_LENGTH = 1024
-    const val MAX_TOKENS = 24
+    const val MAX_LENGTH = 512
+    const val MAX_TOKENS = 20
 
     sealed interface Result {
         data class Valid(val tokens: List<String>) : Result
         data class Rejected(val reason: String) : Result
     }
 
-    private val blockedLongFlags = setOf(
-        // Execution, plugins, configs, aliases
-        "--exec",
-        "--exec-before-download",
-        "--no-exec",
-        "--use-postprocessor",
-        "--plugin-dirs",
-        "--no-plugin-dirs",
-        "--config-locations",
-        "--config-location",
-        "--ignore-config",
-        "--no-config",
-        "--alias",
-        // Filesystem, output paths, batch/archive, info-json
-        "--output",
-        "--paths",
-        "--cache-dir",
-        "--rm-cache-dir",
-        "--print-to-file",
-        "--write-info-json",
-        "--no-write-info-json",
-        "--load-info-json",
-        "--write-playlist-metafiles",
-        "--no-write-playlist-metafiles",
-        "--write-description",
-        "--write-comments",
-        "--write-link",
-        "--write-url-link",
-        "--write-webloc-link",
-        "--write-desktop-link",
-        "--write-pages",
-        "--dump-pages",
-        "--save-pages",
-        "--download-archive",
-        "--batch-file",
-        "--write-thumbnail",
-        "--write-all-thumbnails",
-        "--embed-thumbnail",
-        // Credentials, cookies, netrc, client certs
-        "--cookies",
-        "--cookies-from-browser",
-        "--netrc",
-        "--netrc-location",
-        "--netrc-cmd",
-        "--username",
-        "--password",
-        "--twofactor",
-        "--video-password",
-        "--ap-mso",
-        "--ap-username",
-        "--ap-password",
-        "--client-certificate",
-        "--client-certificate-key",
-        "--client-certificate-password",
-        // External tools, runtimes, self-update
-        "--ffmpeg-location",
-        "--js-runtimes",
-        "--no-js-runtimes",
-        "--downloader",
-        "--external-downloader",
-        "--downloader-args",
-        "--external-downloader-args",
-        "--update",
-        "--update-to",
-        // SnapTok managed media / staging / progress contracts
-        "--format",
-        "--merge-output-format",
-        "--remux-video",
-        "--recode-video",
-        "--extract-audio",
-        "--audio-format",
-        "--max-filesize",
-        "--yes-playlist",
-        "--no-playlist",
-        "--playlist-items",
-        "--dump-json",
-        "--dump-single-json",
-        "--simulate",
-        "--skip-download",
-        "--get-url",
-        "--print",
-        "--color",
-        "--newline",
-        "--no-newline",
-        "--progress-template",
+    data class SafePreset(
+        val id: String,
+        val label: String,
+        val detail: String,
+        val tokens: List<String>,
     )
 
-    private val blockedShortFlags = setOf(
-        "-o", "-P", "-a", "-n", "-u", "-p", "-2", "-U", "-f", "-x", "-I", "-j", "-J", "-s", "-O"
+    val PRESETS: List<SafePreset> = listOf(
+        SafePreset(
+            id = "sponsorblock",
+            label = "Skip sponsors",
+            detail = "Removes SponsorBlock sponsor and intro segments where available.",
+            tokens = listOf("--sponsorblock-remove", "sponsor,intro"),
+        ),
+        SafePreset(
+            id = "limit-rate",
+            label = "Cap speed 5 MB/s",
+            detail = "Limits transfer speed to stay gentle on shared networks.",
+            tokens = listOf("--limit-rate", "5M"),
+        ),
+        SafePreset(
+            id = "ipv4",
+            label = "IPv4 only",
+            detail = "Forces IPv4 connections when IPv6 routing is unstable.",
+            tokens = listOf("--force-ipv4"),
+        ),
+        SafePreset(
+            id = "chapters",
+            label = "Embed chapters",
+            detail = "Writes chapter markers into the saved file without re-encoding.",
+            tokens = listOf("--embed-chapters"),
+        ),
+        SafePreset(
+            id = "geo-bypass",
+            label = "Geo bypass",
+            detail = "Sends a non-identifying forwarded header when a site checks region.",
+            tokens = listOf("--geo-bypass"),
+        ),
+        SafePreset(
+            id = "gentle-delay",
+            label = "Gentle request delay",
+            detail = "Adds a 2-second pause between requests to reduce rate-limiting.",
+            tokens = listOf("--sleep-requests", "2"),
+        ),
     )
 
-    private val blockedPrefixes = listOf(
-        "--exec",
-        "--cookies",
-        "--netrc",
-        "--config",
-        "--plugin",
-        "--external-downloader",
-        "--client-certificate",
-        "--ap-",
-        "--write-link",
+    private enum class Arity { NONE, ONE }
+
+    private data class FlagSpec(
+        val canonical: String,
+        val arity: Arity,
+        val valueDescription: String = "",
+        val validateValue: (String) -> Boolean = { false },
+    )
+
+    private val sponsorBlockRegex = Regex("^[A-Za-z0-9,_-]{1,128}$")
+    private val rateRegex = Regex("^[0-9]{1,5}(?:\\.[0-9]{1,2})?[kKmMgG]?$")
+    private val countryRegex = Regex("^[A-Za-z]{2}$")
+    private val sleepSecondsRegex = Regex("^[0-9]{1,2}(?:\\.[0-9]{1,2})?$")
+
+    private fun boundedInt(value: String, range: IntRange): Boolean =
+        value.toIntOrNull()?.let { it in range } == true
+
+    private fun boundedSleep(value: String, maxSeconds: Double): Boolean {
+        if (!sleepSecondsRegex.matches(value)) return false
+        val parsed = value.toDoubleOrNull() ?: return false
+        return parsed in 0.0..maxSeconds
+    }
+
+    private fun isSafeRate(value: String): Boolean {
+        if (!rateRegex.matches(value)) return false
+        val numeric = value.trimEnd('k', 'K', 'm', 'M', 'g', 'G').toDoubleOrNull() ?: return false
+        return numeric > 0.0
+    }
+
+    private val allowedLongFlags: Map<String, FlagSpec> = listOf(
+        FlagSpec("--sponsorblock-remove", Arity.ONE, "comma-separated SponsorBlock categories", sponsorBlockRegex::matches),
+        FlagSpec("--sponsorblock-mark", Arity.ONE, "comma-separated SponsorBlock categories", sponsorBlockRegex::matches),
+        FlagSpec("--limit-rate", Arity.ONE, "a transfer rate such as 5M or 500K", ::isSafeRate),
+        FlagSpec("--force-ipv4", Arity.NONE),
+        FlagSpec("--force-ipv6", Arity.NONE),
+        FlagSpec("--geo-bypass", Arity.NONE),
+        FlagSpec("--no-geo-bypass", Arity.NONE),
+        FlagSpec("--geo-bypass-country", Arity.ONE, "a two-letter country code (e.g. US)", countryRegex::matches),
+        FlagSpec("--embed-chapters", Arity.NONE),
+        FlagSpec("--no-embed-chapters", Arity.NONE),
+        FlagSpec("--prefer-free-formats", Arity.NONE),
+        FlagSpec("--no-check-formats", Arity.NONE),
+        FlagSpec("--sleep-requests", Arity.ONE, "seconds between 0 and 30") { boundedSleep(it, 30.0) },
+        FlagSpec("--sleep-interval", Arity.ONE, "seconds between 0 and 60") { boundedSleep(it, 60.0) },
+        FlagSpec("--max-sleep-interval", Arity.ONE, "seconds between 0 and 60") { boundedSleep(it, 60.0) },
+        FlagSpec("--concurrent-fragments", Arity.ONE, "an integer between 1 and 4") { boundedInt(it, 1..4) },
+        FlagSpec("--retries", Arity.ONE, "an integer between 0 and 5") { boundedInt(it, 0..5) },
+        FlagSpec("--fragment-retries", Arity.ONE, "an integer between 0 and 5") { boundedInt(it, 0..5) },
+        FlagSpec("--socket-timeout", Arity.ONE, "seconds between 5 and 60") { boundedInt(it, 5..60) },
+    ).associateBy { it.canonical }
+
+    private val allowedShortFlags: Map<String, FlagSpec> = mapOf(
+        "-r" to allowedLongFlags.getValue("--limit-rate"),
+        "-4" to allowedLongFlags.getValue("--force-ipv4"),
+        "-6" to allowedLongFlags.getValue("--force-ipv6"),
+        "-N" to allowedLongFlags.getValue("--concurrent-fragments"),
+        "-R" to allowedLongFlags.getValue("--retries"),
     )
 
     fun parse(raw: String): Result {
@@ -137,50 +142,153 @@ object CustomArgsPolicy {
             return Result.Rejected("Custom arguments are limited to $MAX_TOKENS tokens.")
         }
 
-        var expectOptionalValue = false
-        for ((index, token) in tokens.withIndex()) {
+        val canonicalOut = mutableListOf<String>()
+        var index = 0
+        while (index < tokens.size) {
+            val token = tokens[index]
             if (token == "-" || token == "--") {
                 return Result.Rejected("Standalone '$token' is not permitted in custom arguments.")
             }
-            if (token.startsWith("-")) {
-                val hasInlineValue = '=' in token
-                val flagName = token.substringBefore('=').lowercase()
+            if (!token.startsWith("-")) {
+                return Result.Rejected("Unexpected positional argument '$token'. Only allowlisted option flags and their values are permitted.")
+            }
 
-                if (!flagName.startsWith("--")) {
-                    // Reject grouped short flags (e.g. -xo) so blocked flags cannot be smuggled.
-                    if (flagName.length != 2) {
-                        return Result.Rejected("Use separate flags instead of combined short flags ('$flagName').")
-                    }
-                    if (token.substringBefore('=') in blockedShortFlags || flagName in blockedShortFlags) {
-                        return Result.Rejected("Flag '${token.substringBefore('=')}' is blocked for safety or managed by SnapTok.")
-                    }
-                } else {
-                    if (flagName in blockedLongFlags || blockedPrefixes.any { flagName.startsWith(it) }) {
-                        return Result.Rejected("Flag '$flagName' is blocked for safety or managed by SnapTok.")
-                    }
-                }
-                expectOptionalValue = !hasInlineValue
+            val eqIndex = token.indexOf('=')
+            val rawName = if (eqIndex >= 0) token.substring(0, eqIndex) else token
+            val inlineValue = if (eqIndex >= 0) token.substring(eqIndex + 1) else null
+
+            val spec = if (rawName.startsWith("--")) {
+                allowedLongFlags[rawName.lowercase(Locale.ROOT)]
             } else {
-                if (index == 0 || !expectOptionalValue) {
-                    return Result.Rejected("Unexpected positional argument '$token'. Only option flags and their values are allowed.")
+                if (rawName.length != 2) {
+                    return Result.Rejected("Combined or unknown short flag '$rawName' is not permitted.")
                 }
-                if (looksLikeLocalPathOrFileUri(token)) {
-                    return Result.Rejected("Local file paths ('$token') are not allowed in custom arguments.")
+                allowedShortFlags[rawName]
+            } ?: return Result.Rejected(rejectionReason(rawName))
+
+            when (spec.arity) {
+                Arity.NONE -> {
+                    if (inlineValue != null) {
+                        return Result.Rejected("Flag '${spec.canonical}' does not take a value.")
+                    }
+                    if (index + 1 < tokens.size && !tokens[index + 1].startsWith("-")) {
+                        return Result.Rejected(
+                            "Flag '${spec.canonical}' does not take a value; unexpected positional argument '${tokens[index + 1]}'."
+                        )
+                    }
+                    canonicalOut += spec.canonical
+                    index += 1
                 }
-                expectOptionalValue = false
+                Arity.ONE -> {
+                    val value = if (inlineValue != null) {
+                        index += 1
+                        inlineValue
+                    } else {
+                        if (index + 1 >= tokens.size) {
+                            return Result.Rejected("Flag '${spec.canonical}' requires a value (${spec.valueDescription}).")
+                        }
+                        val next = tokens[index + 1]
+                        if (next.startsWith("-")) {
+                            return Result.Rejected("Flag '${spec.canonical}' requires a value (${spec.valueDescription}).")
+                        }
+                        index += 2
+                        next
+                    }
+                    if (value.isBlank() || looksUnsafeValue(value) || !spec.validateValue(value)) {
+                        return Result.Rejected(
+                            "Invalid value '$value' for '${spec.canonical}'. Expected ${spec.valueDescription}."
+                        )
+                    }
+                    canonicalOut += spec.canonical
+                    canonicalOut += value
+                }
             }
         }
-        return Result.Valid(tokens)
+        if (canonicalOut.size > MAX_TOKENS) {
+            return Result.Rejected("Custom arguments are limited to $MAX_TOKENS tokens.")
+        }
+        return Result.Valid(canonicalOut)
     }
 
-    private fun looksLikeLocalPathOrFileUri(value: String): Boolean {
-        val lower = value.lowercase()
-        return lower.startsWith("file://") ||
-            lower.startsWith("content://") ||
-            lower.startsWith("/data/") ||
-            lower.startsWith("/proc/") ||
-            lower.startsWith("/sdcard/") ||
-            lower.startsWith("/storage/")
+    fun isPresetActive(raw: String, preset: SafePreset): Boolean {
+        val tokens = (parse(raw) as? Result.Valid)?.tokens ?: return false
+        return findSubsequence(tokens, preset.tokens) >= 0
+    }
+
+    fun togglePreset(raw: String, preset: SafePreset): String {
+        val parsed = parse(raw)
+        val current = when (parsed) {
+            is Result.Valid -> parsed.tokens.toMutableList()
+            is Result.Rejected -> return raw
+        }
+        val match = findSubsequence(current, preset.tokens)
+        if (match >= 0) {
+            repeat(preset.tokens.size) { current.removeAt(match) }
+        } else {
+            // Replace any existing occurrence of the same primary flag before appending.
+            val flag = preset.tokens.first()
+            val spec = allowedLongFlags[flag]
+            val existing = current.indexOf(flag)
+            if (existing >= 0) {
+                val removeCount = if (spec?.arity == Arity.ONE && existing + 1 < current.size) 2 else 1
+                repeat(removeCount) { current.removeAt(existing) }
+            }
+            current.addAll(preset.tokens)
+        }
+        return current.joinToString(" ")
+    }
+
+    /** Produces a clean human summary without echoing sensitive or noisy raw syntax. */
+    fun summarize(raw: String): String {
+        val parsed = parse(raw)
+        if (parsed !is Result.Valid || parsed.tokens.isEmpty()) {
+            return "Off · Optional safe presets and allowlisted flags"
+        }
+        val activePresetLabels = PRESETS.filter { findSubsequence(parsed.tokens, it.tokens) >= 0 }.map { it.label }
+        val flagCount = parsed.tokens.count { it.startsWith("--") }
+        return if (activePresetLabels.isNotEmpty() && activePresetLabels.size == flagCount) {
+            "Active · ${activePresetLabels.joinToString(", ")}"
+        } else if (activePresetLabels.isNotEmpty()) {
+            "Active · ${activePresetLabels.joinToString(", ")} + ${flagCount - activePresetLabels.size} custom"
+        } else {
+            "Active · $flagCount allowlisted ${if (flagCount == 1) "flag" else "flags"}"
+        }
+    }
+
+    private fun findSubsequence(haystack: List<String>, needle: List<String>): Int {
+        if (needle.isEmpty() || needle.size > haystack.size) return -1
+        for (i in 0..(haystack.size - needle.size)) {
+            if ((needle.indices).all { offset -> haystack[i + offset] == needle[offset] }) return i
+        }
+        return -1
+    }
+
+    private fun rejectionReason(rawName: String): String {
+        val lower = rawName.lowercase(Locale.ROOT)
+        return when {
+            lower.startsWith("--no-check-cert") -> "Disabling TLS certificate checks ('$rawName') is blocked for security."
+            lower.startsWith("--proxy") || lower.startsWith("--geo-verification-proxy") ->
+                "Custom proxy flags ('$rawName') are blocked to protect cookies and local network isolation."
+            lower.startsWith("--add-header") ->
+                "Custom HTTP headers ('$rawName') are blocked to prevent credential and header injection."
+            lower.startsWith("--ppa") || lower.startsWith("--postprocessor-args") ->
+                "Direct post-processor arguments ('$rawName') are blocked for safety."
+            lower.startsWith("--exec") || lower.startsWith("--use-post") || lower.startsWith("--plugin") || lower.startsWith("--config") ->
+                "Execution, plugin, and config flags ('$rawName') are blocked for safety."
+            lower.startsWith("--cookie") || lower.startsWith("--netrc") || lower in setOf("-u", "-p", "--username", "--password") ->
+                "Credential flags ('$rawName') are blocked. Use SnapTok's encrypted Cookies Vault instead."
+            else -> "Flag '$rawName' is not on SnapTok's safe allowlist (full exact flag names only)."
+        }
+    }
+
+    private fun looksUnsafeValue(value: String): Boolean {
+        val lower = value.lowercase(Locale.ROOT)
+        return "://" in lower ||
+            ".." in lower ||
+            '/' in lower ||
+            '\\' in lower ||
+            '~' in lower ||
+            value.any { it.code < 0x20 || it.code == 0x7F }
     }
 
     private fun tokenize(input: String): List<String>? {

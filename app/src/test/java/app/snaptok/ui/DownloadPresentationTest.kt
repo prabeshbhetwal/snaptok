@@ -1,16 +1,24 @@
 package app.snaptok.ui
 
 import app.snaptok.data.DownloadJob
+import app.snaptok.data.DownloadOptions
 import app.snaptok.data.JobStatus
+import app.snaptok.data.MediaOutput
+import app.snaptok.data.encodeOutputs
 import app.snaptok.download.RETRY_WITHOUT_MUSIC_GUIDANCE
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
+@RunWith(RobolectricTestRunner::class)
 class DownloadPresentationTest {
     private val job = DownloadJob("test", "https://www.tiktok.com/@test/video/1234567890")
 
     @Test fun stagesDistinguishAutomaticRetryFromVerifyingAndSaved() {
-        assertEquals("Queued · unmetered network and charging required", downloadStage(job.copy(charging = true, unmetered = true)))
+        assertEquals("Queued · waiting for Wi-Fi and charging", downloadStage(job.copy(charging = true, unmetered = true)))
+        assertEquals("Queued · waiting for Wi-Fi", downloadStage(job.copy(unmetered = true)))
+        assertEquals("Queued · waiting for charging", downloadStage(job.copy(charging = true)))
         assertEquals("Preparing download", downloadStage(job.copy(status = JobStatus.DOWNLOADING)))
         assertEquals("Downloading", downloadStage(job.copy(status = JobStatus.DOWNLOADING, progress = 50)))
         assertEquals("Finishing media", downloadStage(job.copy(status = JobStatus.DOWNLOADING, progress = 100)))
@@ -39,8 +47,16 @@ class DownloadPresentationTest {
 
     @Test fun knownAccessAndTemporaryErrorsOfferDifferentActions() {
         val failed = job.copy(status = JobStatus.FAILED)
-        assertEquals(DownloadRecoveryAction.OPEN_ORIGINAL, downloadRecovery(failed.copy(
+        assertEquals(DownloadRecoveryAction.SIGN_IN_COOKIES, downloadRecovery(failed.copy(
             error = "This post requires login or is not publicly accessible. Open the original post to check it."), false).action)
+        assertEquals(DownloadRecoveryAction.SIGN_IN_COOKIES, downloadRecovery(failed.copy(
+            error = "The Cookies Vault encryption key was reset by Android. Open Cookies Vault to clear and re-import your cookies."), false).action)
+        assertEquals(DownloadRecoveryAction.UPDATE_ENGINE, downloadRecovery(failed.copy(
+            error = "The source could not provide the video. Try updating the download engine in SnapTok, then retry."), false).action)
+        assertEquals(DownloadRecoveryAction.EDIT_FLAGS, downloadRecovery(failed.copy(
+            error = "Custom extractor flags were rejected for safety. Update or clear them in Advanced settings."), false).action)
+        assertEquals(DownloadRecoveryAction.RETRY, downloadRecovery(failed.copy(
+            error = "A secure HTTPS connection could not be verified. Check your device clock and network, then retry."), false).action)
         assertEquals(DownloadRecoveryAction.RETRY, downloadRecovery(failed.copy(
             error = "The download was interrupted. Check your connection and retry."), false).action)
         val ambiguous = "No supported media was returned. The post may be live, unavailable or above the file size limit."
@@ -75,5 +91,71 @@ class DownloadPresentationTest {
         assertNull(openableOriginalUrl("snaptok:import"))
         assertNull(openableOriginalUrl("javascript:alert(1)"))
         assertNull(openableOriginalUrl("file:///etc/passwd"))
+    }
+
+    @Test fun sizeLimitsPlatformNamesTimestampsAndDefaultDiffFormatCleanly() {
+        assertEquals("500 MB", formatSizeLimitMb(500))
+        assertEquals("1 GB", formatSizeLimitMb(1024))
+        assertEquals("2 GB", formatSizeLimitMb(2048))
+        assertEquals("4 GB", formatSizeLimitMb(4096))
+
+        assertEquals("Web", platformDisplayName("Other HTTPS"))
+        assertEquals("Other websites", platformDisplayName("Other HTTPS", forSettings = true))
+        assertEquals("TikTok", platformDisplayName("TikTok"))
+
+        assertEquals(0L, parseTimestampSeconds("0"))
+        assertEquals(30L, parseTimestampSeconds("0:30"))
+        assertEquals(90L, parseTimestampSeconds("1:30"))
+        assertEquals(3661L, parseTimestampSeconds("1:01:01"))
+        assertNull(parseTimestampSeconds("1:60"))
+        assertNull(parseTimestampSeconds("-5"))
+        assertEquals("1:30", formatDurationClock(90L))
+        assertEquals("1:01:01", formatDurationClock(3661L))
+
+        val defaults = DownloadOptions()
+        assertFalse(currentDefaultsDiffer(job, defaults))
+        assertTrue(currentDefaultsDiffer(job, defaults.copy(qualityHeight = 720)))
+        assertTrue(currentDefaultsDiffer(job.copy(audioOnly = true, destinationLabel = "Music · Music/SnapTok"), defaults.copy(unmetered = true)))
+    }
+
+    @Test fun dynamicSaveCtaOverrideBadgesShareSummaryAndMediaTypesBehaveCleanly() {
+        assertEquals("Adding to queue…", saveCtaLabel(busy = true, audio = false, batch = false))
+        assertEquals("Download post", saveCtaLabel(busy = false, audio = false, batch = false))
+        assertEquals("Download audio", saveCtaLabel(busy = false, audio = true, batch = false))
+        assertEquals("Download post", saveCtaLabel(busy = false, audio = true, batch = false, photoOnlyRoute = true))
+        assertEquals("Download 12 items", saveCtaLabel(busy = false, audio = false, batch = false, isPlaylist = true, selectedCount = 12))
+        assertEquals("Download 1 item", saveCtaLabel(busy = false, audio = false, batch = false, isPlaylist = true, selectedCount = 1))
+        assertEquals("Download 4 audio tracks", saveCtaLabel(busy = false, audio = true, batch = false, isPlaylist = true, selectedCount = 4))
+        assertEquals("Download 3 videos", saveCtaLabel(busy = false, audio = false, batch = false, selectedCount = 3))
+        assertEquals("Download 7 links", saveCtaLabel(busy = false, audio = false, batch = true, batchLinkCount = 7))
+        assertEquals("Download batch", saveCtaLabel(busy = false, audio = false, batch = true, batchLinkCount = 0))
+
+        assertEquals(
+            listOf("Audio"),
+            activeSaveOverrideBadges(batch = false, audio = true, photoOnlyRoute = false, qualityOverride = 720, photoOverrideMode = "slideshow"),
+        )
+        assertEquals(
+            listOf("720p", "Slideshow"),
+            activeSaveOverrideBadges(batch = false, audio = false, photoOnlyRoute = true, qualityOverride = 720, photoOverrideMode = "slideshow"),
+        )
+        assertEquals(
+            listOf("Photos"),
+            activeSaveOverrideBadges(batch = false, audio = true, photoOnlyRoute = true, qualityOverride = 720, photoOverrideMode = "images"),
+        )
+
+        assertEquals("@kaito · Photo post", shareUrlSummary("https://www.tiktok.com/@kaito/photo/1234567890"))
+        assertEquals("Playlist", shareUrlSummary("https://www.youtube.com/playlist?list=PL123456789012"))
+        assertEquals("Reel", shareUrlSummary("https://www.instagram.com/reel/abc123/"))
+
+        assertEquals("42%", capsuleSubtitle(job.copy(status = JobStatus.DOWNLOADING, progress = 42)))
+        assertEquals("Saved", capsuleSubtitle(job.copy(status = JobStatus.SAVED)))
+        assertEquals("Preparing download", capsuleSubtitle(job.copy(status = JobStatus.DOWNLOADING, progress = 0)))
+
+        assertEquals("Video", jobMediaType(job))
+        assertEquals("Audio", jobMediaType(job.copy(audioOnly = true)))
+        assertEquals(
+            "Photos",
+            jobMediaType(job.copy(outputsJson = encodeOutputs(listOf(MediaOutput("content://1", "image/jpeg", "1.jpg"))))),
+        )
     }
 }

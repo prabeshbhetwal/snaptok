@@ -45,7 +45,7 @@ internal class AppUpdateViewModel(application: Application, private val feed: Pr
             try {
                 withContext(Dispatchers.IO) { cleanExpiredUpdates() }
                 val update = feed.check(BuildConfig.VERSION_CODE.toLong(), Build.VERSION.SDK_INT)
-                current.value = if (update == null) AppUpdateState.Check("No compatible app update is available.")
+                current.value = if (update == null) AppUpdateState.Check("You’re up to date.")
                 else AppUpdateState.Available(update)
             } catch (error: CancellationException) {
                 throw error
@@ -70,7 +70,7 @@ internal class AppUpdateViewModel(application: Application, private val feed: Pr
                 feed.download(update, apk) { bytes ->
                     if (downloadJob === launchedJob) current.value = AppUpdateState.Downloading(update, bytes)
                 }
-                withContext(Dispatchers.IO) { installer.verify(apk, update.versionCode) }
+                withContext(Dispatchers.IO) { installer.verify(apk, update.versionCode, update.sha256) }
                 if (downloadJob === launchedJob) {
                     current.value = AppUpdateState.Ready(update, apk)
                     keep = true
@@ -108,8 +108,9 @@ internal class AppUpdateViewModel(application: Application, private val feed: Pr
                 return null
             }
             val allowInstall = installer.canInstallPackages()
-            val intent = if (allowInstall) withContext(Dispatchers.IO) { installer.installIntent(ready.apk, ready.update.versionCode) }
-            else installer.permissionIntent()
+            val intent = if (allowInstall) withContext(Dispatchers.IO) {
+                installer.installIntent(ready.apk, ready.update.versionCode, ready.update.sha256)
+            } else installer.permissionIntent()
             current.value = ready.copy(message = if (allowInstall) null else "Allow installs from SnapTok in Android settings, then return and tap Install update.")
             return intent
         } catch (error: CancellationException) {
@@ -138,15 +139,24 @@ internal class AppUpdateViewModel(application: Application, private val feed: Pr
     }
 
     private fun cleanExpiredUpdates() {
-        val oldest = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(1)
-        directory.listFiles()?.forEach { file ->
-            val build = file.name.substringAfter("preview-", "").substringBefore('-').toLongOrNull()
-            if (file.isFile && build != null && (build <= BuildConfig.VERSION_CODE || file.lastModified() < oldest)) file.delete()
-        }
+        cleanExpiredUpdates(directory)
     }
 
     private fun updateError(error: Exception, fallback: String) = when (error) {
         is PreviewUpdateException, is PreviewInstallException -> error.message ?: fallback
         else -> fallback
+    }
+
+    companion object {
+        fun cleanExpiredUpdates(cacheDir: File) {
+            val dir = if (cacheDir.name == "app-updates") cacheDir else File(cacheDir, "app-updates")
+            val oldest = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(1)
+            dir.listFiles()?.forEach { file ->
+                val build = file.name.substringAfter("preview-", "").substringBefore('-').toLongOrNull()
+                if (file.isFile && (build == null || build <= BuildConfig.VERSION_CODE || file.lastModified() < oldest)) {
+                    file.delete()
+                }
+            }
+        }
     }
 }

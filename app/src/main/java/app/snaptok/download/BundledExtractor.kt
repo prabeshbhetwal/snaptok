@@ -16,7 +16,7 @@ internal object BundledExtractor {
 
     @Synchronized
     fun install(context: Context, target: File) {
-        if (readVersion(target)?.let { it >= VERSION } == true) return
+        if (readVersion(target)?.let { !isNewerVersion(VERSION, it) } == true) return
         val directory = requireNotNull(target.parentFile)
         check(directory.isDirectory || directory.mkdirs()) { "Could not create the extractor directory" }
         val staged = File.createTempFile("bundled-", ".tmp", directory)
@@ -30,6 +30,23 @@ internal object BundledExtractor {
     }
 
     fun isVersion(value: String) = dateVersion.matches(value)
+
+    /** Semantic tuple comparison for yt-dlp date versions (YYYY.MM.DD[.patch]). */
+    fun isNewerVersion(candidate: String, installed: String): Boolean {
+        val cand = parseVersionTuple(candidate) ?: return false
+        val curr = parseVersionTuple(installed) ?: return true
+        for (i in 0 until maxOf(cand.size, curr.size)) {
+            val a = cand.getOrElse(i) { 0L }
+            val b = curr.getOrElse(i) { 0L }
+            if (a != b) return a > b
+        }
+        return false
+    }
+
+    private fun parseVersionTuple(version: String): List<Long>? {
+        if (!isVersion(version)) return null
+        return version.split('.').map { it.toLongOrNull() ?: return null }
+    }
 
     fun readVersion(payload: File): String? {
         if (!payload.isFile) return null

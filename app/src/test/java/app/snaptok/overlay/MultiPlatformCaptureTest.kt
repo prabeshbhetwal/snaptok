@@ -40,4 +40,25 @@ class MultiPlatformCaptureTest {
         )
         assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", yt)
     }
+
+    @Test fun acceptsValidPercentEncodedOpenHttpsUrlsWhileBlockingTraversalAndDoubleEncoding() {
+        assertEquals(
+            "https://example.org/video/%E3%83%86%E3%82%B9%E3%83%88",
+            CurrentPostRules.extractBrowserUrl("https://example.org/video/%E3%83%86%E3%82%B9%E3%83%88", allowAnyHttps = true),
+        )
+        assertEquals(
+            "https://example.org/watch/my%20clip",
+            CurrentPostRules.extractBrowserUrl("https://example.org/watch/my%20clip", allowAnyHttps = true),
+        )
+        listOf(
+            "https://example.org/%2e%2e/secret",
+            "https://example.org/a%2fb",
+            "https://example.org/a%5cb",
+            "https://example.org/a%2520b",
+            "https://example.org/a%00b",
+            "https://www.tiktok.com/@creator/video/123%204",
+        ).forEach { unsafe ->
+            assertNull(unsafe, CurrentPostRules.extractBrowserUrl(unsafe, allowAnyHttps = true))
+        }
+    }
 }

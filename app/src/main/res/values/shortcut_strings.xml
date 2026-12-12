@@ -1,0 +1,10 @@
+<resources>
+    <string name="qs_tile_save_link_label">Save link</string>
+    <string name="share_options_alias_label">SnapTok (Options)</string>
+    <string name="shortcut_save_clipboard_short">Save link</string>
+    <string name="shortcut_save_clipboard_long">Save copied link</string>
+    <string name="shortcut_toggle_floating_short">Floating Save</string>
+    <string name="shortcut_toggle_floating_long">Toggle Floating Save button</string>
+    <string name="shortcut_library_short">Library</string>
+    <string name="shortcut_library_long">Open Library</string>
+</resources>

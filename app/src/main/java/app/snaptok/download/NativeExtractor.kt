@@ -4,11 +4,12 @@ import android.content.Context
 import android.os.Build
 import android.os.Process
 import app.snaptok.BuildConfig
-import org.json.JSONObject
+import app.snaptok.security.PublicNetworkGuard
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 
 internal class NativeExtractorException(message: String) : IOException(message)
@@ -22,6 +23,7 @@ internal class NativeExtractor(private val context: Context) {
     private val quickjs by lazy { File(nativeDirectory, "libqjs.so") }
     private val ffmpeg by lazy { File(nativeDirectory, "libffmpeg.so") }
     private var runtimeReady = false
+    private var lastCaFingerprint: String? = null
 
     fun execute(arguments: List<String>, progress: (Int) -> Unit = {}): String {
         prepare()
@@ -44,13 +46,19 @@ internal class NativeExtractor(private val context: Context) {
 
     fun version(): String = BundledExtractor.readVersion(extractor) ?: BundledExtractor.VERSION
 
+    fun systemCaRootCount(): Int = systemCertificateFiles()?.size ?: 0
+
     @Synchronized
     private fun prepare() {
-        if (runtimeReady) return
-        listOf(python, quickjs, ffmpeg).forEach { check(it.canExecute()) { "The Android download runtime is incomplete." } }
-        if (!runtimeDirectory.isDirectory) installRuntime()
-        BundledExtractor.install(context, extractor)
-        runtimeReady = true
+        if (!runtimeReady) {
+            listOf(python, quickjs, ffmpeg).forEach { check(it.canExecute()) { "The Android download runtime is incomplete." } }
+            if (!runtimeDirectory.isDirectory) installRuntime()
+            pruneStaleRuntimes()
+            ensurePythonNetworkGuard()
+            BundledExtractor.install(context, extractor)
+            runtimeReady = true
+        }
+        refreshSystemCaBundleIfNeeded()
     }
 
     private fun installRuntime() {
@@ -65,18 +73,8 @@ internal class NativeExtractor(private val context: Context) {
             context.assets.open("native-runtime/$preferredAbi/python.zip").use { asset ->
                 ZipInputStream(asset.buffered()).use { zip -> unpackPython(zip, staged) }
             }
-            val systemCertificates = listOf(
-                File("/apex/com.android.conscrypt/cacerts"), File("/system/etc/security/cacerts")
-            ).firstNotNullOfOrNull { directory ->
-                directory.listFiles { file -> certificateName.matches(file.name) && file.isFile }
-                    ?.takeIf { it.isNotEmpty() }
-            } ?: throw IOException("The Android system certificate store could not be read.")
-            File(staged, "android-ca.pem").outputStream().buffered().use { output ->
-                systemCertificates.sortedBy(File::getName).forEach { file ->
-                    file.inputStream().use { input -> input.copyTo(output) }
-                    output.write('\n'.code)
-                }
-            }
+            writeSystemCaBundle(staged)
+            installPythonNetworkGuard(staged)
             try {
                 Files.move(staged.toPath(), runtimeDirectory.toPath(), StandardCopyOption.ATOMIC_MOVE)
             } catch (error: IOException) {
@@ -87,7 +85,114 @@ internal class NativeExtractor(private val context: Context) {
         }
     }
 
+    private fun pruneStaleRuntimes() {
+        val currentName = runtimeDirectory.name
+        context.noBackupFilesDir.listFiles().orEmpty().forEach { entry ->
+            if (entry.isDirectory && entry.name.startsWith("snaptok-runtime-") && entry.name != currentName) {
+                runCatching { entry.deleteRecursively() }
+            }
+        }
+    }
+
+    private fun ensurePythonNetworkGuard() {
+        val guardFile = File(runtimeDirectory, "lib/python3.14/sitecustomize.py")
+        val existing = if (guardFile.isFile) runCatching { guardFile.readText() }.getOrNull() else null
+        if (existing != null && PublicNetworkGuard.PYTHON_GUARD_VERSION in existing) return
+        installPythonNetworkGuard(runtimeDirectory)
+    }
+
+    private fun installPythonNetworkGuard(root: File) {
+        val libDir = File(root, "lib/python3.14")
+        if (!libDir.isDirectory && !libDir.mkdirs()) return
+        val staged = File.createTempFile("sitecustomize-", ".tmp", libDir)
+        try {
+            staged.writeText(PublicNetworkGuard.PYTHON_SITECUSTOMIZE, Charsets.UTF_8)
+            Files.move(
+                staged.toPath(),
+                File(libDir, "sitecustomize.py").toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        } finally {
+            staged.delete()
+        }
+    }
+
+    /**
+     * Rebuilds `android-ca.pem` whenever Android's Project Mainline Conscrypt APEX updates
+     * or revokes system root CAs, preventing stale trust stores between SnapTok APK updates.
+     */
+    private fun refreshSystemCaBundleIfNeeded() {
+        val certs = systemCertificateFiles() ?: throw IOException("The Android system certificate store could not be read.")
+        val fingerprint = fingerprintCertificates(certs)
+        val pemFile = File(runtimeDirectory, "android-ca.pem")
+        val fpFile = File(runtimeDirectory, "android-ca.fingerprint")
+        if (pemFile.isFile && lastCaFingerprint == fingerprint) return
+        val storedFingerprint = if (fpFile.isFile) runCatching { fpFile.readText().trim() }.getOrNull() else null
+        if (pemFile.isFile && storedFingerprint == fingerprint) {
+            lastCaFingerprint = fingerprint
+            return
+        }
+        writeSystemCaBundle(runtimeDirectory, certs, fingerprint)
+        lastCaFingerprint = fingerprint
+    }
+
+    private fun systemCertificateFiles(): List<File>? = listOf(
+        File("/apex/com.android.conscrypt/cacerts"),
+        File("/system/etc/security/cacerts"),
+    ).firstNotNullOfOrNull { directory ->
+        directory.listFiles { file -> certificateName.matches(file.name) && file.isFile }
+            ?.takeIf { it.isNotEmpty() }
+            ?.sortedBy(File::getName)
+    }
+
+    private fun fingerprintCertificates(files: List<File>): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        files.forEach { file ->
+            digest.update("${file.parentFile?.name}/${file.name}:${file.length()}:${file.lastModified()}\n".toByteArray(Charsets.UTF_8))
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun writeSystemCaBundle(
+        targetDir: File,
+        certs: List<File>? = null,
+        fingerprint: String? = null,
+    ) {
+        val systemCertificates = certs ?: systemCertificateFiles()
+            ?: throw IOException("The Android system certificate store could not be read.")
+        val computedFp = fingerprint ?: fingerprintCertificates(systemCertificates)
+        val stagedPem = File.createTempFile("android-ca-", ".pem.tmp", targetDir)
+        val stagedFp = File.createTempFile("android-ca-", ".fp.tmp", targetDir)
+        try {
+            stagedPem.outputStream().buffered().use { output ->
+                systemCertificates.forEach { file ->
+                    file.inputStream().use { input -> input.copyTo(output) }
+                    output.write('\n'.code)
+                }
+            }
+            stagedFp.writeText(computedFp, Charsets.UTF_8)
+            Files.move(
+                stagedPem.toPath(),
+                File(targetDir, "android-ca.pem").toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+            Files.move(
+                stagedFp.toPath(),
+                File(targetDir, "android-ca.fingerprint").toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+        } finally {
+            stagedPem.delete()
+            stagedFp.delete()
+        }
+    }
+
     private fun unpackPython(zip: ZipInputStream, destination: File) {
+        val canonicalDestination = destination.canonicalFile
+        val canonicalPrefix = canonicalDestination.path + File.separator
         val buffer = ByteArray(64 * 1024)
         val names = hashSetOf<String>()
         var bytes = 0L
@@ -100,6 +205,10 @@ internal class NativeExtractor(private val context: Context) {
                 throw IOException("The packaged Python runtime contains an invalid entry.")
             }
             val output = File(destination, name)
+            val canonicalOutput = output.canonicalFile
+            if (canonicalOutput != canonicalDestination && !canonicalOutput.path.startsWith(canonicalPrefix)) {
+                throw IOException("The packaged Python runtime contains a path outside its destination.")
+            }
             if (entry.isDirectory) output.mkdirs()
             else {
                 output.parentFile?.mkdirs()
@@ -124,6 +233,7 @@ internal class NativeExtractor(private val context: Context) {
             "--ignore-config", "--no-plugin-dirs", "--no-allow-unplayable-formats", "--no-cache-dir", "--no-color",
             "--ffmpeg-location", ffmpeg.absolutePath, "--js-runtimes", "quickjs:${quickjs.absolutePath}",
         ) + arguments
+        val caBundlePath = File(runtimeDirectory, "android-ca.pem").absolutePath
         val builder = ProcessBuilder(command).directory(runtimeDirectory)
         builder.environment().apply {
             put("HOME", runtimeDirectory.absolutePath)
@@ -133,12 +243,14 @@ internal class NativeExtractor(private val context: Context) {
             put("PYTHONNOUSERSITE", "1")
             remove("PYTHONPATH")
             put("LD_LIBRARY_PATH", File(runtimeDirectory, "lib").absolutePath)
-            put("SSL_CERT_FILE", File(runtimeDirectory, "android-ca.pem").absolutePath)
+            put("SSL_CERT_FILE", caBundlePath)
+            put("REQUESTS_CA_BUNDLE", caBundlePath)
+            put("SNAPTOK_BLOCK_PRIVATE_NET", "1")
         }
         val process = builder.start()
         process.outputStream.close()
         val stdout = ProcessLog(process.inputStream, progress)
-        val stderr = ProcessLog(process.errorStream)
+        val stderr = ProcessLog(process.errorStream, maxChars = MAX_STDERR_CHARS, rollingTail = true)
         try {
             val result = process.waitFor()
             stdout.join()
@@ -153,7 +265,12 @@ internal class NativeExtractor(private val context: Context) {
         }
     }
 
-    internal class ProcessLog(input: java.io.InputStream, progress: ((Int) -> Unit)? = null) {
+    internal class ProcessLog(
+        input: java.io.InputStream,
+        progress: ((Int) -> Unit)? = null,
+        private val maxChars: Long = MAX_LOG_CHARS,
+        private val rollingTail: Boolean = false,
+    ) {
         private val stream = input.bufferedReader(Charsets.UTF_8)
         private val output = StringBuilder()
         private var truncated = false
@@ -168,8 +285,21 @@ internal class NativeExtractor(private val context: Context) {
                             return@forEachLine
                         }
                     }
-                    if (output.length.toLong() + line.length + 1 <= MAX_LOG_CHARS) output.appendLine(line)
-                    else truncated = true
+                    val addition = line.length + 1L
+                    if (output.length.toLong() + addition <= maxChars) {
+                        output.appendLine(line)
+                    } else if (rollingTail) {
+                        val boundedLine = if (line.length.toLong() > maxChars) line.takeLast(maxChars.toInt()) else line
+                        val overflow = (output.length.toLong() + boundedLine.length + 1L - maxChars).coerceAtLeast(0L).toInt()
+                        if (overflow > 0 && overflow <= output.length) {
+                            output.delete(0, overflow)
+                        } else if (overflow > output.length) {
+                            output.setLength(0)
+                        }
+                        output.appendLine(boundedLine)
+                    } else {
+                        truncated = true
+                    }
                 }
             } catch (error: IOException) {
                 failure = error
@@ -190,6 +320,7 @@ internal class NativeExtractor(private val context: Context) {
         const val MAX_RUNTIME_BYTES = 192 * 1024 * 1024L
         const val MAX_RUNTIME_ENTRIES = 16_000
         const val MAX_LOG_CHARS = 8 * 1024 * 1024L
+        const val MAX_STDERR_CHARS = 256 * 1024L
         val bit64Abis = setOf("arm64-v8a", "x86_64")
         val invalidPathSegments = setOf("", ".", "..")
         val certificateName = Regex("[a-f0-9]{8}\\.[0-9]+")

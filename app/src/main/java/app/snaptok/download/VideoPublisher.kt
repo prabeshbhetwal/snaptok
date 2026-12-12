@@ -107,6 +107,7 @@ class GalleryPublisher(private val context: Context) : VideoPublisher {
                 android.graphics.BitmapFactory.decodeFile(video.file.absolutePath, bounds)
                 if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IOException("Downloaded image is invalid")
             }
+            video.verified -> Unit
             else -> MediaMetadataRetriever().use { metadata ->
                 metadata.setDataSource(video.file.absolutePath)
                 if (metadata.extractMetadata(

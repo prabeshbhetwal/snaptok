@@ -83,7 +83,8 @@ tar -xJf quickjs-2025-04-26.tar.xz -C "$scratch/quickjs" --strip-components 1
     cd "$scratch/quickjs"
     make -j1 qjsc
     ./qjsc -s -c -o repl.c -m repl.js
-    "$compiler" -O2 -D_GNU_SOURCE '-DCONFIG_VERSION="2025-04-26"' -Wl,-z,max-page-size=16384 \
+    "$compiler" -O2 -fPIE -pie -fstack-protector-strong -D_FORTIFY_SOURCE=2 -D_GNU_SOURCE \
+        '-DCONFIG_VERSION="2025-04-26"' -Wl,-z,relro,-z,now -Wl,-z,max-page-size=16384 \
         qjs.c repl.c quickjs.c dtoa.c libregexp.c libunicode.c cutils.c quickjs-libc.c -lm -ldl -o "$output/qjs"
     cp LICENSE "$output/QuickJS-LICENSE.txt"
 )

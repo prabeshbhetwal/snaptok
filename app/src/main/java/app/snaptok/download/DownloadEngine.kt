@@ -6,9 +6,12 @@ import app.snaptok.core.DownloadDiagnostics
 import app.snaptok.core.MediaChoice
 import app.snaptok.core.VideoLink
 import app.snaptok.core.VideoQuality
+import app.snaptok.core.hostMatches
 import app.snaptok.data.DownloadJob
 import app.snaptok.security.CookieVault
 import app.snaptok.security.CustomArgsPolicy
+import app.snaptok.security.PublicNetworkGuard
+import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -20,6 +23,8 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.io.File
 import java.net.URI
+
+class CustomArgsRejectedException(message: String) : IOException(message)
 
 /** Native extraction stays behind this boundary so the provider can be replaced. */
 interface DownloadEngine {
@@ -38,6 +43,7 @@ data class DownloadedVideo(
     val photo: Boolean = false,
     val extraOutputs: List<DownloadedVideo> = emptyList(),
     val subtitle: Boolean = false,
+    val verified: Boolean = false,
 ) {
     val mimeType: String
         get() = when {
@@ -139,6 +145,7 @@ class YtDlpEngine(
             val vault = cookieVault
             val runWithCookie: suspend (File?) -> DownloadedVideo = { cookieFile ->
                 runInterruptible(Dispatchers.IO) {
+                    PublicNetworkGuard.requirePublicUrl(job.url)
                     @Suppress("UsableSpace")
                     val freeBytes = context.cacheDir.usableSpace
                     check(freeBytes > 16 * 1024 * 1024) { "No space left for staging" }
@@ -184,12 +191,13 @@ class YtDlpEngine(
                         sourceId = sourceId,
                         audioOnly = job.audioOnly,
                         extraOutputs = subtitles,
+                        verified = true,
                     )
                 }
             }
 
             if (job.useCookies && vault != null && vault.hasCookies()) {
-                vault.useTempFile(context.cacheDir) { tempCookie ->
+                vault.useScopedTempFile(context.cacheDir, job.url) { tempCookie ->
                     runWithCookie(tempCookie)
                 }
             } else {
@@ -202,6 +210,7 @@ class YtDlpEngine(
             val isPlaylist = VideoLink.isPlaylistUrl(url)
             val boundedCap = playlistCap.coerceIn(1, 100)
             val runInspect: (File?) -> AvailableQualities = { cookieFile ->
+                PublicNetworkGuard.requirePublicUrl(url)
                 val request = buildList {
                     add("--dump-single-json")
                     add("--skip-download")
@@ -222,7 +231,7 @@ class YtDlpEngine(
                 if (isPlaylist && entries != null) {
                     val choices = (0 until entries.length()).mapNotNull { i ->
                         val entry = entries.optJSONObject(i) ?: return@mapNotNull null
-                        val entryUrl = resolvePlaylistEntryUrl(url, entry)
+                        val entryUrl = resolvePlaylistEntryUrl(url, entry).takeIf { it.isNotBlank() } ?: return@mapNotNull null
                         MediaChoice(
                             index = i + 1,
                             title = entry.optString("title").takeUnless { it.isBlank() || it == "null" } ?: "Item ${i + 1}",
@@ -255,7 +264,8 @@ class YtDlpEngine(
                     } else {
                         (0 until entries.length()).mapNotNull { i ->
                             entries.optJSONObject(i)?.let {
-                                MediaChoice(i + 1, it.optString("title", "Video ${i + 1}"), resolvePlaylistEntryUrl(url, it))
+                                val resolved = resolvePlaylistEntryUrl(url, it).ifBlank { url }
+                                MediaChoice(i + 1, it.optString("title", "Video ${i + 1}"), resolved)
                             }
                         }
                     }
@@ -272,7 +282,7 @@ class YtDlpEngine(
             withTimeout(90_000L) {
                 val vault = cookieVault
                 if (useCookies && vault != null && vault.hasCookies()) {
-                    vault.useTempFile(context.cacheDir) { cookieFile ->
+                    vault.useScopedTempFile(context.cacheDir, url) { cookieFile ->
                         runInterruptible(Dispatchers.IO) { runInspect(cookieFile) }
                     }
                 } else {
@@ -288,7 +298,10 @@ class YtDlpEngine(
     }
 
     override fun isStale() = DownloadDiagnostics.isStale(extractor.version(), java.time.LocalDate.now())
-    fun version(): String = extractor.version().let { if (it == BundledExtractor.VERSION) "Bundled · $it" else it }
+    fun engineAgeDays(): Long? = DownloadDiagnostics.ageDays(extractor.version(), java.time.LocalDate.now())
+    fun rawVersion(): String = extractor.version()
+    fun caRootCount(): Int = extractor.systemCaRootCount()
+    fun version(): String = extractor.version().let { if (it == BundledExtractor.VERSION) "Engine $it (built-in)" else "Engine $it" }
 
     private companion object {
         const val PHOTO_TIMEOUT_MS = 10 * 60 * 1_000L
@@ -355,14 +368,15 @@ private class ConcurrencyGate(private val maxPermits: () -> Int) {
 private fun resolvePlaylistEntryUrl(parentUrl: String, entry: JSONObject): String {
     val direct = entry.optString("webpage_url").takeUnless { it.isBlank() || it == "null" }
         ?: entry.optString("url").takeUnless { it.isBlank() || it == "null" }
-    if (direct != null && (direct.startsWith("https://") || direct.startsWith("http://"))) {
-        return direct
+    if (direct != null && direct.startsWith("https://", ignoreCase = true)) {
+        runCatching { VideoLink.parse(direct, allowAnyHttps = true, allowPlaylists = false).url }.getOrNull()?.let { return it }
     }
     val id = entry.optString("id").takeUnless { it.isBlank() || it == "null" } ?: direct.orEmpty()
-    if (id.isNotBlank() && parentUrl.contains("youtube.com", ignoreCase = true)) {
+    val parentHost = runCatching { URI(parentUrl).host?.lowercase() }.getOrNull().orEmpty()
+    if (id.matches(Regex("[A-Za-z0-9_-]{11}")) && hostMatches(parentHost, "youtube.com")) {
         return "https://www.youtube.com/watch?v=$id"
     }
-    return direct ?: parentUrl
+    return ""
 }
 
 internal fun resolveDownloadedMediaFile(directory: File, job: DownloadJob): File {
@@ -382,9 +396,17 @@ internal fun resolveDownloadedMediaFile(directory: File, job: DownloadJob): File
 }
 
 internal fun nativeDownloadOptions(job: DownloadJob, directory: File, cookieFile: File? = null): List<String> = buildList {
+    // Tunable network defaults come before optional allowlisted user flags.
+    addAll(listOf("--socket-timeout", "20", "--retries", "2", "--fragment-retries", "2"))
+    if (job.customArgs.isNotBlank()) {
+        when (val parsed = CustomArgsPolicy.parse(job.customArgs)) {
+            is CustomArgsPolicy.Result.Valid -> addAll(parsed.tokens)
+            is CustomArgsPolicy.Result.Rejected -> throw CustomArgsRejectedException(parsed.reason)
+        }
+    }
+    // SnapTok-enforced security and media contracts follow optional user flags so they cannot be overridden.
     addAll(listOf("--no-playlist", "--match-filter", "!is_live", "--playlist-items", job.itemIndex.toString()))
-    addAll(listOf("--no-mtime", "--newline", "--socket-timeout", "20", "--retries", "2", "--fragment-retries", "2"))
-    addAll(listOf("--abort-on-unavailable-fragments", "--downloader", "native", "--max-filesize", "${job.maxSizeMb}M"))
+    addAll(listOf("--no-mtime", "--newline", "--abort-on-unavailable-fragments", "--downloader", "native", "--max-filesize", "${job.maxSizeMb}M"))
     addAll(listOf("--write-info-json", "--no-write-playlist-metafiles"))
     if (job.audioOnly) {
         if (job.audioFormat == "original") {
@@ -404,12 +426,6 @@ internal fun nativeDownloadOptions(job: DownloadJob, directory: File, cookieFile
     }
     VideoQuality.sort(job.qualityHeight)?.let { addAll(listOf("-S", it)) }
     cookieFile?.let { addAll(listOf("--cookies", it.absolutePath)) }
-    if (job.customArgs.isNotBlank()) {
-        when (val parsed = CustomArgsPolicy.parse(job.customArgs)) {
-            is CustomArgsPolicy.Result.Valid -> addAll(parsed.tokens)
-            is CustomArgsPolicy.Result.Rejected -> throw IllegalArgumentException(parsed.reason)
-        }
-    }
     addAll(listOf("-o", File(directory, "video.%(ext)s").absolutePath))
 }
 

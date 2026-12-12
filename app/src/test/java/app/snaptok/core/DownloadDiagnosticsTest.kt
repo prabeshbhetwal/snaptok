@@ -19,8 +19,9 @@ class DownloadDiagnosticsTest {
     }
     @Test fun engineAgeIsReadFromTheVersionDate() {
         val today = LocalDate.of(2026, 11, 18)
-        assertFalse(DownloadDiagnostics.isStale("2026.10.01", today))
-        assertTrue(DownloadDiagnostics.isStale("2026.08.19", today))
+        assertEquals(18L, DownloadDiagnostics.ageDays("2026.10.31", today))
+        assertFalse(DownloadDiagnostics.isStale("2026.10.31", today))
+        assertTrue(DownloadDiagnostics.isStale("2026.10.20", today))
         assertTrue(DownloadDiagnostics.isStale("2026.08.19.232802", today))
         assertFalse(DownloadDiagnostics.isStale("nightly", today))
         assertFalse(DownloadDiagnostics.isStale(null, today))
@@ -28,7 +29,27 @@ class DownloadDiagnosticsTest {
     @Test fun staleEngineAddsUpdateAdviceToExtractorFailures() {
         val error = IOException("Unable to extract webpage")
         assertFalse(FailurePolicy.classify(error).message.contains("days old"))
-        assertTrue(FailurePolicy.classify(error, engineStale = true).message.contains("more than 60 days old"))
+        assertTrue(FailurePolicy.classify(error, engineStale = true).message.contains("more than ${DownloadDiagnostics.STALE_DAYS} days old"))
         assertFalse(FailurePolicy.classify(IOException("Connection reset"), engineStale = true).message.contains("days old"))
+    }
+    @Test fun sanitizesCookiesHeadersTokensUrlsAndPaths() {
+        val raw = """
+            Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secretpayload
+            Cookie: sessionid=super_secret_cookie
+            .tiktok.com	TRUE	/	TRUE	1893456000	sessionid	netscape_secret_val
+            Request failed: https://alice:hunter2@media.example.org/watch?v=123&token=tok_live_999&sig=abc123&hd=1
+            Temp file: /data/user/0/app.snaptok/cache/vault-tmp/c-1234.txt
+        """.trimIndent()
+        val clean = DownloadDiagnostics.sanitize(raw)
+        assertFalse(clean.contains("secretpayload"))
+        assertFalse(clean.contains("super_secret_cookie"))
+        assertFalse(clean.contains("netscape_secret_val"))
+        assertFalse(clean.contains("hunter2"))
+        assertFalse(clean.contains("tok_live_999"))
+        assertFalse(clean.contains("abc123"))
+        assertFalse(clean.contains("vault-tmp"))
+        assertTrue(clean.contains("hd=1"))
+        assertTrue(clean.contains("[REDACTED]"))
+        assertTrue(clean.contains("[PATH_REDACTED]"))
     }
 }

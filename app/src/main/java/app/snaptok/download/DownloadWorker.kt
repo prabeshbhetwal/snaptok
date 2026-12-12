@@ -1,6 +1,10 @@
 package app.snaptok.download
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.Build
 import androidx.core.net.toUri
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
@@ -13,6 +17,8 @@ import app.snaptok.data.MediaOutput
 import app.snaptok.data.encodeOutputs
 import app.snaptok.data.outputs
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.IOException
@@ -20,6 +26,11 @@ import java.io.IOException
 private class PublicationCleanupException(cause: Exception) : IOException(
     "The download failed and some published files could not be removed. Restore folder access, then choose Delete partial files.", cause
 )
+
+internal fun isForegroundPromotionBlocked(error: Throwable): Boolean =
+    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && error is ForegroundServiceStartNotAllowedException) ||
+        error is IllegalStateException ||
+        error is SecurityException
 
 class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     private val container get() = (applicationContext as SnapTokApplication).container
@@ -34,6 +45,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         engine: DownloadEngine,
         publisher: VideoPublisher,
         foreground: Boolean,
+        promoteForeground: suspend () -> Unit = { setForeground(getForegroundInfo()) },
+        stagingDirectory: File = File(applicationContext.cacheDir, "staging/$jobId"),
     ): Result {
         val job = dao.get(jobId) ?: return Result.failure()
         if (job.status in listOf(JobStatus.SAVED, JobStatus.CANCELLED, JobStatus.FAILED)) return Result.success()
@@ -43,31 +56,56 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             val plugged = battery?.getIntExtra(android.os.BatteryManager.EXTRA_PLUGGED, 0) ?: 0
             val status = battery?.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1) ?: -1
             val charging = plugged != 0 && status in listOf(android.os.BatteryManager.BATTERY_STATUS_CHARGING, android.os.BatteryManager.BATTERY_STATUS_FULL)
-            val metered = applicationContext.getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered
+            val connectivity = applicationContext.getSystemService(ConnectivityManager::class.java)
+            val metered = connectivity?.let { cm ->
+                val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+                if (caps != null) !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                else cm.isActiveNetworkMetered
+            } ?: false
             if ((job.charging && !charging) || (job.unmetered && metered)) {
                 dao.interrupted(jobId)
                 return Result.retry()
             }
         }
-        val directory = File(applicationContext.cacheDir, "staging/$jobId")
+        val directory = stagingDirectory
         val attempt = if (job.status == JobStatus.RETRYING) job.attempts + 1 else maxOf(1, job.attempts)
+        var promotedForeground = false
         return try {
             if (dao.start(jobId, attempt) == 0) return Result.success()
-            if (foreground) setForeground(getForegroundInfo())
+            if (foreground) {
+                try {
+                    promoteForeground()
+                    promotedForeground = true
+                } catch (error: Exception) {
+                    if (error is CancellationException || !isForegroundPromotionBlocked(error)) throw error
+                    // Android 12+/15 can reject FGS promotion (e.g. after the 6h dataSync quota).
+                    // Continue smoothly as a standard WorkManager job while still posting progress notifications.
+                }
+            }
             container.notifications.clearFailure(jobId)
             var lastProgress = -1
             var lastUpdate = 0L
+            val progressUpdates = MutableStateFlow<Int?>(null)
             val video = try {
                 coroutineScope {
-                    val progressScope = this
-                    engine.download(job, directory) { progress ->
-                        val now = System.currentTimeMillis()
-                        if (progress != lastProgress && now - lastUpdate >= 1000) {
-                            lastProgress = progress
-                            lastUpdate = now
-                            progressScope.launch(Dispatchers.IO) { dao.progress(jobId, progress) }
-                            if (foreground) container.notifications.progress(jobId, progress)
+                    val writer = launch(Dispatchers.IO) {
+                        progressUpdates.filterNotNull().collect { value ->
+                            dao.progress(jobId, value)
                         }
+                    }
+                    try {
+                        engine.download(job, directory) { progress ->
+                            val clamped = progress.coerceIn(0, 100)
+                            val now = System.currentTimeMillis()
+                            if (clamped != lastProgress && (now - lastUpdate >= 1000 || clamped == 100)) {
+                                lastProgress = clamped
+                                lastUpdate = now
+                                progressUpdates.value = clamped
+                                if (foreground) container.notifications.progress(jobId, clamped)
+                            }
+                        }
+                    } finally {
+                        writer.cancel()
                     }
                 }
             } catch (error: TimeoutCancellationException) {
@@ -80,8 +118,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             withContext(NonCancellable) {
                 container.publication.withLock {
                     dao.metadata(jobId, video.creator, video.caption, video.sourceId)
-                    val savedJobs = dao.all().filter { it.id != jobId && it.status == JobStatus.SAVED }
-                    val sharedUris = savedJobs.flatMap { it.outputs().map { output -> output.uri } }.toSet()
+                    val sharedUris = dao.savedOutputRefsExcept(jobId)
+                        .flatMap { it.outputs().map { output -> output.uri } }
+                        .toSet()
                     val published = job.outputs().filter { it.uri !in sharedUris }.toMutableList()
                     try {
                         // Retry tracked partial outputs without deleting an existing Saved alias.
@@ -92,9 +131,13 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                         }
                         val assets = listOf(video.copy(extraOutputs = emptyList())) + video.extraOutputs
                         val skipDupes = container.preferences.snapshot().skipDuplicates
-                        val duplicate = if (!skipDupes || video.sourceId.isBlank()) null else savedJobs.firstOrNull {
-                            it.sourceId == video.sourceId &&
-                                !it.requestKey.startsWith("export:") && it.itemIndex == job.itemIndex &&
+                        val duplicateCandidates = if (!skipDupes || video.sourceId.isBlank()) {
+                            emptyList()
+                        } else {
+                            dao.savedBySourceId(jobId, video.sourceId)
+                        }
+                        val duplicate = duplicateCandidates.firstOrNull {
+                            !it.requestKey.startsWith("export:") && it.itemIndex == job.itemIndex &&
                                 it.qualityHeight == job.qualityHeight && it.audioOnly == job.audioOnly &&
                                 it.destinationTreeUri == job.destinationTreeUri &&
                                 it.photoMode == job.photoMode && it.slideSeconds == job.slideSeconds && it.slideMusic == job.slideMusic &&
@@ -155,7 +198,13 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             withContext(Dispatchers.IO) { directory.deleteRecursively() }
             Result.success()
         } catch (error: CancellationException) {
-            withContext(NonCancellable) { dao.interrupted(jobId) }
+            withContext(NonCancellable) {
+                dao.interrupted(jobId)
+                // Remove staging files only on explicit user cancellation; keep fragments when WorkManager interrupts.
+                if (dao.get(jobId)?.status == JobStatus.CANCELLED) {
+                    withContext(Dispatchers.IO) { directory.deleteRecursively() }
+                }
+            }
             throw error
         } catch (error: Exception) {
             val failure = if (error is PublicationCleanupException) {
@@ -166,8 +215,13 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             val retry = FailurePolicy.shouldRetry(failure, attempt - 1)
             dao.failed(jobId, if (retry) JobStatus.RETRYING else JobStatus.FAILED, failure.message)
             if (retry) Result.retry() else {
+                withContext(NonCancellable + Dispatchers.IO) { directory.deleteRecursively() }
                 if (foreground) runCatching { container.notifications.failed(jobId, failure.message) }
                 Result.success()
+            }
+        } finally {
+            if (foreground && !promotedForeground) {
+                runCatching { container.notifications.clearProgress(jobId) }
             }
         }
     }

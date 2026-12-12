@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="save_clipboard"
+        android:enabled="true"
+        android:icon="@drawable/ic_download"
+        android:shortcutShortLabel="@string/shortcut_save_clipboard_short"
+        android:shortcutLongLabel="@string/shortcut_save_clipboard_long">
+        <intent
+            android:action="app.snaptok.SHORTCUT_SAVE_CLIPBOARD"
+            android:targetPackage="app.snaptok"
+            android:targetClass="app.snaptok.ui.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="toggle_floating"
+        android:enabled="true"
+        android:icon="@drawable/ic_snaptok"
+        android:shortcutShortLabel="@string/shortcut_toggle_floating_short"
+        android:shortcutLongLabel="@string/shortcut_toggle_floating_long">
+        <intent
+            android:action="app.snaptok.SHORTCUT_TOGGLE_FLOATING"
+            android:targetPackage="app.snaptok"
+            android:targetClass="app.snaptok.ui.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="open_library"
+        android:enabled="true"
+        android:icon="@drawable/ic_snaptok"
+        android:shortcutShortLabel="@string/shortcut_library_short"
+        android:shortcutLongLabel="@string/shortcut_library_long">
+        <intent
+            android:action="app.snaptok.SHORTCUT_LIBRARY"
+            android:targetPackage="app.snaptok"
+            android:targetClass="app.snaptok.ui.MainActivity" />
+    </shortcut>
+</shortcuts>

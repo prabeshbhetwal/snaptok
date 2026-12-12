@@ -6,22 +6,43 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Card
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import app.snaptok.SnapTokApplication
+import app.snaptok.ui.LocalSnapTokSemanticColors
 import app.snaptok.ui.MainActivity
+import app.snaptok.ui.SnapIcons
+import app.snaptok.ui.SnapTokLayout
 import app.snaptok.ui.SnapTokTheme
+import app.snaptok.ui.TitaniumHairline
 
 class FloatingControlActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -29,25 +50,71 @@ class FloatingControlActivity : ComponentActivity() {
         if (intent.action == ACTION_RESTORE_FLOATING) return
         val hideIntent = Intent(this, FloatingSaveService::class.java)
         val snapshot = (application as SnapTokApplication).container.preferences.snapshot()
+        val oneTapMode = getSharedPreferences(FloatingSaveService.PREFS, MODE_PRIVATE)
+            .getBoolean(CurrentPostRules.MODE, false)
         setContent {
             SnapTokTheme(snapshot.theme, snapshot.dynamicColor) {
-                Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                    Card {
+                val semantics = LocalSnapTokSemanticColors.current
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { finish() }
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .widthIn(max = 360.dp)
+                            .fillMaxWidth()
+                            .border(1.dp, semantics.hairline, RoundedCornerShape(24.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) {},
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                    ) {
                         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("SnapTok", style = MaterialTheme.typography.titleLarge)
-                            TextButton(onClick = { startActivity(Intent(this@FloatingControlActivity, SaveClipboardActivity::class.java)); finish() }) {
-                                Text("Save copied link")
+                            Text("SnapTok", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                if (oneTapMode) "1-tap current-post capture active" else "Save copied link mode",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            TitaniumHairline(Modifier.padding(vertical = 6.dp))
+                            QuickActionRow(SnapIcons.ContentPaste, "Save copied link") {
+                                startActivity(
+                                    Intent(this@FloatingControlActivity, SaveClipboardActivity::class.java)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION),
+                                )
+                                finish()
                             }
-                            TextButton(onClick = {
+                            QuickActionRow(SnapIcons.VideoLibrary, "Open library") {
                                 startActivity(
                                     Intent(this@FloatingControlActivity, MainActivity::class.java)
                                         .putExtra("showLibrary", true)
                                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
                                 )
                                 finish()
-                            }) { Text("Open library") }
-                            TextButton(onClick = { stopService(hideIntent); finish() }) { Text("Hide floating button") }
-                            TextButton(onClick = { finish() }) { Text("Back") }
+                            }
+                            QuickActionRow(SnapIcons.Tune, "Floating Save settings") {
+                                startActivity(
+                                    Intent(this@FloatingControlActivity, MainActivity::class.java)
+                                        .putExtra("openFloatingSettings", true)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                                )
+                                finish()
+                            }
+                            QuickActionRow(SnapIcons.Close, "Hide floating button") {
+                                stopService(hideIntent)
+                                finish()
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                TextButton(onClick = { finish() }) { Text("Close") }
+                            }
                         }
                     }
                 }
@@ -67,5 +134,22 @@ class FloatingControlActivity : ComponentActivity() {
 
     companion object {
         internal const val ACTION_RESTORE_FLOATING = "app.snaptok.RESTORE_FLOATING"
+    }
+}
+
+@Composable
+private fun QuickActionRow(icon: ImageVector, label: String, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = SnapTokLayout.TouchTarget)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(label, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
     }
 }

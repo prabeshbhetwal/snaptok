@@ -180,6 +180,32 @@ class PreviewUpdateFeedTest {
         assertTrue(response.disconnected)
     }
 
+    @Test fun verifiesManifestEcdsaSignatureWhenPublicKeyIsConfigured() {
+        runBlocking {
+            val keyPairGen = java.security.KeyPairGenerator.getInstance("EC").apply {
+                initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+            }
+            val pair = keyPairGen.generateKeyPair()
+            val pubBase64 = java.util.Base64.getEncoder().encodeToString(pair.public.encoded)
+            val u = update()
+            val signer = java.security.Signature.getInstance("SHA256withECDSA").apply {
+                initSign(pair.private)
+                update(PreviewUpdateFeed.canonicalManifestPayload(u.versionCode, u.versionName, u.minSdk.toLong(), u.size, u.sha256, u.url, u.releaseNotes))
+            }
+            val sigBase64 = java.util.Base64.getEncoder().encodeToString(signer.sign())
+
+            val validFeed = PreviewUpdateFeed({ Response(feedUrl, bytes = manifest { put("signature", sigBase64) }) }, pubBase64)
+            val verified = requireNotNull(validFeed.check(15, 35))
+            assertTrue(verified.signatureVerified)
+
+            val missingSigFeed = PreviewUpdateFeed({ Response(feedUrl, bytes = manifest()) }, pubBase64)
+            assertThrows(PreviewUpdateException::class.java) { runBlocking { missingSigFeed.check(15, 35) } }
+
+            val tamperedFeed = PreviewUpdateFeed({ Response(feedUrl, bytes = manifest { put("signature", sigBase64); put("releaseNotes", "Tampered") }) }, pubBase64)
+            assertThrows(PreviewUpdateException::class.java) { runBlocking { tamperedFeed.check(15, 35) } }
+        }
+    }
+
     private fun update() = PreviewUpdate(16, "0.6.4", 29, apk.size.toLong(), hash, apkUrl, "Download reliability improvements")
 
     private fun manifest(changes: JSONObject.() -> Unit = {}) = JSONObject().apply {

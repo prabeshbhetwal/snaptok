@@ -30,13 +30,24 @@ android {
         }
     }
     buildFeatures { compose = true; buildConfig = true }
+    signingConfigs {
+        val previewStore = providers.environmentVariable("SNAPTOK_PREVIEW_STORE_FILE").orNull
+        if (!previewStore.isNullOrBlank()) {
+            create("previewSigning") {
+                storeFile = file(previewStore)
+                storePassword = providers.environmentVariable("SNAPTOK_PREVIEW_STORE_PASSWORD").orNull
+                keyAlias = providers.environmentVariable("SNAPTOK_PREVIEW_KEY_ALIAS").orNull
+                keyPassword = providers.environmentVariable("SNAPTOK_PREVIEW_KEY_PASSWORD").orNull
+            }
+        }
+    }
     buildTypes {
         getByName("debug") { }
-        // The existing Preview channel uses this signer for in-place Library-preserving upgrades.
-        // Production distribution uses a dedicated release key or Play App Signing.
+        // Uses SNAPTOK_PREVIEW_STORE_* when provided for reproducible dedicated Preview signing,
+        // falling back to the local debug keystore only when unset to preserve existing in-place upgrades.
         create("preview") {
             initWith(getByName("release"))
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("previewSigning") ?: signingConfigs.getByName("debug")
             isDebuggable = false
             matchingFallbacks += listOf("release")
         }

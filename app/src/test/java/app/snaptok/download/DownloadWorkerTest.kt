@@ -308,4 +308,120 @@ class DownloadWorkerTest {
         } catch (_: CancellationException) { }
         assertEquals(JobStatus.QUEUED, db.downloads().get(job.id)!!.status)
     }
+
+    @Test fun foregroundPromotionBlockedContinuesAndSaves() = runBlocking {
+        val result = worker().execute(
+            dao = db.downloads(),
+            engine = engine(),
+            publisher = publisher,
+            foreground = true,
+            promoteForeground = { throw IllegalStateException("Foreground service quota reached") },
+        )
+        assertEquals(ListenableWorker.Result.success(), result)
+        val saved = db.downloads().get(job.id)!!
+        assertEquals(JobStatus.SAVED, saved.status)
+        assertEquals("content://media/external/video/media/1", saved.mediaUri)
+    }
+
+    @Test fun permanentFailureDeletesStagingWhileTransientRetryPreservesIt() = runBlocking {
+        val staging = File(context.cacheDir, "test-staging-retry/${job.id}").apply { mkdirs() }
+        val partial = File(staging, "video.mp4.part").apply { writeText("partial-chunk") }
+        try {
+            assertEquals(
+                ListenableWorker.Result.retry(),
+                worker().execute(
+                    db.downloads(),
+                    engine(IOException("Connection reset")),
+                    publisher,
+                    false,
+                    stagingDirectory = staging,
+                ),
+            )
+            assertEquals(JobStatus.RETRYING, db.downloads().get(job.id)!!.status)
+            assertTrue("Retry must keep .part fragments for resume", partial.exists())
+
+            assertEquals(
+                ListenableWorker.Result.success(),
+                worker(1).execute(
+                    db.downloads(),
+                    engine(IOException("Video is private")),
+                    publisher,
+                    false,
+                    stagingDirectory = staging,
+                ),
+            )
+            assertEquals(JobStatus.FAILED, db.downloads().get(job.id)!!.status)
+            assertFalse("Permanent failure must remove orphaned staging dir", staging.exists())
+        } finally {
+            staging.deleteRecursively()
+        }
+    }
+
+    @Test fun userCancellationDeletesStagingWhileWorkInterruptionKeepsIt() = runBlocking {
+        val staging = File(context.cacheDir, "test-staging-cancel/${job.id}").apply { mkdirs() }
+        val partial = File(staging, "video.mp4.part").apply { writeText("resumable") }
+        try {
+            try {
+                worker().execute(
+                    db.downloads(),
+                    engine(CancellationException("Constraint lost")),
+                    publisher,
+                    false,
+                    stagingDirectory = staging,
+                )
+                fail("Expected cancellation")
+            } catch (_: CancellationException) { }
+            assertEquals(JobStatus.QUEUED, db.downloads().get(job.id)!!.status)
+            assertTrue("Work interruption must retain staging files", partial.exists())
+
+            val userCancelEngine = object : DownloadEngine {
+                override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo {
+                    db.downloads().cancel(job.id)
+                    throw CancellationException("User cancelled")
+                }
+            }
+            try {
+                worker().execute(
+                    db.downloads(),
+                    userCancelEngine,
+                    publisher,
+                    false,
+                    stagingDirectory = staging,
+                )
+                fail("Expected cancellation")
+            } catch (_: CancellationException) { }
+            assertEquals(JobStatus.CANCELLED, db.downloads().get(job.id)!!.status)
+            assertFalse("Explicit user cancellation must clean staging dir", staging.exists())
+        } finally {
+            staging.deleteRecursively()
+        }
+    }
+
+    @Test fun targetedDaoQueriesFilterSavedSourceAndOutputs() = runBlocking {
+        val dao = db.downloads()
+        val uri = "content://media/external/video/media/99"
+        val saved = job.copy(
+            id = "saved-1",
+            requestKey = "saved-1",
+            status = JobStatus.SAVED,
+            sourceId = "TikTok:777",
+            mediaUri = uri,
+            outputsJson = encodeOutputs(listOf(MediaOutput(uri, "video/mp4", "Saved"))),
+        )
+        val other = job.copy(
+            id = "saved-2",
+            requestKey = "saved-2",
+            status = JobStatus.SAVED,
+            sourceId = "TikTok:888",
+            mediaUri = "content://media/external/video/media/100",
+            outputsJson = encodeOutputs(listOf(MediaOutput("content://media/external/video/media/100", "video/mp4", "Other"))),
+        )
+        dao.insert(saved)
+        dao.insert(other)
+
+        assertEquals(listOf("saved-1"), dao.savedBySourceId(job.id, "TikTok:777").map { it.id })
+        assertTrue(dao.savedBySourceId("saved-1", "TikTok:777").isEmpty())
+        assertEquals(setOf("saved-1", "saved-2"), dao.savedOutputRefsExcept(job.id).map { it.id }.toSet())
+        assertEquals(setOf("saved-1", "saved-2"), dao.outputRefs().map { it.id }.toSet())
+    }
 }

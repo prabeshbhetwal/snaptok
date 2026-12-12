@@ -61,8 +61,8 @@ class ShareActivityTest {
             assertEquals(text, if (clipOnly) delivered.clipData?.getItemAt(0)?.text?.toString()
                 else delivered.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
             if (rejected) {
-                assertTrue(device.wait(Until.hasObject(By.textContains("Use a supported video-post link")), 10_000))
-                (device.wait(Until.findObject(By.text("Back")), 5000) ?: error("Share rejection Back button missing")).click()
+                assertTrue(device.wait(Until.hasObject(By.textContains("Use a supported video")), 10_000))
+                (device.wait(Until.findObject(By.text("Close")), 5000) ?: error("Share rejection Close button missing")).click()
             }
             assertTrue("ShareActivity did not finish", finished.await(10, TimeUnit.SECONDS))
             assertTrue("Sharing did not return to the caller", device.wait(Until.hasObject(By.pkg(context.packageName).text("Save")), 10_000))

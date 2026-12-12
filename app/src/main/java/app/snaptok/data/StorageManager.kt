@@ -11,13 +11,19 @@ import kotlinx.coroutines.withContext
 data class StorageSummary(val savedBytes: Long, val temporaryBytes: Long, val freeBytes: Long)
 class StorageManager(private val context: Context, private val dao: DownloadDao, private val publisher: VideoPublisher = GalleryPublisher(context)) {
     suspend fun summary(): StorageSummary = withContext(Dispatchers.IO) {
-        val uris = dao.all().flatMap { it.outputs().map { output -> output.uri } }.distinct()
+        val uris = dao.outputRefs().flatMap { it.outputs().map { output -> output.uri } }.distinct()
         val bytes = uris.sumOf { value -> runCatching {
             context.contentResolver.query(value.toUri(), arrayOf(OpenableColumns.SIZE), null, null, null)?.use { if (it.moveToFirst()) it.getLong(0) else 0L } ?: 0L
         }.getOrDefault(0L) }
         @Suppress("UsableSpace")
         val freeBytes = context.cacheDir.usableSpace
-        StorageSummary(bytes, java.io.File(context.cacheDir, "staging").walkTopDown().filter { it.isFile }.sumOf { it.length() }, freeBytes)
+        val dirBytes = listOf("staging", "app-updates", app.snaptok.security.CookieVault.VAULT_TMP_DIR).sumOf { sub ->
+            java.io.File(context.cacheDir, sub).walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        }
+        val exportBytes = context.cacheDir.listFiles().orEmpty()
+            .filter { it.isFile && it.name.startsWith("export-") }
+            .sumOf { it.length() }
+        StorageSummary(bytes, dirBytes + exportBytes, freeBytes)
     }
     suspend fun delete(job: DownloadJob): Unit = withContext(Dispatchers.IO) {
         val current = dao.get(job.id) ?: return@withContext
@@ -31,7 +37,7 @@ class StorageManager(private val context: Context, private val dao: DownloadDao,
         }
         // Aliases that point to the same file must not retain a misleading Saved entry.
         val uris = outputs.map { it.uri }.toSet()
-        dao.all().filter { it.outputs().any { output -> output.uri in uris } }.forEach { alias ->
+        dao.outputRefs().filter { it.outputs().any { output -> output.uri in uris } }.forEach { alias ->
             if (alias.status == JobStatus.SAVED) dao.removeFinished(alias.id)
             else if (alias.status in listOf(JobStatus.FAILED, JobStatus.CANCELLED)) {
                 dao.outputs(alias.id, encodeOutputs(alias.outputs().filter { it.uri !in uris }))
@@ -39,5 +45,25 @@ class StorageManager(private val context: Context, private val dao: DownloadDao,
             }
         }
         dao.removeFinished(current.id)
+    }
+
+    companion object {
+        internal fun cleanOrphanedExports(
+            cacheDir: java.io.File,
+            minAgeMs: Long = 0L,
+            nowMs: Long = System.currentTimeMillis(),
+        ): Long {
+            var cleared = 0L
+            cacheDir.listFiles().orEmpty()
+                .filter { file ->
+                    file.isFile && file.name.startsWith("export-") &&
+                        (minAgeMs <= 0L || (nowMs - file.lastModified()) >= minAgeMs)
+                }
+                .forEach { file ->
+                    val length = file.length()
+                    if (file.delete()) cleared += length
+                }
+            return cleared
+        }
     }
 }

@@ -106,4 +106,26 @@ class FailurePolicyTest {
         assertTrue(failure.message.contains("updating"))
         assertFalse(failure.message.contains("private-token"))
     }
+
+    @Test fun securityVaultTlsAndCustomArgErrorsNeverTriggerPointlessRetries() {
+        val ssrf = FailurePolicy.classify(app.snaptok.security.PublicNetworkBlockedException("Blocked 127.0.0.1"))
+        assertFalse(ssrf.retryable)
+        assertTrue(ssrf.message.contains("blocked for security"))
+
+        val flags = FailurePolicy.classify(app.snaptok.download.CustomArgsRejectedException("Bad flag"))
+        assertFalse(flags.retryable)
+        assertTrue(flags.message.contains("Custom extractor flags"))
+
+        val keyInvalid = FailurePolicy.classify(app.snaptok.security.CookieVaultKeyInvalidatedException("Key reset"))
+        assertFalse(keyInvalid.retryable)
+        assertTrue(keyInvalid.message.contains("Cookies Vault"))
+
+        val tls = FailurePolicy.classify(javax.net.ssl.SSLHandshakeException("CERTIFICATE_VERIFY_FAILED"))
+        assertFalse(tls.retryable)
+        assertTrue(tls.message.contains("HTTPS connection"))
+
+        val ageGate = FailurePolicy.classify(IOException("ERROR: Sign in to confirm you're not a bot"))
+        assertFalse(ageGate.retryable)
+        assertTrue(ageGate.message.contains("requires login"))
+    }
 }

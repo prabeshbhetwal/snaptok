@@ -16,6 +16,7 @@ internal object YouTubePhotoPost {
     private const val MAX_PAGE_BYTES = 3 * 1024 * 1024
     private const val MAX_POST_IMAGES = 10
     private val postPath = Regex("/post/(Ugk[A-Za-z0-9_-]{21,97})")
+    private val trustedMediaHosts = setOf("yt3.ggpht.com", "yt3.googleusercontent.com", "lh3.googleusercontent.com")
     private val initialData = Regex("""<script(?:\s+[^>]*)?>\s*(?:var\s+ytInitialData|window\["ytInitialData"\])\s*=\s*""")
 
     suspend fun load(url: String): PhotoPost? = runInterruptible(Dispatchers.IO) {
@@ -27,11 +28,13 @@ internal object YouTubePhotoPost {
         connection.connectTimeout = 15_000
         connection.readTimeout = 20_000
         connection.setRequestProperty("Accept", "text/html")
-        connection.setRequestProperty("User-Agent", "Mozilla/5.0")
+        connection.setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+        connection.setRequestProperty("User-Agent", PHOTO_BROWSER_USER_AGENT)
         try {
             when (val status = connection.responseCode) {
                 200 -> parse(readPhotoPage(connection, MAX_PAGE_BYTES, "YouTube"), id)
-                in 300..399, 401, 404, 410 -> null
+                401 -> throw PhotoHttpException(401, "YouTube")
+                in 300..399, 404, 410 -> null
                 else -> throw IOException("HTTP Error $status: YouTube could not return the public post")
             }
         } finally {
@@ -42,7 +45,7 @@ internal object YouTubePhotoPost {
     fun mediaUrl(value: String): Boolean {
         if (value.length > 2048) return false
         val uri = runCatching { URI(value) }.getOrNull() ?: return false
-        return trustedUrl(uri, "yt3.ggpht.com") && uri.rawPath.orEmpty().length > 1
+        return trustedMediaHosts.any { trustedUrl(uri, it) } && uri.rawPath.orEmpty().length > 1
     }
 
     internal fun parse(html: String, expectedId: String): PhotoPost? {

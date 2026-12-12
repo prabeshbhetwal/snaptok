@@ -3,23 +3,28 @@ package app.snaptok.ui
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.provider.Settings
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.snaptok.BuildConfig
-import app.snaptok.R
 import app.snaptok.core.VideoQuality
 import app.snaptok.data.*
 import app.snaptok.download.MediaNaming
@@ -32,14 +37,16 @@ internal fun AdvancedSettingsScreen(
     settings: DownloadSettings,
     presets: Map<String, PlatformPreset>,
     editPlatform: (String) -> Unit,
+    initialSheet: String? = null,
     onBack: () -> Unit,
+    showBack: Boolean = true,
+    bottomPadding: Dp = SnapTokLayout.PagePadding,
 ) {
     val context = LocalContext.current
-    val uriHandler = LocalUriHandler.current
     val cookieSummary by model.cookieSummary.collectAsStateWithLifecycle()
-    var showCookieSheet by rememberSaveable { mutableStateOf(false) }
-    var argsDraft by rememberSaveable(settings.options.customArgs) { mutableStateOf(settings.options.customArgs) }
-    var argsError by remember { mutableStateOf<String?>(null) }
+    var showCookieSheet by rememberSaveable(initialSheet) { mutableStateOf(initialSheet == "cookies") }
+    var showFlagsSheet by rememberSaveable(initialSheet) { mutableStateOf(initialSheet == "flags") }
+    var platformsExpanded by rememberSaveable { mutableStateOf(false) }
 
     if (showCookieSheet) {
         CookieVaultSheet(
@@ -49,6 +56,8 @@ internal fun AdvancedSettingsScreen(
             onToggleEnabled = { enabled ->
                 model.changeSettings { it.copy(options = it.options.copy(useCookies = enabled)) }
             },
+            onToggleDomain = model::setCookieDomainEnabled,
+            onToggleGenericSites = model::setAllowGenericCookieSites,
             onImportUri = model::importCookiesFromUri,
             onImportText = model::importCookiesText,
             onClear = model::clearCookies,
@@ -57,58 +66,100 @@ internal fun AdvancedSettingsScreen(
         )
     }
 
+    if (showFlagsSheet) {
+        CustomFlagsSheet(
+            currentArgs = settings.options.customArgs,
+            reduceMotion = settings.reduceMotion,
+            onSave = model::saveCustomArgs,
+            onDismiss = { showFlagsSheet = false },
+        )
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(SnapTokLayout.PagePadding),
+        contentPadding = PaddingValues(start = SnapTokLayout.PagePadding, end = SnapTokLayout.PagePadding, top = SnapTokLayout.PagePadding, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(SnapTokLayout.SectionGap),
     ) {
         item("adv-header") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(
-                    onClick = onBack,
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                ) {
-                    Icon(SnapIcons.ChevronLeft, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Settings")
-                }
-                PageHeading(
-                    title = "Advanced settings",
-                    description = "Power-user queue rules, formats, playlists, encrypted cookies, and custom yt-dlp flags.",
-                )
-            }
+            SettingsSubpageHeader(
+                title = "Advanced settings",
+                description = "Per-site defaults, queue limits, formats, and sign-in cookies.",
+                onBack = onBack,
+                showBack = showBack,
+            )
         }
 
-        item("adv-sec-platforms") { SettingsSectionHeading("Per-platform overrides") }
+        item("adv-sec-platforms") { SettingsSectionHeading("Per-site overrides") }
         item("adv-platforms") {
-            SettingCard("Defaults by platform") {
-                SettingsDetail("Use a separate video quality or save folder for specific platforms.")
-                DOWNLOAD_PLATFORMS.forEachIndexed { index, platform ->
-                    if (index > 0) TitaniumHairline()
-                    val preset = presets[platform]
-                    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(platform, style = MaterialTheme.typography.titleSmall)
-                            if (preset == null) {
-                                SettingsDetail("Uses app defaults")
-                            } else {
-                                SettingsDetail("${VideoQuality.label(preset.qualityHeight)} · ${preset.destinationLabel}")
+            val customisedCount = presets.size
+            val platformSummary = when {
+                customisedCount == 0 -> "Using app defaults · Tap to customise a site"
+                customisedCount == 1 -> "1 site customised (${platformDisplayName(presets.keys.first(), forSettings = true)})"
+                else -> "$customisedCount sites customised"
+            }
+            SettingsGroup {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = SnapTokLayout.TouchTarget)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(role = Role.Button) { platformsExpanded = !platformsExpanded }
+                        .semantics { stateDescription = if (platformsExpanded) "Expanded" else "Collapsed" }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Defaults by platform", style = MaterialTheme.typography.titleMedium)
+                        SettingsDetail(platformSummary)
+                    }
+                    Icon(
+                        SnapIcons.ArrowDropDown,
+                        null,
+                        Modifier.size(22.dp).rotate(if (platformsExpanded) 180f else 0f),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (platformsExpanded) {
+                    DOWNLOAD_PLATFORMS.forEach { platform ->
+                        TitaniumHairline()
+                        val preset = presets[platform]
+                        val display = platformDisplayName(platform, forSettings = true)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = SnapTokLayout.TouchTarget)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(role = Role.Button) { editPlatform(platform) }
+                                .semantics { contentDescription = "Edit $display defaults" }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(display, style = MaterialTheme.typography.titleSmall)
+                                if (preset == null) {
+                                    SettingsDetail("Uses app defaults")
+                                } else {
+                                    SettingsDetail("${VideoQuality.label(preset.qualityHeight)} · ${preset.destinationLabel}")
+                                }
                             }
+                            Text(
+                                "Edit",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
                         }
-                        TextButton(
-                            onClick = { editPlatform(platform) },
-                            modifier = Modifier.semanticsLabel("Edit $platform defaults"),
-                        ) { Text("Edit") }
                     }
                 }
             }
         }
 
-        item("adv-sec-queue") { SettingsSectionHeading("Queue & network rules") }
-        item("adv-parallel") {
-            SettingCard("Parallel downloads") {
+        item("adv-sec-queue") { SettingsSectionHeading("Queue & network") }
+        item("adv-queue") {
+            SettingsGroup {
                 ChoiceRow(
-                    title = "Simultaneous jobs",
+                    title = "Parallel downloads",
                     choices = listOf("1" to "1 (Battery)", "2" to "2 (Balanced)", "3" to "3 (Fast)"),
                     selected = settings.parallelDownloads.toString(),
                 ) { value ->
@@ -117,62 +168,62 @@ internal fun AdvancedSettingsScreen(
                     }
                 }
                 SettingsDetail(
-                    if (model.isLowRamDevice) "This device is low-RAM, so SnapTok keeps extraction at 1 concurrent job for reliability."
-                    else "Runs up to ${settings.parallelDownloads} downloads concurrently while keeping media publication atomic.",
+                    if (model.isLowRamDevice) "Kept at 1 download at a time on this device to keep things smooth."
+                    else "Downloads up to ${settings.parallelDownloads} items at the same time.",
                 )
                 TitaniumHairline()
                 SettingsToggle(
                     "Skip already-saved links",
-                    "Prevent duplicate files when a link is already saved in your Library.",
+                    "Avoid duplicate files when a link is already in your Library.",
                     settings.skipDuplicates,
                 ) { enabled -> model.changeSettings { it.copy(skipDuplicates = enabled) } }
-            }
-        }
-
-        item("adv-limits") {
-            SettingCard("Download limits") {
-                SettingsToggle("Unmetered connections only", "Wait for a network Android marks as unmetered.", settings.options.unmetered) { enabled ->
+                TitaniumHairline()
+                SettingsToggle("Wi-Fi only", "Wait for Wi-Fi or an unmetered connection.", settings.options.unmetered) { enabled ->
                     model.changeSettings { it.copy(options = it.options.copy(unmetered = enabled)) }
                 }
-                SettingsToggle("Only while charging", "Queue downloads until the phone is charging.", settings.options.charging) { enabled ->
+                SettingsToggle("Only while charging", "Wait until the phone is charging.", settings.options.charging) { enabled ->
                     model.changeSettings { it.copy(options = it.options.copy(charging = enabled)) }
                 }
                 TitaniumHairline()
                 var expanded by remember { mutableStateOf(false) }
+                val limitLabel = formatSizeLimitMb(settings.options.maxSizeMb)
                 Text("Maximum file size", style = MaterialTheme.typography.titleSmall)
                 Box {
                     OutlinedButton(
                         onClick = { expanded = true },
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.semantics { contentDescription = "Maximum file size, ${settings.options.maxSizeMb} MB" },
+                        modifier = Modifier.semantics {
+                            contentDescription = "Maximum file size"
+                            stateDescription = limitLabel
+                        },
                     ) {
-                        Text("${settings.options.maxSizeMb} MB")
+                        Text(limitLabel)
                         Spacer(Modifier.width(4.dp))
                         Icon(SnapIcons.ArrowDropDown, null, Modifier.size(18.dp))
                     }
                     DropdownMenu(expanded, { expanded = false }) {
                         DOWNLOAD_SIZE_LIMITS.forEach { mb ->
-                            DropdownMenuItem(text = { Text("$mb MB") }, onClick = {
+                            DropdownMenuItem(text = { Text(formatSizeLimitMb(mb)) }, onClick = {
                                 model.changeSettings { it.copy(options = it.options.copy(maxSizeMb = mb)) }
                                 expanded = false
                             })
                         }
                     }
                 }
-                SettingsDetail("Applies to new downloads. Merging separate audio and video can use temporary staging space.")
+                SettingsDetail("Applies to new downloads. Large videos may temporarily use extra storage while saving.")
             }
         }
 
-        item("adv-sec-playlists") { SettingsSectionHeading("Playlists & open web") }
+        item("adv-sec-playlists") { SettingsSectionHeading("Playlists & websites") }
         item("adv-playlists") {
-            SettingCard("Playlists & supported sites") {
+            SettingsGroup {
                 ChoiceRow(
                     title = "When a link contains a playlist",
                     choices = listOf("single" to "Single video", "ask" to "Ask & pick", "whole" to "Whole playlist"),
                     selected = settings.playlistMode,
                 ) { mode -> model.changeSettings { it.copy(playlistMode = mode) } }
                 ChoiceRow(
-                    title = "Playlist safety cap",
+                    title = "Playlist limit",
                     choices = PLAYLIST_CAPS.map { it.toString() to "$it items" },
                     selected = settings.playlistCap.toString(),
                 ) { cap ->
@@ -182,41 +233,41 @@ internal fun AdvancedSettingsScreen(
                 }
                 TitaniumHairline()
                 SettingsToggle(
-                    "Any public HTTPS media site (1,000+ sites)",
-                    "Allow yt-dlp to extract public HTTPS links beyond the core social platforms. Private IPs and local hosts are always blocked.",
+                    "Allow any public website",
+                    "Support 1,000+ public websites beyond core social apps. Local and private addresses are always blocked.",
                     settings.allowAnyHttps,
                 ) { enabled -> model.changeSettings { it.copy(allowAnyHttps = enabled) } }
             }
         }
 
-        item("adv-sec-media") { SettingsSectionHeading("Formats, metadata & naming") }
+        item("adv-sec-media") { SettingsSectionHeading("Formats, info & naming") }
         item("adv-containers") {
-            SettingCard("Containers, audio & metadata") {
+            SettingsGroup {
                 ChoiceRow(
-                    title = "Video container",
-                    choices = listOf("mp4" to "MP4 (Universal)", "mkv" to "MKV (Matroska)"),
+                    title = "Video format",
+                    choices = listOf("mp4" to "MP4 (Universal)", "mkv" to "MKV (Preserves tracks)"),
                     selected = settings.options.container,
                 ) { container ->
                     model.changeSettings { it.copy(options = it.options.copy(container = container)) }
                 }
                 ChoiceRow(
                     title = "Audio-only format",
-                    choices = listOf("m4a" to "M4A (AAC)", "original" to "Original stream"),
+                    choices = listOf("m4a" to "M4A (Compatible)", "original" to "Original quality"),
                     selected = settings.options.audioFormat,
                 ) { format ->
                     model.changeSettings { it.copy(options = it.options.copy(audioFormat = format)) }
                 }
                 TitaniumHairline()
                 SettingsToggle(
-                    "Embed title & creator metadata",
-                    "Writes title and uploader tags into saved media using lossless stream copy.",
+                    "Embed title & creator info",
+                    "Saves the title and creator details inside the file without re-encoding.",
                     settings.options.embedMetadata,
                 ) { enabled ->
                     model.changeSettings { it.copy(options = it.options.copy(embedMetadata = enabled)) }
                 }
                 SettingsToggle(
                     "Download English subtitles",
-                    "Saves sidecar .srt or .vtt captions alongside the video when available.",
+                    "Saves subtitle files (.srt or .vtt) alongside the video when available.",
                     settings.options.downloadSubtitles,
                 ) { enabled ->
                     model.changeSettings { it.copy(options = it.options.copy(downloadSubtitles = enabled)) }
@@ -224,10 +275,17 @@ internal fun AdvancedSettingsScreen(
                 TitaniumHairline()
                 var templateMenu by remember { mutableStateOf(false) }
                 val currentTemplateLabel = MediaNaming.TEMPLATES.firstOrNull { it.first == settings.options.filenameTemplate }?.second
-                    ?: "SnapTok ID (Default)"
+                    ?: "Default (SnapTok ID)"
                 Text("Filename template", style = MaterialTheme.typography.titleSmall)
                 Box {
-                    OutlinedButton(onClick = { templateMenu = true }, shape = RoundedCornerShape(14.dp)) {
+                    OutlinedButton(
+                        onClick = { templateMenu = true },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.semantics {
+                            contentDescription = "Filename template"
+                            stateDescription = currentTemplateLabel
+                        },
+                    ) {
                         Text(currentTemplateLabel)
                         Spacer(Modifier.width(4.dp))
                         Icon(SnapIcons.ArrowDropDown, null, Modifier.size(18.dp))
@@ -241,113 +299,147 @@ internal fun AdvancedSettingsScreen(
                         }
                     }
                 }
-                SettingsDetail("Every template includes a short unique suffix so duplicate titles never collide.")
+                SettingsDetail("Example · ${MediaNaming.previewExample(settings.options.filenameTemplate)}")
             }
         }
 
-        item("adv-sec-power") { SettingsSectionHeading("Cookies Vault & yt-dlp flags") }
-        item("adv-cookies") {
-            val semantics = LocalSnapTokSemanticColors.current
-            SettingCard("Encrypted Cookies Vault") {
-                Text(
-                    if (cookieSummary != null) {
-                        "AES-256-GCM · ${cookieSummary!!.cookieCount} cookies across ${cookieSummary!!.domainCount} domains" +
-                            if (settings.options.useCookies) " (Active)" else " (Paused)"
-                    } else {
-                        "No cookies stored"
-                    },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = if (cookieSummary != null && settings.options.useCookies) semantics.success else MaterialTheme.colorScheme.onSurface,
-                )
-                SettingsDetail("Optional Netscape cookies.txt encrypted in Android Keystore for signed-in or age-gated public links.")
-                OutlinedButton(
+        item("adv-sec-developer") { SettingsSectionHeading("Sign-in & developer") }
+        item("adv-developer") {
+            val cookieStatus = if (cookieSummary != null) {
+                buildString {
+                    append("Encrypted · ${cookieSummary!!.cookieCount} cookies across ${cookieSummary!!.domainCount} sites")
+                    append(if (settings.options.useCookies) " (Domain-scoped)" else " (Paused)")
+                    if (cookieSummary!!.expiredCount > 0) append(" · ${cookieSummary!!.expiredCount} expired")
+                    else if (cookieSummary!!.expiringSoonCount > 0) append(" · Expiring soon")
+                }
+            } else {
+                "No cookies stored · Optional for age-restricted or member-only links"
+            }
+            val flagsStatus = CustomArgsPolicy.summarize(settings.options.customArgs)
+            SettingsGroup {
+                SettingsNavRow(
+                    title = "Cookies Vault",
+                    detail = cookieStatus,
                     onClick = { showCookieSheet = true },
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Icon(SnapIcons.Shield, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (cookieSummary != null) "Manage Cookies Vault" else "Set up Cookies Vault")
+                )
+                TitaniumHairline()
+                SettingsNavRow(
+                    title = "Custom extractor flags",
+                    detail = flagsStatus,
+                    onClick = { showFlagsSheet = true },
+                )
+                TitaniumHairline()
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Background & battery reliability", style = MaterialTheme.typography.titleSmall)
+                    SettingsDetail("If Android pauses long downloads or hides the Floating Save button on Samsung, OnePlus/OPPO, or Xiaomi devices, allow unrestricted battery usage for SnapTok.")
+                    OutlinedButton(
+                        onClick = {
+                            try {
+                                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            } catch (_: ActivityNotFoundException) {
+                                model.notify("Open Android Settings → Apps → SnapTok → Battery.")
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                    ) { Text("Android battery settings") }
                 }
             }
         }
+    }
+}
 
-        item("adv-custom-args") {
-            SettingCard("Custom yt-dlp flags (guarded)") {
-                SettingsDetail("Optional extra flags such as --sponsorblock-remove sponsor or --limit-rate 5M. Command execution, file paths, credential flags, and external downloaders are blocked.")
-                OutlinedTextField(
-                    value = argsDraft,
-                    onValueChange = {
-                        argsDraft = it.take(CustomArgsPolicy.MAX_LENGTH)
-                        argsError = when (val check = CustomArgsPolicy.parse(argsDraft)) {
-                            is CustomArgsPolicy.Result.Valid -> null
-                            is CustomArgsPolicy.Result.Rejected -> check.reason
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Extra yt-dlp arguments") },
-                    isError = argsError != null,
-                    supportingText = argsError?.let { msg -> { Text(msg) } },
-                    minLines = 1,
-                    maxLines = 3,
-                    shape = RoundedCornerShape(16.dp),
-                )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilledTonalButton(
-                        onClick = {
-                            val result = model.saveCustomArgs(argsDraft)
-                            argsError = (result as? CustomArgsPolicy.Result.Rejected)?.reason
-                        },
-                        enabled = argsError == null && argsDraft.trim() != settings.options.customArgs,
-                        shape = RoundedCornerShape(14.dp),
-                    ) { Text("Save flags") }
-                    if (settings.options.customArgs.isNotBlank() || argsDraft.isNotBlank()) {
-                        TextButton(onClick = {
-                            argsDraft = ""
-                            argsError = null
-                            model.saveCustomArgs("")
-                        }) { Text("Clear") }
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun CustomFlagsSheet(
+    currentArgs: String,
+    reduceMotion: Boolean,
+    onSave: (String) -> CustomArgsPolicy.Result,
+    onDismiss: () -> Unit,
+) {
+    var draft by rememberSaveable(currentArgs) { mutableStateOf(currentArgs) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        contentWindowInsets = { WindowInsets.navigationBars },
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text("Extractor presets & flags", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
+            SettingsDetail(
+                "Pick safe presets below or enter allowlisted yt-dlp flags. " +
+                    "Proxies, TLS overrides, headers, file paths, and command execution are always blocked."
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Safe presets", style = MaterialTheme.typography.titleSmall)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CustomArgsPolicy.PRESETS.forEach { preset ->
+                        val active = CustomArgsPolicy.isPresetActive(draft, preset)
+                        FilterChip(
+                            selected = active,
+                            onClick = {
+                                draft = CustomArgsPolicy.togglePreset(draft, preset)
+                                error = when (val check = CustomArgsPolicy.parse(draft)) {
+                                    is CustomArgsPolicy.Result.Valid -> null
+                                    is CustomArgsPolicy.Result.Rejected -> check.reason
+                                }
+                            },
+                            label = { Text(preset.label) },
+                        )
                     }
                 }
             }
-        }
-
-        item("adv-sec-reliability") { SettingsSectionHeading("Reliability & legal") }
-        item("adv-battery") {
-            SettingCard("Background & battery reliability") {
-                SettingsDetail("If Android pauses long background downloads or hides the floating Save button on Samsung, OnePlus/OPPO (ColorOS), or Xiaomi, allow unrestricted battery usage for SnapTok.")
-                OutlinedButton(
+            OutlinedTextField(
+                value = draft,
+                onValueChange = {
+                    draft = it.take(CustomArgsPolicy.MAX_LENGTH)
+                    error = when (val check = CustomArgsPolicy.parse(draft)) {
+                        is CustomArgsPolicy.Result.Valid -> null
+                        is CustomArgsPolicy.Result.Rejected -> check.reason
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Allowlisted yt-dlp flags (optional)") },
+                isError = error != null,
+                supportingText = error?.let { msg -> { Text(msg) } },
+                minLines = 2,
+                maxLines = 4,
+                shape = RoundedCornerShape(16.dp),
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
                     onClick = {
-                        try {
-                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                        } catch (_: ActivityNotFoundException) {
-                            model.notify("Open Android Settings → Apps → SnapTok → Battery.")
+                        when (val result = onSave(draft)) {
+                            is CustomArgsPolicy.Result.Valid -> onDismiss()
+                            is CustomArgsPolicy.Result.Rejected -> error = result.reason
                         }
                     },
+                    enabled = error == null && draft.trim() != currentArgs,
+                    modifier = Modifier.titaniumPressScale(enabled = error == null && draft.trim() != currentArgs, reduceMotion = reduceMotion),
                     shape = RoundedCornerShape(14.dp),
-                ) { Text("Android battery settings") }
-            }
-        }
-
-        item("adv-privacy") {
-            SettingCard("Privacy & supported links") {
-                Text(
-                    "Supports public videos, photo posts, audio, and playlists from TikTok, YouTube, Instagram, X, Facebook, Reddit, Twitch, and 1,000+ public HTTPS media sites.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                SettingsDetail("Downloads connect directly to their source from your phone. SnapTok has no accounts, no ads, and no analytics.")
-                SettingsDetail(stringResource(R.string.download_use_notice))
-                SettingsDetail("Licensed under GPL-3.0-only with LGPL-2.1 FFmpeg notices included in the app package.")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ) { Text("Save flags") }
+                if (currentArgs.isNotBlank() || draft.isNotBlank()) {
                     TextButton(onClick = {
-                        runCatching { uriHandler.openUri("https://github.com/prabeshbhetwal/snaptok/blob/master/docs/android-terms.md") }
-                            .onFailure { model.notify("Android could not open the usage and privacy notice.") }
-                    }) { Text("Usage and privacy notice") }
-                    TextButton(onClick = {
-                        runCatching { uriHandler.openUri("https://github.com/prabeshbhetwal/snaptok/blob/master/THIRD_PARTY_NOTICES.md") }
-                            .onFailure { model.notify("Android could not open the open-source notices.") }
-                    }) { Text("Open-source notices") }
+                        draft = ""
+                        error = null
+                        onSave("")
+                        onDismiss()
+                    }) { Text("Clear") }
                 }
-                SettingsDetail("SnapTok ${BuildConfig.VERSION_NAME} · build ${BuildConfig.VERSION_CODE}")
             }
         }
     }

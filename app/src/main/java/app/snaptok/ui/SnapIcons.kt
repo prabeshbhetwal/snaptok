@@ -42,4 +42,12 @@ object SnapIcons {
     val Share = icon("Share", "M15 8 L19 12 L15 16 M19 12 H9 A4 4 0 0 0 5 16 V18")
     val Info = icon("Info", "M12 3 A9 9 0 1 1 11.99 3 M12 10 V16 M12 7 H12.01")
     val Playlist = icon("Playlist", "M4 6 H16 M4 11 H16 M4 16 H11 M16 13 L21 16 L16 19 Z")
+    val Delete = icon("Delete", "M4 7 H20 M9 7 V4 H15 V7 M6 7 L7 20 H17 L18 7 M10 11 V16 M14 11 V16")
+    val Edit = icon("Edit", "M4 20 H8 L19 9 L15 5 L4 16 Z M13 7 L17 11")
+    val CheckCircle = icon("Selected", "M12 3 A9 9 0 1 1 11.99 3 M8.5 12.2 L11 14.7 L16 9.5")
+    val RadioUnchecked = icon("Unselected", "M12 3 A9 9 0 1 1 11.99 3")
+    val SelectAll = icon("Select", "M4 5 H9 V10 H4 Z M15 5 H20 V10 H15 Z M4 14 H9 V19 H4 Z M15 16.5 L17 18.5 L20.5 14.5")
+    val Sort = icon("Sort", "M4 7 H20 M4 12 H15 M4 17 H10")
+    val PhotoLibrary = icon("Photos", "M4 6 H20 V19 H4 Z M8.5 10 A1.5 1.5 0 1 1 8.49 10 M5 17 L10 12.5 L13.5 15.5 L16 13 L19 17")
+    val Collections = icon("Collections", "M4 6 H16 V20 L10 16.5 L4 20 Z M8 3 H20 V16")
 }

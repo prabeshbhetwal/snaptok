@@ -236,7 +236,7 @@ class DownloadQueue(
 
     private fun requireDirectDownload(job: DownloadJob) {
         require(!job.requestKey.startsWith("export:")) { "Export again from the original file." }
-        require(!job.requestKey.startsWith("import:")) { "This legacy local import cannot be re-downloaded." }
+        require(!job.requestKey.startsWith("import:")) { "Imported files cannot be re-downloaded." }
     }
 
     private suspend fun schedule(id: String, replace: Boolean = false) = scheduler.schedule(id, replace)

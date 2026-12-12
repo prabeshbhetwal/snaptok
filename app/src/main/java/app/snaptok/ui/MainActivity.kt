@@ -16,10 +16,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
@@ -31,25 +30,42 @@ import kotlinx.coroutines.flow.filterIsInstance
 internal const val EXTRA_DOWNLOAD_DETAILS_ID = "downloadDetailsId"
 internal const val EXTRA_PLAY_DOWNLOAD_ID = "openJobId"
 internal const val EXTRA_COPIED_POST_LINK = "app.snaptok.extra.COPIED_POST_LINK"
+internal const val EXTRA_OPEN_FLOATING_SETTINGS = "openFloatingSettings"
+internal const val ACTION_SHORTCUT_SAVE_CLIPBOARD = "app.snaptok.SHORTCUT_SAVE_CLIPBOARD"
+internal const val ACTION_SHORTCUT_TOGGLE_FLOATING = "app.snaptok.SHORTCUT_TOGGLE_FLOATING"
+internal const val ACTION_SHORTCUT_LIBRARY = "app.snaptok.SHORTCUT_LIBRARY"
 private const val FOCUSED_DOWNLOAD_STATE = "focusedDownloadId"
 private const val SELECTED_PAGE_STATE = "selectedPage"
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<MainViewModel>()
     private var focusedDownloadId by mutableStateOf<String?>(null)
+    private var pendingSettingsSubpage by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null) openDownloadIntent(intent)
-        else {
+        if (savedInstanceState == null) {
+            if (openDownloadIntent(intent, fromCreate = true)) {
+                finish()
+                return
+            }
+        } else {
             focusedDownloadId = savedInstanceState.getString(FOCUSED_DOWNLOAD_STATE)
             model.page.value = if (focusedDownloadId != null) 1 else savedInstanceState.getInt(SELECTED_PAGE_STATE).coerceIn(0, 2)
         }
         setContent {
             val settings by model.preferences.collectAsStateWithLifecycle()
-            SnapTokTheme(mode = settings.theme, dynamicColor = settings.dynamicColor) {
-                SnapTokScreen(model, focusedDownloadId, ::showDownload, ::dismissDownload, ::downloadUnavailable)
+            SnapTokTheme(mode = settings.theme, dynamicColor = settings.dynamicColor, reduceMotion = settings.reduceMotion) {
+                SnapTokScreen(
+                    model = model,
+                    focusedDownloadId = focusedDownloadId,
+                    pendingSettingsSubpage = pendingSettingsSubpage,
+                    clearPendingSettingsSubpage = { pendingSettingsSubpage = null },
+                    showDownload = ::showDownload,
+                    dismissDownload = ::dismissDownload,
+                    downloadUnavailable = ::downloadUnavailable,
+                )
             }
         }
     }
@@ -57,7 +73,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        openDownloadIntent(intent)
+        openDownloadIntent(intent, fromCreate = false)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -66,11 +82,44 @@ class MainActivity : ComponentActivity() {
         outState.putInt(SELECTED_PAGE_STATE, model.page.value)
     }
 
-    private fun openDownloadIntent(intent: Intent) {
+    private fun openDownloadIntent(intent: Intent, fromCreate: Boolean = false): Boolean {
+        when (intent.action) {
+            ACTION_SHORTCUT_SAVE_CLIPBOARD -> {
+                intent.action = null
+                startActivity(
+                    Intent(this, app.snaptok.overlay.SaveClipboardActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
+                )
+                return fromCreate
+            }
+            ACTION_SHORTCUT_TOGGLE_FLOATING -> {
+                intent.action = null
+                val serviceIntent = Intent(this, app.snaptok.overlay.FloatingSaveService::class.java)
+                if (app.snaptok.overlay.FloatingSaveService.active.value) {
+                    stopService(serviceIntent)
+                    Toast.makeText(this, "Floating Save hidden.", Toast.LENGTH_SHORT).show()
+                    return fromCreate
+                }
+                if (android.provider.Settings.canDrawOverlays(this)) {
+                    runCatching { ContextCompat.startForegroundService(this, serviceIntent) }
+                    return fromCreate
+                }
+                focusedDownloadId = null
+                pendingSettingsSubpage = "floating"
+                model.page.value = 2
+                return false
+            }
+            ACTION_SHORTCUT_LIBRARY -> {
+                intent.action = null
+                focusedDownloadId = null
+                model.page.value = 1
+                return false
+            }
+        }
         val detailsId = intent.getStringExtra(EXTRA_DOWNLOAD_DETAILS_ID)
         if (!detailsId.isNullOrBlank()) {
             showDownload(detailsId)
-            return
+            return false
         }
         val copied = intent.getStringExtra(EXTRA_COPIED_POST_LINK)
         if (!copied.isNullOrBlank()) {
@@ -79,7 +128,15 @@ class MainActivity : ComponentActivity() {
             focusedDownloadId = null
             model.input.value = copied
             model.page.value = 0
-            return
+            return false
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_FLOATING_SETTINGS, false)) {
+            intent.removeExtra(EXTRA_OPEN_FLOATING_SETTINGS)
+            model.closePlayer()
+            focusedDownloadId = null
+            pendingSettingsSubpage = "floating"
+            model.page.value = 2
+            return false
         }
         intent.getStringExtra(EXTRA_PLAY_DOWNLOAD_ID)?.let { id ->
             focusedDownloadId = null
@@ -89,6 +146,7 @@ class MainActivity : ComponentActivity() {
             focusedDownloadId = null
             model.page.value = 1
         }
+        return false
     }
 
     private fun showDownload(id: String) {
@@ -127,17 +185,26 @@ class MainActivity : ComponentActivity() {
 private fun SnapTokScreen(
     model: MainViewModel,
     focusedDownloadId: String?,
+    pendingSettingsSubpage: String?,
+    clearPendingSettingsSubpage: () -> Unit,
     showDownload: (String) -> Unit,
     dismissDownload: (String) -> Unit,
     downloadUnavailable: (String) -> Unit,
 ) {
     val jobs by model.jobs.collectAsStateWithLifecycle()
     val preferences by model.preferences.collectAsStateWithLifecycle()
+    val effectiveReduceMotion = preferences.reduceMotion || LocalEffectiveReduceMotion.current
     val player by model.player.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val tab by model.page.collectAsStateWithLifecycle()
     var destinationPlatform by rememberSaveable { mutableStateOf<String?>(null) }
-    var advancedOpen by rememberSaveable { mutableStateOf(false) }
+    var settingsSubpage by rememberSaveable { mutableStateOf<String?>(null) }
+    LaunchedEffect(pendingSettingsSubpage) {
+        if (pendingSettingsSubpage != null) {
+            settingsSubpage = pendingSettingsSubpage
+            clearPendingSettingsSubpage()
+        }
+    }
     val pageState = rememberSaveableStateHolder()
     val snackbar = remember { SnackbarHostState() }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(model::chooseFolder) }
@@ -167,9 +234,9 @@ private fun SnapTokScreen(
         }
     }
 
-    BackHandler(enabled = (tab != 0 || advancedOpen) && player == null) {
+    BackHandler(enabled = (tab != 0 || settingsSubpage != null) && player == null) {
         when {
-            tab == 2 && advancedOpen -> advancedOpen = false
+            tab == 2 && settingsSubpage != null -> settingsSubpage = null
             tab == 1 && focusedDownloadId != null -> dismissDownload(focusedDownloadId)
             else -> model.page.value = 0
         }
@@ -193,12 +260,12 @@ private fun SnapTokScreen(
 
     fun selectTab(index: Int) {
         if (tab == index) {
-            if (index == 2 && advancedOpen) advancedOpen = false
+            if (index == 2 && settingsSubpage != null) settingsSubpage = null
             else model.requestScrollToTop(index)
             return
         }
         focusedDownloadId?.let(dismissDownload)
-        if (index != 2) advancedOpen = false
+        if (index != 2) settingsSubpage = null
         model.page.value = index
     }
 
@@ -212,8 +279,31 @@ private fun SnapTokScreen(
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp
+        val layout = windowLayoutInfo(maxWidth, maxHeight)
+        val useRail = layout.useRail
         val semantics = LocalSnapTokSemanticColors.current
+        val activeCount = remember(jobs) { jobs.count(::activeDownload) }
+        val engineStale by model.engineStale.collectAsStateWithLifecycle()
+
+        @Composable
+        fun NavIcon(index: Int, icon: androidx.compose.ui.graphics.vector.ImageVector) {
+            if (index == 1 && activeCount > 0) {
+                BadgedBox(
+                    badge = {
+                        Badge(
+                            containerColor = MaterialTheme.colorScheme.tertiary,
+                            contentColor = MaterialTheme.colorScheme.onTertiary,
+                        ) { Text(activeCount.coerceAtMost(99).toString()) }
+                    },
+                ) { Icon(icon, null) }
+            } else if (index == 2 && engineStale) {
+                BadgedBox(
+                    badge = { Badge(containerColor = semantics.warning) },
+                ) { Icon(icon, null) }
+            } else {
+                Icon(icon, null)
+            }
+        }
 
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
@@ -230,8 +320,8 @@ private fun SnapTokScreen(
                                 NavigationBarItem(
                                     selected = tab == index,
                                     onClick = { selectTab(index) },
-                                    icon = { Icon(item.second, null) },
-                                    label = { Text(item.first) },
+                                    icon = { NavIcon(index, item.second) },
+                                    label = { Text(item.first, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                                     colors = NavigationBarItemDefaults.colors(
                                         selectedIconColor = MaterialTheme.colorScheme.primary,
                                         selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -256,8 +346,8 @@ private fun SnapTokScreen(
                             NavigationRailItem(
                                 selected = tab == index,
                                 onClick = { selectTab(index) },
-                                icon = { Icon(item.second, null) },
-                                label = { Text(item.first) },
+                                icon = { NavIcon(index, item.second) },
+                                label = { Text(item.first, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = MaterialTheme.colorScheme.primary,
                                     selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -268,25 +358,21 @@ private fun SnapTokScreen(
                             )
                         }
                     }
-                    VerticalDivider(thickness = 0.75.dp, color = semantics.hairline)
+                    VerticalDivider(thickness = SnapTokLayout.CardBorder, color = semantics.hairline)
                 }
 
                 Box(
                     modifier = Modifier.weight(1f).fillMaxHeight(),
-                    contentAlignment = Alignment.TopCenter,
                 ) {
                     AnimatedContent(
                         targetState = tab,
                         transitionSpec = {
                             SnapTokMotion.pageTransition(
                                 forward = targetState > initialState,
-                                reduceMotion = preferences.reduceMotion,
+                                reduceMotion = effectiveReduceMotion,
                             )
                         },
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .widthIn(max = if (useRail) SnapTokLayout.MaxContentWidth else Dp.Unspecified)
-                            .fillMaxWidth(),
+                        modifier = Modifier.fillMaxSize(),
                         label = "PageTransition",
                     ) { page ->
                         pageState.SaveableStateProvider(page) {
@@ -302,6 +388,7 @@ private fun SnapTokScreen(
                                     library = { model.page.value = 1 },
                                     openSettings = { model.page.value = 2 },
                                     showDownload = showDownload,
+                                    layout = layout,
                                 )
                                 1 -> LibraryScreen(
                                     model = model,
@@ -313,6 +400,17 @@ private fun SnapTokScreen(
                                     downloadUnavailable = downloadUnavailable,
                                     chooseRetryFolder = ::chooseRetryFolder,
                                     handlesBack = tab == 1 && player == null,
+                                    layout = layout,
+                                    openCookiesVault = {
+                                        focusedDownloadId?.let(dismissDownload)
+                                        settingsSubpage = "advanced-cookies"
+                                        model.page.value = 2
+                                    },
+                                    openCustomFlags = {
+                                        focusedDownloadId?.let(dismissDownload)
+                                        settingsSubpage = "advanced-flags"
+                                        model.page.value = 2
+                                    },
                                 )
                                 else -> SettingsScreen(
                                     model = model,
@@ -320,9 +418,10 @@ private fun SnapTokScreen(
                                     folder = ::folder,
                                     destinationPlatform = destinationPlatform,
                                     platformPresented = { destinationPlatform = null },
-                                    advancedOpen = advancedOpen,
-                                    setAdvancedOpen = { advancedOpen = it },
+                                    subpage = settingsSubpage,
+                                    setSubpage = { settingsSubpage = it },
                                     notifications = openSystemNotifications,
+                                    layout = layout,
                                 )
                             }
                         }
@@ -333,13 +432,20 @@ private fun SnapTokScreen(
     }
 }
 
-fun shareSaved(context: Context, job: DownloadJob) {
+fun shareSaved(context: Context, job: DownloadJob) = shareSavedMultiple(context, listOf(job))
+
+fun shareSavedMultiple(context: Context, jobs: List<DownloadJob>) {
     try {
-        val outputs = job.outputs()
+        val outputs = jobs.flatMap { it.outputs() }.distinctBy { it.uri }
         require(outputs.isNotEmpty())
         val uris = ArrayList(outputs.map { it.uri.toUri() })
         val type = outputs.map { it.mimeType }.distinct().singleOrNull()
-            ?: if (outputs.all { it.mimeType.startsWith("image/") }) "image/*" else "*/*"
+            ?: when {
+                outputs.all { it.mimeType.startsWith("image/") } -> "image/*"
+                outputs.all { it.mimeType.startsWith("video/") } -> "video/*"
+                outputs.all { it.mimeType.startsWith("audio/") } -> "audio/*"
+                else -> "*/*"
+            }
         val intent = Intent(if (uris.size == 1) Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE).setType(type)
         if (uris.size == 1) intent.putExtra(Intent.EXTRA_STREAM, uris.first())
         else intent.putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)

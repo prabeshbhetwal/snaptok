@@ -1,4 +1,4 @@
 <resources>
     <string name="current_post_accessibility_label">SnapTok — Save current post</string>
-    <string name="current_post_accessibility_description">Only after you tap SnapTok’s floating shutter, SnapTok reads the active browser address bar or activates Share and Copy link in supported social apps (TikTok, YouTube, Instagram, X, Reddit, Facebook, Twitch, Pinterest, Threads, Bluesky) to queue your download. Zero background polling, zero screen recording, and never reads passwords or messages.</string>
+    <string name="current_post_accessibility_description">Only after you tap SnapTok’s Floating Save button, SnapTok reads the active browser address bar or activates Share and Copy link in supported apps (TikTok, YouTube, Instagram, X, Reddit, Facebook, Twitch, Pinterest, Threads, Bluesky) to queue your download. Zero background monitoring, zero screen recording, and never reads passwords or messages.</string>
 </resources>

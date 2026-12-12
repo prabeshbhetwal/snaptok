@@ -40,10 +40,10 @@ data class VideoLink(val url: String) {
                 val host = uri.host?.lowercase(Locale.ROOT) ?: return@mapNotNull null
                 if (uri.userInfo != null || (uri.port != -1 && uri.port != 443)) return@mapNotNull null
                 if (uri.port == 443 && scheme != "https") return@mapNotNull null
-                val path = uri.rawPath.orEmpty()
-                if (hasUnsafePath(path)) return@mapNotNull null
-
                 val isKnownPlatform = host in hosts || host in xHosts || host in instagramHosts || host in extraHosts || host in twitchHosts
+                val path = uri.rawPath.orEmpty()
+                if (hasUnsafePath(path, allowSafePercentEncoding = !isKnownPlatform)) return@mapNotNull null
+
                 if (!isKnownPlatform) {
                     if (!allowAnyHttps) return@mapNotNull null
                     if (scheme != "https" || !isSafePublicHost(host)) return@mapNotNull null
@@ -131,18 +131,42 @@ data class VideoLink(val url: String) {
             }.distinct().toList()
             require(links.size == 1) {
                 if (links.size > 1) "Share one post at a time."
-                else if (allowAnyHttps) "Use a supported video-post link or public HTTPS media link."
-                else "Use a supported video-post link or photo post. Profiles and live streams are not supported."
+                else if (allowAnyHttps) "Use a supported video, photo, or website link."
+                else "Use a supported video or photo link. Profiles and live streams are not supported."
             }
             return links.single()
         }
 
-        private fun hasUnsafePath(path: String): Boolean {
-            if ('%' in path || '\\' in path || ".." in path || path.any { it.code < 0x20 || it.code == 0x7F }) return true
+        private fun hasUnsafePath(path: String, allowSafePercentEncoding: Boolean = false): Boolean {
+            if ('\\' in path || ".." in path || path.any { it.code < 0x20 || it.code == 0x7F }) return true
+            if ('%' in path) {
+                if (!allowSafePercentEncoding || hasUnsafePercentEncoding(path)) return true
+            }
             return path.split('/').any { segment ->
                 val cleaned = segment.removePrefix("@")
                 cleaned.isNotEmpty() && cleaned.all { it == '.' }
             }
+        }
+
+        private fun hasUnsafePercentEncoding(path: String): Boolean {
+            var index = 0
+            while (index < path.length) {
+                if (path[index] == '%') {
+                    if (index + 2 >= path.length) return true
+                    val hi = Character.digit(path[index + 1], 16)
+                    val lo = Character.digit(path[index + 2], 16)
+                    if (hi < 0 || lo < 0) return true
+                    val decoded = (hi shl 4) or lo
+                    // Block control chars, '.', '/', '\\', and double-encoded '%'.
+                    if (decoded < 0x20 || decoded == 0x7F || decoded == 0x2E || decoded == 0x2F || decoded == 0x5C || decoded == 0x25) {
+                        return true
+                    }
+                    index += 3
+                } else {
+                    index++
+                }
+            }
+            return false
         }
 
         internal fun isSafePublicHost(host: String): Boolean {
@@ -186,10 +210,13 @@ fun isPlaylistUrl(url: String): Boolean {
     val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
     val path = uri.rawPath.orEmpty()
     val query = uri.rawQuery.orEmpty()
-    return (host.contains("youtube.com") && (path.trimEnd('/') == "/playlist" || "list=" in query)) ||
-        (host.contains("soundcloud.com") && "/sets/" in path) ||
-        (host.contains("vimeo.com") && ("/album/" in path || "/showcase/" in path))
+    return (hostMatches(host, "youtube.com") && (path.trimEnd('/') == "/playlist" || "list=" in query)) ||
+        (hostMatches(host, "soundcloud.com") && "/sets/" in path) ||
+        (hostMatches(host, "vimeo.com") && ("/album/" in path || "/showcase/" in path))
 }
+
+internal fun hostMatches(host: String, domain: String): Boolean =
+    host == domain || host.endsWith(".$domain")
 
 fun videoPlatform(url: String): String {
     val host = runCatching { URI(url).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()

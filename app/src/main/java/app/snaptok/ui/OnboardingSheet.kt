@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -16,8 +17,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import app.snaptok.core.VideoQuality
 import app.snaptok.data.DownloadSettings
@@ -36,7 +45,7 @@ internal fun OnboardingBanner(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.dp, semantics.hairline, RoundedCornerShape(20.dp)),
+            .border(SnapTokLayout.CardBorder, semantics.hairline, RoundedCornerShape(20.dp)),
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
@@ -58,7 +67,7 @@ internal fun OnboardingBanner(
                     Icon(SnapIcons.Download, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Quick setup · 3 steps", style = MaterialTheme.typography.titleSmall)
+                    Text("Quick setup · 3 steps", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
                     Text(
                         "Set quality, theme, and 1-tap floating capture.",
                         style = MaterialTheme.typography.bodySmall,
@@ -98,9 +107,10 @@ internal fun OnboardingSheet(
     onDismiss: () -> Unit,
 ) {
     var step by rememberSaveable { mutableIntStateOf(0) }
+    val effectiveReduce = settings.reduceMotion || LocalEffectiveReduceMotion.current
     val progress by animateFloatAsState(
         targetValue = (step + 1) / 3f,
-        animationSpec = if (settings.reduceMotion) tween(0) else tween(320, easing = SnapTokMotion.AppleEase),
+        animationSpec = if (effectiveReduce) tween(0) else tween(320, easing = SnapTokMotion.AppleEase),
         label = "OnboardingProgress",
     )
 
@@ -128,6 +138,7 @@ internal fun OnboardingSheet(
             ) {
                 Text(
                     "Step ${step + 1} of 3",
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -141,6 +152,10 @@ internal fun OnboardingSheet(
                     .height(4.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                    .semantics {
+                        contentDescription = "Setup progress, step ${step + 1} of 3"
+                        progressBarRangeInfo = ProgressBarRangeInfo((step + 1) / 3f, 0f..1f, 2)
+                    },
             ) {
                 Box(
                     Modifier
@@ -153,7 +168,7 @@ internal fun OnboardingSheet(
 
             AnimatedContent(
                 targetState = step,
-                transitionSpec = { SnapTokMotion.pageTransition(targetState > initialState, settings.reduceMotion) },
+                transitionSpec = { SnapTokMotion.pageTransition(targetState > initialState, effectiveReduce) },
                 label = "OnboardingStep",
             ) { current ->
                 when (current) {
@@ -164,7 +179,7 @@ internal fun OnboardingSheet(
                             style = MaterialTheme.typography.headlineLarge,
                         )
                         Text(
-                            "Share a post directly to SnapTok, paste any public link, or use the floating Titanium shutter while browsing TikTok, YouTube, Instagram, X, Reddit, Chrome, Brave, or 1,000+ public sites.",
+                            "Share a post directly to SnapTok, paste any public link, or use the Floating Save button while browsing TikTok, YouTube, Instagram, X, Reddit, Chrome, Brave, or 1,000+ public websites.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -193,22 +208,40 @@ internal fun OnboardingSheet(
                             "Default video quality",
                             style = MaterialTheme.typography.titleSmall,
                         )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            Modifier.selectableGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             listOf(0, 1080, 720).forEach { height ->
+                                val isSelected = settings.options.qualityHeight == height
                                 FilterChip(
-                                    selected = settings.options.qualityHeight == height,
+                                    selected = isSelected,
                                     onClick = { onQualityChange(height) },
                                     label = { Text(VideoQuality.label(height)) },
+                                    modifier = Modifier.semantics {
+                                        role = Role.RadioButton
+                                        stateDescription = if (isSelected) "Selected" else "Not selected"
+                                    },
                                 )
                             }
                         }
-                        Text("Titanium appearance", style = MaterialTheme.typography.titleSmall)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Theme", style = MaterialTheme.typography.titleSmall)
+                        FlowRow(
+                            Modifier.selectableGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             listOf("dark" to "Dark", "amoled" to "AMOLED", "light" to "Light", "system" to "System").forEach { (id, label) ->
+                                val isSelected = settings.theme == id
                                 FilterChip(
-                                    selected = settings.theme == id,
+                                    selected = isSelected,
                                     onClick = { onThemeChange(id) },
                                     label = { Text(label) },
+                                    modifier = Modifier.semantics {
+                                        role = Role.RadioButton
+                                        stateDescription = if (isSelected) "Selected" else "Not selected"
+                                    },
                                 )
                             }
                         }
@@ -221,7 +254,7 @@ internal fun OnboardingSheet(
                             style = MaterialTheme.typography.headlineLarge,
                         )
                         Text(
-                            "No accounts, no trackers, no ads. Everything runs locally on your phone with an updatable yt-dlp engine so SnapTok stays reliable for the long haul.",
+                            "No accounts, no trackers, no ads. Everything runs locally on your phone with an updatable download engine so SnapTok stays reliable for the long haul.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

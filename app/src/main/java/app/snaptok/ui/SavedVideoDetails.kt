@@ -6,6 +6,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.text.format.Formatter
+import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +25,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.withContext
 
 internal data class SavedMediaDetails(
@@ -35,6 +37,60 @@ internal data class SavedMediaDetails(
     val thumbnail: Bitmap?,
     val photo: Boolean = false,
 )
+
+/** Bounded in-memory cache + bounded decoder pool avoiding redundant MediaMetadataRetriever / BitmapFactory I/O on scroll. */
+internal object SavedMediaCache {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val decoderDispatcher = Dispatchers.IO.limitedParallelism(2)
+
+    private val maxKb: Int = (Runtime.getRuntime().maxMemory() / 1024L / 16L)
+        .toInt()
+        .coerceIn(4 * 1024, 16 * 1024)
+
+    private val cache = object : LruCache<String, SavedMediaDetails>(maxKb) {
+        override fun sizeOf(key: String, value: SavedMediaDetails): Int =
+            ((value.thumbnail?.allocationByteCount ?: 0) / 1024).coerceAtLeast(1)
+    }
+
+    fun peek(uri: String): SavedMediaDetails? = cache.get(uri)
+
+    suspend fun getOrLoad(context: Context, uri: String): SavedMediaDetails? {
+        cache.get(uri)?.let { return it }
+        val loaded = withContext(decoderDispatcher) {
+            runCatching { readSavedMedia(context, uri.toUri()) }.getOrNull()
+        }
+        if (loaded != null) cache.put(uri, loaded)
+        return loaded
+    }
+
+    fun evict(uri: String?) {
+        if (!uri.isNullOrBlank()) cache.remove(uri)
+    }
+
+    fun evictAll() {
+        cache.evictAll()
+    }
+}
+
+@Composable
+internal fun rememberSavedMedia(uri: String?): Pair<Boolean, SavedMediaDetails?> {
+    val context = LocalContext.current
+    val cached = remember(uri) { uri?.let(SavedMediaCache::peek) }
+    val state by produceState(initialValue = (cached != null) to cached, uri) {
+        if (uri == null) {
+            value = true to null
+            return@produceState
+        }
+        val existing = SavedMediaCache.peek(uri)
+        if (existing != null) {
+            value = true to existing
+            return@produceState
+        }
+        value = false to null
+        value = true to SavedMediaCache.getOrLoad(context, uri)
+    }
+    return state
+}
 
 internal fun readSavedMedia(context: Context, uri: Uri): SavedMediaDetails {
     val bytes = context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
@@ -62,7 +118,7 @@ internal fun readSavedMedia(context: Context, uri: Uri): SavedMediaDetails {
             number(MediaMetadataRetriever.METADATA_KEY_DURATION),
             bytes,
             reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes",
-            runCatching { reader.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 240, 240) }.getOrNull(),
+            runCatching { reader.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 360, 360) }.getOrNull(),
         )
     }
 }
@@ -71,9 +127,7 @@ internal fun readSavedMedia(context: Context, uri: Uri): SavedMediaDetails {
 internal fun SavedVideoDetails(uri: String) {
     val context = LocalContext.current
     val semantics = LocalSnapTokSemanticColors.current
-    val state by produceState<Pair<Boolean, SavedMediaDetails?>>(false to null, uri) {
-        value = true to withContext(Dispatchers.IO) { runCatching { readSavedMedia(context, uri.toUri()) }.getOrNull() }
-    }
+    val state = rememberSavedMedia(uri)
     val reservedHeight = (72 * LocalDensity.current.fontScale.coerceAtLeast(1f)).dp
     val media = state.second
     Row(
@@ -84,9 +138,9 @@ internal fun SavedVideoDetails(uri: String) {
         Box(
             Modifier
                 .size(72.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                .border(1.dp, semantics.hairline, RoundedCornerShape(14.dp)),
+                .border(SnapTokLayout.CardBorder, semantics.hairline, RoundedCornerShape(10.dp)),
             contentAlignment = Alignment.Center,
         ) {
             media?.thumbnail?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
@@ -109,7 +163,7 @@ internal fun SavedVideoDetails(uri: String) {
                 val seconds = media.durationMs / 1000
                 if (!media.hasAudio && !media.photo) Text("No audio track", style = MaterialTheme.typography.labelSmall)
                 Text(
-                    (if (media.photo) "Image" else "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}") +
+                    (if (media.photo) "Image" else formatDurationClock(seconds)) +
                         (media.bytes?.let { " · ${Formatter.formatFileSize(context, it)}" } ?: ""),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

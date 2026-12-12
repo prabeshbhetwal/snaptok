@@ -25,13 +25,13 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -42,15 +42,32 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
+import kotlinx.coroutines.delay
+import kotlin.math.abs
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -123,7 +140,8 @@ internal fun Modifier.titaniumPressScale(
     reduceMotion: Boolean = false,
     pressedScale: Float = SnapTokMotion.TOUCH_SQUASH_BUTTON,
 ): Modifier = composed {
-    if (!enabled || reduceMotion) return@composed this
+    val effectiveReduce = reduceMotion || LocalEffectiveReduceMotion.current
+    if (!enabled || effectiveReduce) return@composed this
     var pressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,
@@ -145,6 +163,25 @@ internal fun Modifier.titaniumPressScale(
         }
 }
 
+/** Living Flow subtle staggered entrance capped to the first 8 visible items. */
+internal fun Modifier.titaniumStaggerEnter(
+    index: Int,
+    reduceMotion: Boolean = false,
+): Modifier = composed {
+    if (reduceMotion || LocalEffectiveReduceMotion.current) return@composed this
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        val delayMs = (index.coerceIn(0, 8) * SnapTokMotion.STAGGER_MS).toLong()
+        if (delayMs > 0L) delay(delayMs)
+        progress.animateTo(1f, SnapTokMotion.SettleSpring)
+    }
+    this.graphicsLayer {
+        val p = progress.value.coerceIn(0f, 1f)
+        alpha = p
+        translationY = (1f - p) * 14f
+    }
+}
+
 /** Charles Chen Rule 18: Blur-crossfade icon swap eliminating ghost overlap mid-transition. */
 @Composable
 internal fun TitaniumBlurIconSwap(
@@ -154,12 +191,13 @@ internal fun TitaniumBlurIconSwap(
     primary: @Composable () -> Unit,
     alternate: @Composable () -> Unit,
 ) {
+    val effectiveReduce = reduceMotion || LocalEffectiveReduceMotion.current
     val progress by animateFloatAsState(
         targetValue = if (showAlternate) 1f else 0f,
-        animationSpec = if (reduceMotion) tween(0) else tween(200, easing = SnapTokMotion.AppleEase),
+        animationSpec = if (effectiveReduce) tween(0) else tween(SnapTokMotion.MICRO_MS + 80, easing = SnapTokMotion.AppleEase),
         label = "IconSwap",
     )
-    val supportsBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !reduceMotion
+    val supportsBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !effectiveReduce
     Box(modifier, contentAlignment = Alignment.Center) {
         val primaryAlpha = (1f - progress).coerceIn(0f, 1f)
         if (primaryAlpha > 0.01f) {
@@ -194,8 +232,8 @@ internal fun TitaniumBlurIconSwap(
 
 /**
  * ColorOS 17 Acquisition-Expanding Pill Slider:
- * - Track height widens on touch acquisition (14dp -> 22dp) to prevent thumb occlusion.
- * - Fires a crisp CLOCK_TICK haptic when colliding with 0% or 100% bounds.
+ * - Unified slop-gated gesture disambiguates horizontal drag from parent LazyColumn vertical scroll.
+ * - Supports RTL, TalkBack quantized setProgress, hardware keyboard arrows, and WCAG 1.4.11 track border.
  */
 @Composable
 internal fun TitaniumPillSlider(
@@ -210,30 +248,36 @@ internal fun TitaniumPillSlider(
     steps: Int = 0,
 ) {
     val view = LocalView.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val effectiveReduce = reduceMotion || LocalEffectiveReduceMotion.current
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val currentOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
     var active by remember { mutableStateOf(false) }
     var trackWidthPx by remember { mutableFloatStateOf(1f) }
     var hitBoundary by remember { mutableStateOf<Int?>(null) }
 
-    val fraction = ((value - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.0001f)
+    val fraction = ((value - valueRange.start) / span).coerceIn(0f, 1f)
     val trackHeight by animateDpAsState(
         targetValue = if (active) 22.dp else 14.dp,
-        animationSpec = if (reduceMotion) tween(0) else SnapTokMotion.SliderExpandSpring,
+        animationSpec = if (effectiveReduce) tween(0) else SnapTokMotion.SliderExpandSpring,
         label = "SliderHeight",
     )
     val wallScaleX by animateFloatAsState(
         targetValue = if (hitBoundary != null && active) 0.975f else 1f,
-        animationSpec = if (reduceMotion) tween(0) else SnapTokMotion.TouchSpring,
+        animationSpec = if (effectiveReduce) tween(0) else SnapTokMotion.TouchSpring,
         label = "WallScale",
     )
 
     fun quantise(rawFraction: Float): Float {
         val clamped = rawFraction.coerceIn(0f, 1f)
         val snapped = if (steps > 0) (clamped * (steps + 1)).roundToInt().toFloat() / (steps + 1) else clamped
-        return valueRange.start + snapped * (valueRange.endInclusive - valueRange.start)
+        return valueRange.start + snapped * span
     }
 
     fun updateAt(x: Float) {
-        val raw = x / trackWidthPx.coerceAtLeast(1f)
+        val linear = x / trackWidthPx.coerceAtLeast(1f)
+        val raw = if (isRtl) 1f - linear else linear
         val boundary = when {
             raw <= 0f -> -1
             raw >= 1f -> 1
@@ -243,7 +287,16 @@ internal fun TitaniumPillSlider(
             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
         hitBoundary = boundary
-        onValueChange(quantise(raw))
+        currentOnValueChange(quantise(raw))
+    }
+
+    fun stepBy(direction: Int): Boolean {
+        val delta = if (steps > 0) 1f / (steps + 1) else 0.05f
+        val signed = if (isRtl) -direction else direction
+        val next = quantise(fraction + signed * delta)
+        currentOnValueChange(next)
+        currentOnValueChangeFinished()
+        return true
     }
 
     Box(
@@ -251,49 +304,78 @@ internal fun TitaniumPillSlider(
             .fillMaxWidth()
             .height(SnapTokLayout.TouchTarget)
             .onSizeChanged { trackWidthPx = it.width.toFloat().coerceAtLeast(1f) }
+            .focusable()
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (keyEvent.key) {
+                    Key.DirectionRight, Key.Plus -> stepBy(1)
+                    Key.DirectionLeft, Key.Minus -> stepBy(-1)
+                    else -> false
+                }
+            }
             .semantics(mergeDescendants = true) {
                 contentDescription = contentDescriptionText
                 stateDescription = stateDescriptionText
                 progressBarRangeInfo = ProgressBarRangeInfo(value, valueRange, steps)
                 setProgress { target ->
-                    onValueChange(target.coerceIn(valueRange.start, valueRange.endInclusive))
-                    onValueChangeFinished()
+                    val rawFrac = (target - valueRange.start) / span
+                    currentOnValueChange(quantise(rawFrac))
+                    currentOnValueChangeFinished()
                     true
                 }
             }
-            .pointerInput(valueRange, steps) {
-                detectTapGestures(
-                    onPress = { offset ->
-                        active = true
-                        updateAt(offset.x)
-                        tryAwaitRelease()
+            .pointerInput(valueRange, steps, isRtl) {
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    var dragging = false
+                    var yieldedToScroll = false
+                    var releasedCleanly = false
+                    var lastX = down.position.x
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                releasedCleanly = !change.isConsumed
+                                lastX = change.position.x
+                                break
+                            }
+                            if (change.isConsumed) {
+                                yieldedToScroll = true
+                                break
+                            }
+                            val dx = change.position.x - down.position.x
+                            val dy = change.position.y - down.position.y
+                            if (!dragging) {
+                                if (abs(dy) > touchSlop && abs(dy) > abs(dx)) {
+                                    // Yield cleanly to vertical LazyColumn scroll with zero accidental mutation.
+                                    yieldedToScroll = true
+                                    break
+                                }
+                                if (abs(dx) > touchSlop && abs(dx) >= abs(dy)) {
+                                    dragging = true
+                                    active = true
+                                    change.consume()
+                                    updateAt(change.position.x)
+                                }
+                            } else {
+                                change.consume()
+                                updateAt(change.position.x)
+                            }
+                            lastX = change.position.x
+                        }
+                        if (!dragging && !yieldedToScroll && releasedCleanly) {
+                            updateAt(lastX)
+                            currentOnValueChangeFinished()
+                        } else if (dragging) {
+                            currentOnValueChangeFinished()
+                        }
+                    } finally {
                         active = false
                         hitBoundary = null
-                        onValueChangeFinished()
-                    },
-                )
-            }
-            .pointerInput(valueRange, steps) {
-                detectHorizontalDragGestures(
-                    onDragStart = { offset ->
-                        active = true
-                        updateAt(offset.x)
-                    },
-                    onDragEnd = {
-                        active = false
-                        hitBoundary = null
-                        onValueChangeFinished()
-                    },
-                    onDragCancel = {
-                        active = false
-                        hitBoundary = null
-                        onValueChangeFinished()
-                    },
-                    onHorizontalDrag = { change, _ ->
-                        change.consume()
-                        updateAt(change.position.x)
-                    },
-                )
+                    }
+                }
             },
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -304,7 +386,8 @@ internal fun TitaniumPillSlider(
                 .height(trackHeight)
                 .graphicsLayer { scaleX = wallScaleX }
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
         ) {
             Box(
                 modifier = Modifier
@@ -317,7 +400,7 @@ internal fun TitaniumPillSlider(
                 Box(
                     modifier = Modifier
                         .padding(end = 4.dp)
-                        .size(width = if (active) 10.dp else 7.dp, height = if (active) 7.dp else 7.dp)
+                        .size(width = if (active) 10.dp else 7.dp, height = 7.dp)
                         .alpha(0.75f)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.onPrimary),
@@ -337,19 +420,25 @@ internal fun TitaniumFluidCapsule(
     error: Boolean,
     reduceMotion: Boolean,
     modifier: Modifier = Modifier,
+    indeterminate: Boolean = false,
+    queueBadge: String? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val semantics = LocalSnapTokSemanticColors.current
+    val effectiveReduce = reduceMotion || LocalEffectiveReduceMotion.current
+    val largeFont = LocalDensity.current.fontScale >= 1.35f
+    val statusText = if (queueBadge != null) "$subtitle · $queueBadge" else subtitle
     val pulseScale = remember { Animatable(1f) }
-    LaunchedEffect(completed, reduceMotion) {
-        if (completed && !reduceMotion) {
-            pulseScale.animateTo(SnapTokMotion.PEAK_PULSE_SCALE, tween(110, easing = SnapTokMotion.AppleEase))
+    LaunchedEffect(completed, effectiveReduce) {
+        if (completed && !effectiveReduce) {
+            pulseScale.animateTo(SnapTokMotion.PEAK_PULSE_SCALE, tween(SnapTokMotion.MICRO_MS, easing = SnapTokMotion.AppleEase))
             pulseScale.animateTo(1f, SnapTokMotion.PeakSpring)
         } else {
             pulseScale.snapTo(1f)
         }
     }
-    val shimmer = if (!reduceMotion && !completed && !error && progress != null) {
+    val animatingBar = !effectiveReduce && !completed && !error && (progress != null || indeterminate)
+    val shimmer = if (animatingBar) {
         val inf = rememberInfiniteTransition(label = "LightChase")
         inf.animateFloat(
             initialValue = -0.35f,
@@ -367,11 +456,11 @@ internal fun TitaniumFluidCapsule(
                 scaleY = pulseScale.value
             }
             .border(
-                width = 1.dp,
+                width = SnapTokLayout.CardBorder,
                 color = if (error) MaterialTheme.colorScheme.error else semantics.hairline,
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(20.dp),
             ),
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(20.dp),
         color = semantics.capsule,
     ) {
         Row(
@@ -379,29 +468,97 @@ internal fun TitaniumFluidCapsule(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(8.dp)
-                    .clip(CircleShape)
-                    .background(
-                        when {
-                            error -> MaterialTheme.colorScheme.error
-                            completed -> semantics.success
-                            else -> MaterialTheme.colorScheme.primary
-                        },
-                    ),
-            )
-            androidx.compose.foundation.layout.Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
-                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                }
-                if (progress != null && !error) {
-                    val animatedProgress by animateFloatAsState(
-                        targetValue = progress.coerceIn(0f, 1f),
-                        animationSpec = if (reduceMotion) tween(0) else tween(360, easing = SnapTokMotion.AppleEase),
-                        label = "CapsuleProgress",
+            TitaniumBlurIconSwap(
+                showAlternate = completed,
+                reduceMotion = effectiveReduce,
+                modifier = Modifier.size(20.dp),
+                primary = {
+                    if (error) {
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.error),
+                        )
+                    } else {
+                        Icon(
+                            SnapIcons.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                },
+                alternate = {
+                    Icon(
+                        SnapIcons.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = semantics.success,
                     )
+                },
+            )
+            Column(
+                Modifier
+                    .weight(1f)
+                    .semantics(mergeDescendants = true) {
+                        liveRegion = LiveRegionMode.Polite
+                        if (!error && progress != null) {
+                            progressBarRangeInfo = ProgressBarRangeInfo(progress.coerceIn(0f, 1f), 0f..1f)
+                        } else if (!error && indeterminate) {
+                            progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
+                        }
+                    },
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                val statusColor = when {
+                    error -> MaterialTheme.colorScheme.error
+                    completed -> semantics.success
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                if (largeFont) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = statusColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = title,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = statusColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (!error && (progress != null || indeterminate)) {
+                    val barColor = if (completed) semantics.success else MaterialTheme.colorScheme.primary
+                    val isBrightBar = barColor.luminance() > 0.5f
+                    val shimmerHighlight = if (isBrightBar) Color.White.copy(alpha = 0.92f) else Color(0xFF53555F)
                     Box(
                         Modifier
                             .fillMaxWidth()
@@ -409,25 +566,50 @@ internal fun TitaniumFluidCapsule(
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                     ) {
-                        val barColor = if (completed) semantics.success else MaterialTheme.colorScheme.primary
-                        val brush = if (shimmer >= -0.35f) {
-                            Brush.horizontalGradient(
-                                colorStops = arrayOf(
-                                    (shimmer - 0.25f).coerceIn(0f, 1f) to barColor,
-                                    shimmer.coerceIn(0f, 1f) to Color.White.copy(alpha = 0.92f),
-                                    (shimmer + 0.25f).coerceIn(0f, 1f) to barColor,
-                                ),
+                        if (indeterminate && !completed) {
+                            val sweepBrush = if (!effectiveReduce) {
+                                Brush.horizontalGradient(
+                                    colorStops = arrayOf(
+                                        (shimmer - 0.30f).coerceIn(0f, 1f) to Color.Transparent,
+                                        shimmer.coerceIn(0f, 1f) to barColor,
+                                        (shimmer + 0.30f).coerceIn(0f, 1f) to Color.Transparent,
+                                    ),
+                                )
+                            } else {
+                                Brush.horizontalGradient(listOf(barColor.copy(alpha = 0.55f), barColor.copy(alpha = 0.55f)))
+                            }
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(sweepBrush),
                             )
-                        } else {
-                            Brush.horizontalGradient(listOf(barColor, barColor))
+                        } else if (progress != null) {
+                            val animatedProgress by animateFloatAsState(
+                                targetValue = progress.coerceIn(0f, 1f),
+                                animationSpec = if (effectiveReduce) tween(0) else tween(360, easing = SnapTokMotion.AppleEase),
+                                label = "CapsuleProgress",
+                            )
+                            val brush = if (shimmer >= -0.35f) {
+                                Brush.horizontalGradient(
+                                    colorStops = arrayOf(
+                                        (shimmer - 0.25f).coerceIn(0f, 1f) to barColor,
+                                        shimmer.coerceIn(0f, 1f) to shimmerHighlight,
+                                        (shimmer + 0.25f).coerceIn(0f, 1f) to barColor,
+                                    ),
+                                )
+                            } else {
+                                Brush.horizontalGradient(listOf(barColor, barColor))
+                            }
+                            Box(
+                                Modifier
+                                    .fillMaxWidth(animatedProgress.coerceAtLeast(0.04f))
+                                    .fillMaxHeight()
+                                    .clip(CircleShape)
+                                    .background(brush),
+                            )
                         }
-                        Box(
-                            Modifier
-                                .fillMaxWidth(animatedProgress.coerceAtLeast(0.04f))
-                                .fillMaxHeight()
-                                .clip(CircleShape)
-                                .background(brush),
-                        )
                     }
                 }
             }

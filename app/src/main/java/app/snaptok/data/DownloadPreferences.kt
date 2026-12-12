@@ -216,7 +216,12 @@ fun downloadRequestKey(url: String, options: DownloadOptions): String {
         if (options.audioOnly && options.audioFormat != "m4a") append("|afmt=${options.audioFormat}")
         if (options.downloadSubtitles) append("|subs")
         if (options.useCookies) append("|cookies")
-        if (options.customArgs.isNotBlank()) append("|args=${options.customArgs.trim().hashCode()}")
+        if (options.customArgs.isNotBlank()) append("|args=${shortSha256(options.customArgs.trim())}")
     }
     return base + extra
+}
+
+private fun shortSha256(value: String): String {
+    val bytes = java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+    return bytes.take(6).joinToString("") { "%02x".format(it) }
 }

@@ -15,9 +15,10 @@ internal object InstagramPhotoPost {
     private val postPath = Regex("/p/([A-Za-z0-9_-]{1,40})/?")
     private val mediaId = Regex("[0-9]{6,25}")
     private val contextProperty = Regex("\"contextJSON\"\\s*:\\s*")
-    private val richSidecar = Regex("\"isRichEmbed\"\\s*:\\s*true\\s*,\\s*\"isSidecar\"\\s*:\\s*true")
+    private val richEmbedFlag = Regex("\"isRichEmbed\"\\s*:\\s*true\\b")
+    private val sidecarFlag = Regex("\"isSidecar\"\\s*:\\s*true\\b")
     private val allChildren = Regex("\"avoid_render_all_carousel_children\"\\s*:\\s*false\\b")
-    private val retryStatuses = setOf(403, 408, 429, 500, 502, 503, 504)
+    private val retryStatuses = setOf(401, 403, 408, 429, 500, 502, 503, 504)
 
     fun isSource(url: String) = shortcode(url) != null
 
@@ -73,21 +74,38 @@ internal object InstagramPhotoPost {
     private data class Sidecar(val id: String, val children: List<String>, val hasCount: Boolean, val photo: PhotoPost)
 
     private fun parse(html: String, expected: String): Sidecar? {
-        if (html.length > MAX_EMBED_BYTES || "PolarisEmbedSidecarEntrypoint.react" !in html || !allChildren.containsMatchIn(html)) return null
+        if (html.length > MAX_EMBED_BYTES) return null
+        val isSidecarEntrypoint = "PolarisEmbedSidecarEntrypoint.react" in html
+        if (isSidecarEntrypoint && !allChildren.containsMatchIn(html)) return null
         val marker = contextProperty.findAll(html).singleOrNull() ?: return null
         val props = html.substring(maxOf(0, marker.range.first - 512), marker.range.first)
-        if (!richSidecar.containsMatchIn(props)) return null
+        if (!richEmbedFlag.containsMatchIn(props)) return null
         return try {
             val embedded = JSONTokener(html.substring(marker.range.last + 1)).nextValue() as? String ?: return null
             val json = JSONObject(embedded)
             val context = json.optJSONObject("context") ?: return null
-            if (context.optString("type") != "GraphSidecar" || context.optString("shortcode") != expected ||
-                context.opt("copyright_blocked") != false) return null
+            val contextType = context.optString("type")
+            if (context.optString("shortcode") != expected || context.opt("copyright_blocked") != false) return null
             val post = json.optJSONObject("gql_data")?.optJSONObject("shortcode_media") ?: return null
-            if (post.optString("__typename") != "GraphSidecar" || post.optString("shortcode") != expected ||
-                post.opt("is_video") != false) return null
+            if (post.optString("shortcode") != expected || post.opt("is_video") != false) return null
             val id = post.optString("id")
             if (!mediaId.matches(id) || "data-media-id=\"$id\"" !in html) return null
+            val caption = post.optJSONObject("edge_media_to_caption")?.optJSONArray("edges")?.optJSONObject(0)
+                ?.optJSONObject("node")?.optString("text").orEmpty().take(4000)
+            val creator = post.optJSONObject("owner")?.optString("username").orEmpty()
+
+            if (contextType == "GraphImage" && post.optString("__typename") == "GraphImage") {
+                val dimensions = post.optJSONObject("dimensions") ?: return null
+                val image = post.optString("display_url")
+                if (post.optString("video_url").isNotEmpty() || dimensions.optInt("height") <= 0 ||
+                    dimensions.optInt("width") <= 0 || !isInstagramPhotoMedia(image)
+                ) return null
+                return Sidecar(id, listOf(id), hasCount = true, PhotoPost(id, caption.take(100).ifBlank { "Instagram photo" }, creator, caption, listOf(listOf(image))))
+            }
+
+            if (!isSidecarEntrypoint || !sidecarFlag.containsMatchIn(props) ||
+                contextType != "GraphSidecar" || post.optString("__typename") != "GraphSidecar"
+            ) return null
             val children = post.optJSONObject("edge_sidecar_to_children") ?: return null
             val edges = children.optJSONArray("edges") ?: return null
             if (edges.length() !in 2..50) return null
@@ -106,9 +124,6 @@ internal object InstagramPhotoPost {
                 ids += child
                 listOf(image)
             }
-            val caption = post.optJSONObject("edge_media_to_caption")?.optJSONArray("edges")?.optJSONObject(0)
-                ?.optJSONObject("node")?.optString("text").orEmpty().take(4000)
-            val creator = post.optJSONObject("owner")?.optString("username").orEmpty()
             Sidecar(id, ids, hasCount, PhotoPost(id, caption.take(100).ifBlank { "Instagram photos" }, creator, caption, images))
         } catch (_: JSONException) { null }
     }

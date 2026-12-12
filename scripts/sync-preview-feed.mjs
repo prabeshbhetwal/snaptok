@@ -1,0 +1,73 @@
+#!/usr/bin/env node
+/**
+ * Synchronises updates/preview.json from CHANGELOG.md, app/build.gradle.kts, and an optional APK.
+ */
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  PREVIEW_FEED_FILE,
+  extractChangelogSection,
+  formatReleaseNotes,
+  parseGradleVersions,
+} from "./check-release-hygiene.mjs";
+
+function parseArgs(argv) {
+  const result = { apk: null, tag: null, notesOnly: false };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--notes-only") {
+      result.notesOnly = true;
+    } else if (arg === "--apk" && argv[i + 1]) {
+      result.apk = argv[++i];
+    } else if (arg === "--tag" && argv[i + 1]) {
+      result.tag = argv[++i];
+    } else {
+      throw new Error(`Unknown or incomplete argument: ${arg}`);
+    }
+  }
+  return result;
+}
+
+function sha256File(filePath) {
+  const hash = crypto.createHash("sha256");
+  hash.update(fs.readFileSync(filePath));
+  return hash.digest("hex");
+}
+
+function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const { versionCode, versionName, minSdk } = parseGradleVersions();
+  const section = extractChangelogSection(versionName);
+  const notes = formatReleaseNotes(section);
+
+  const existing = fs.existsSync(PREVIEW_FEED_FILE)
+    ? JSON.parse(fs.readFileSync(PREVIEW_FEED_FILE, "utf8"))
+    : {};
+
+  let payload;
+  if (args.notesOnly) {
+    payload = { ...existing, releaseNotes: notes };
+  } else {
+    if (!args.apk || !fs.existsSync(args.apk)) {
+      throw new Error("Pass --apk <path-to-universal-preview.apk> or use --notes-only.");
+    }
+    const stat = fs.statSync(args.apk);
+    const tag = args.tag || `v${versionName}-preview`;
+    payload = {
+      versionCode,
+      versionName,
+      minSdk,
+      size: stat.size,
+      sha256: sha256File(args.apk),
+      url: `https://github.com/prabeshbhetwal/snaptok/releases/download/${tag}/${path.basename(args.apk)}`,
+      releaseNotes: notes,
+    };
+  }
+
+  fs.writeFileSync(PREVIEW_FEED_FILE, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  console.log(`Updated ${PREVIEW_FEED_FILE} for SnapTok ${versionName} (build ${versionCode}).`);
+}
+
+main();

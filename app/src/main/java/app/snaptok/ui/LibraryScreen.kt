@@ -1,31 +1,53 @@
 package app.snaptok.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
+import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -39,16 +61,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.snaptok.core.matchesLibrarySearch
 import app.snaptok.core.videoPlatform
 import app.snaptok.data.*
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.withContext
 
 private enum class LibraryQueueView(val title: String, val emptyMessage: String) {
     ACTIVE("Active downloads", "No downloads are active."),
     ATTENTION("Needs attention", "No downloads need attention."),
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+private val stringSetSaver = Saver<Set<String>, ArrayList<String>>(
+    save = { ArrayList(it) },
+    restore = { it.toSet() },
+)
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     model: MainViewModel,
@@ -60,54 +85,190 @@ fun LibraryScreen(
     downloadUnavailable: (String) -> Unit,
     chooseRetryFolder: (DownloadJob) -> Unit,
     handlesBack: Boolean,
+    layout: WindowLayoutInfo = WindowLayoutInfo(WindowWidthClass.Compact, false, 390.dp, 844.dp),
+    openCookiesVault: () -> Unit = {},
+    openCustomFlags: () -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     var search by rememberSaveable { mutableStateOf("") }
     var filtersVisible by rememberSaveable { mutableStateOf(false) }
     var filter by rememberSaveable { mutableStateOf("All") }
+    var mediaTypeFilter by rememberSaveable { mutableStateOf("All") }
+    var platformFilter by rememberSaveable { mutableStateOf("All") }
     var collection by rememberSaveable { mutableStateOf("") }
     var sort by rememberSaveable { mutableStateOf("Newest") }
     var queueView by rememberSaveable { mutableStateOf<LibraryQueueView?>(null) }
-    val libraryScroll = rememberLazyListState()
+    var selectedIds by rememberSaveable(stateSaver = stringSetSaver) { mutableStateOf(emptySet<String>()) }
+    var inspectorId by rememberSaveable { mutableStateOf<String?>(null) }
+    var metadataTick by remember { mutableIntStateOf(0) }
+    val gridState = rememberLazyGridState()
     var collectionsMenu by remember(focusedDownloadId) { mutableStateOf(false) }
     var sortMenu by remember(focusedDownloadId) { mutableStateOf(false) }
+    var manageCollections by remember(focusedDownloadId) { mutableStateOf(false) }
+    var bulkCollectionDialog by remember(focusedDownloadId) { mutableStateOf(false) }
+    var bulkDeleteConfirm by remember(focusedDownloadId) { mutableStateOf(false) }
     var remove by remember(focusedDownloadId) { mutableStateOf<DownloadJob?>(null) }
     var delete by remember(focusedDownloadId) { mutableStateOf<DownloadJob?>(null) }
     var organise by remember(focusedDownloadId) { mutableStateOf<DownloadJob?>(null) }
     var edit by remember(focusedDownloadId) { mutableStateOf<DownloadJob?>(null) }
-    var details by remember(focusedDownloadId) { mutableStateOf<DownloadJob?>(null) }
     var adjustLimit by remember(focusedDownloadId) { mutableStateOf<DownloadJob?>(null) }
     var adjustFolder by remember(focusedDownloadId) { mutableStateOf<DownloadJob?>(null) }
     val exporting by model.exporting.collectAsStateWithLifecycle()
+    val exportProgress by model.exportProgress.collectAsStateWithLifecycle()
 
-    LaunchedEffect(model) {
-        model.scrollTopEvents.filter { it == 1 }.collect {
-            if (queueView != null) queueView = null
-            else libraryScroll.animateScrollToItem(0)
+    val selectionMode = selectedIds.isNotEmpty()
+    val useTwoPane = layout.isExpanded && queueView == null
+
+    // Prune stale IDs if jobs were deleted externally.
+    LaunchedEffect(jobs) {
+        if (selectedIds.isNotEmpty()) {
+            val valid = jobs.mapTo(HashSet()) { it.id }
+            val pruned = selectedIds.filterTo(HashSet()) { it in valid }
+            if (pruned.size != selectedIds.size) selectedIds = pruned
         }
     }
 
+    // Warm cached file sizes & durations on demand when sorting by Largest file or Longest.
+    LaunchedEffect(sort, jobs) {
+        if (sort == "Largest file" || sort == "Longest") {
+            val savedUris = jobs.asSequence()
+                .filter { it.status == JobStatus.SAVED && !it.mediaUri.isNullOrBlank() }
+                .mapNotNull { it.mediaUri }
+                .distinct()
+                .toList()
+            var loadedAny = false
+            for (uri in savedUris) {
+                if (SavedMediaCache.peek(uri) == null) {
+                    if (SavedMediaCache.getOrLoad(context, uri) != null) loadedAny = true
+                }
+            }
+            if (loadedAny) metadataTick++
+        }
+    }
+
+    LaunchedEffect(model) {
+        model.scrollTopEvents.filter { it == 1 }.collect {
+            when {
+                selectionMode -> selectedIds = emptySet()
+                queueView != null -> queueView = null
+                else -> gridState.animateScrollToItem(0)
+            }
+        }
+    }
+
+    BackHandler(enabled = handlesBack && selectionMode) {
+        selectedIds = emptySet()
+    }
+
+    fun toggleSelection(id: String) {
+        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+    }
+
+    fun enterSelection(id: String) {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        selectedIds = selectedIds + id
+    }
+
+    val collectionCounts = remember(jobs) {
+        jobs.asSequence()
+            .filter { it.collection.isNotBlank() }
+            .groupingBy { it.collection }
+            .eachCount()
+            .entries
+            .sortedBy { it.key.lowercase() }
+            .map { it.key to it.value }
+    }
+    val availablePlatforms = remember(jobs) {
+        jobs.asSequence()
+            .filterNot { it.requestKey.startsWith("import:") || it.url == "snaptok:import" }
+            .map { platformDisplayName(videoPlatform(it.url)) }
+            .distinct()
+            .sorted()
+            .toList()
+    }
+    val selectedJobs = remember(jobs, selectedIds) { jobs.filter { it.id in selectedIds } }
+
     @Composable
-    fun JobCard(job: DownloadJob, cardSettings: DownloadSettings, modifier: Modifier, isDetail: Boolean = false) {
-        LibraryCard(
-            job = job,
-            settings = cardSettings,
-            modifier = modifier,
-            play = { model.openJob(job.id) },
-            favourite = { model.favourite(job) },
-            organise = { organise = job },
-            remove = { remove = job },
-            delete = { delete = job },
-            edit = { edit = job },
-            details = { details = job },
-            retry = { model.retry(job.id) },
-            cancel = { model.cancel(job.id) },
-            retryCurrent = { model.retryInCurrentFolder(job) },
-            isDetail = isDetail,
-            showDownload = { showDownload(job.id) },
-            chooseFolder = { adjustFolder = job },
-            increaseLimit = { adjustLimit = job },
-            retrySilent = { model.retryWithoutMusic(job.id) },
-        )
+    fun JobCard(
+        job: DownloadJob,
+        cardSettings: DownloadSettings,
+        modifier: Modifier,
+        isDetail: Boolean = false,
+        highlighted: Boolean = false,
+        onSelectCard: (() -> Unit)? = null,
+    ) {
+        val isSelected = job.id in selectedIds
+        if (cardSettings.grid && !isDetail) {
+            MediaFirstGridCard(
+                job = job,
+                settings = cardSettings,
+                modifier = modifier,
+                selectionMode = selectionMode,
+                selected = isSelected,
+                highlighted = highlighted,
+                onTap = {
+                    when {
+                        selectionMode -> toggleSelection(job.id)
+                        onSelectCard != null -> onSelectCard()
+                        job.status == JobStatus.SAVED && job.mediaUri != null -> model.openJob(job.id)
+                        else -> showDownload(job.id)
+                    }
+                },
+                onLongPress = { enterSelection(job.id) },
+                favourite = { model.favourite(job) },
+                organise = { organise = job },
+                remove = { remove = job },
+                delete = { delete = job },
+                edit = { edit = job },
+                retry = { model.retry(job.id) },
+                cancel = { model.cancel(job.id) },
+                retryCurrent = { model.retryInCurrentFolder(job) },
+                defaultsDiffer = currentDefaultsDiffer(job, model.optionsForUrl(job.url)),
+                showDownload = { showDownload(job.id) },
+            )
+        } else {
+            LibraryCard(
+                job = job,
+                settings = cardSettings,
+                modifier = modifier,
+                selectionMode = selectionMode && !isDetail,
+                selected = isSelected,
+                highlighted = highlighted,
+                onToggleSelect = { toggleSelection(job.id) },
+                onLongPress = if (isDetail) null else ({ enterSelection(job.id) }),
+                onInspect = onSelectCard,
+                play = { model.openJob(job.id) },
+                favourite = { model.favourite(job) },
+                organise = { organise = job },
+                remove = { remove = job },
+                delete = { delete = job },
+                edit = { edit = job },
+                retry = { model.retry(job.id) },
+                cancel = { model.cancel(job.id) },
+                retryCurrent = { model.retryInCurrentFolder(job) },
+                defaultsDiffer = currentDefaultsDiffer(job, model.optionsForUrl(job.url)),
+                isDetail = isDetail,
+                showDownload = { showDownload(job.id) },
+                chooseFolder = { adjustFolder = job },
+                increaseLimit = { adjustLimit = job },
+                retrySilent = { model.retryWithoutMusic(job.id) },
+                updateEngineAndRetry = { model.updateEngineAndRetry(job.id) },
+                openCookiesVault = openCookiesVault,
+                openCustomFlags = openCustomFlags,
+                copyDiagnostics = {
+                    val report = model.buildSafeDiagnostics(job)
+                    runCatching {
+                        context.getSystemService(ClipboardManager::class.java)
+                            ?.setPrimaryClip(ClipData.newPlainText("SnapTok diagnostics", report))
+                    }.onSuccess {
+                        model.notify("Copied redacted diagnostics")
+                    }.onFailure {
+                        model.notify("Could not copy diagnostics.")
+                    }
+                },
+            )
+        }
     }
 
     remove?.let { job ->
@@ -131,27 +292,65 @@ fun LibraryScreen(
             delete = null
         }
     }
-    organise?.let { job ->
-        var name by remember(job.id) { mutableStateOf(job.collection) }
-        AlertDialog(
-            onDismissRequest = { organise = null },
-            title = { Text("Add to collection") },
-            text = {
-                Column {
-                    OutlinedTextField(
-                        name,
-                        { name = it.take(60) },
-                        modifier = Modifier.semanticsLabel("Collection name"),
-                        label = { Text("Collection name") },
-                    )
-                    Text("Leave blank to remove from a collection.", style = MaterialTheme.typography.bodySmall)
-                    jobs.map { it.collection }.filter { it.isNotBlank() }.distinct().take(8).forEach {
-                        TextButton(onClick = { name = it }) { Text(it) }
-                    }
-                }
+    if (bulkDeleteConfirm && selectedJobs.isNotEmpty()) {
+        val count = selectedJobs.size
+        ConfirmDialog(
+            "Delete $count selected ${if (count == 1) "item" else "items"}?",
+            "This deletes the saved files for the selected downloads from their folders and removes their Library entries. It cannot be undone here.",
+            "Delete $count",
+            { bulkDeleteConfirm = false },
+        ) {
+            val targets = selectedJobs
+            bulkDeleteConfirm = false
+            selectedIds = emptySet()
+            model.deleteFilesBulk(targets)
+        }
+    }
+    if (bulkCollectionDialog && selectedIds.isNotEmpty()) {
+        CollectionPickerDialog(
+            title = "Move ${selectedIds.size} ${if (selectedIds.size == 1) "item" else "items"} to collection",
+            initialName = "",
+            existing = collectionCounts,
+            confirmLabel = "Apply collection",
+            onDismiss = { bulkCollectionDialog = false },
+            onSave = { name ->
+                val targets = selectedIds
+                bulkCollectionDialog = false
+                selectedIds = emptySet()
+                model.setCollectionBulk(targets, name)
             },
-            confirmButton = { TextButton(onClick = { model.collection(job, name); organise = null }) { Text("Save collection") } },
-            dismissButton = { TextButton(onClick = { organise = null }) { Text("Cancel") } },
+        )
+    }
+    if (manageCollections) {
+        ManageCollectionsSheet(
+            collections = collectionCounts,
+            reduceMotion = settings.reduceMotion,
+            onSelect = { chosen ->
+                collection = chosen
+                manageCollections = false
+            },
+            onRename = { oldName, newName ->
+                if (collection == oldName) collection = newName.trim().take(60)
+                model.renameCollection(oldName, newName)
+            },
+            onDelete = { name ->
+                if (collection == name) collection = ""
+                model.deleteCollection(name)
+            },
+            onDismiss = { manageCollections = false },
+        )
+    }
+    organise?.let { job ->
+        CollectionPickerDialog(
+            title = "Add to collection",
+            initialName = job.collection,
+            existing = collectionCounts,
+            confirmLabel = "Save collection",
+            onDismiss = { organise = null },
+            onSave = { name ->
+                model.collection(job, name)
+                organise = null
+            },
         )
     }
     edit?.let { job -> ExportDialog(job, { edit = null }) { start, end, audio -> model.exportMedia(job, start, end, audio); edit = null } }
@@ -180,28 +379,9 @@ fun LibraryScreen(
             dismissButton = { TextButton(onClick = { adjustFolder = null }) { Text("Cancel") } },
         )
     }
-    details?.let { job ->
-        AlertDialog(
-            onDismissRequest = { details = null },
-            title = { Text(job.creator.ifBlank { videoPlatform(job.url) }) },
-            text = {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item { Text(job.caption.ifBlank { "No caption was provided by the source." }) }
-                    item {
-                        TitaniumHairline()
-                        Text(
-                            "Saved location · ${job.destinationLabel}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { details = null }) { Text("Done") } },
-        )
-    }
 
-    if (focusedDownloadId != null) {
+    // Compact / Medium single-pane Download details route (preserves DownloadNavigationTest flow).
+    if (focusedDownloadId != null && !useTwoPane) {
         key(focusedDownloadId) {
             val onDismiss by rememberUpdatedState(dismissDownload)
             val onUnavailable by rememberUpdatedState(downloadUnavailable)
@@ -212,20 +392,31 @@ fun LibraryScreen(
                     else onDismiss(focusedDownloadId)
                 }
             }
+            val bottomPad = if (layout.useRail) SnapTokLayout.BottomClearance else SnapTokLayout.PagePadding
             LazyColumn(
                 Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(SnapTokLayout.PagePadding),
+                contentPadding = PaddingValues(start = SnapTokLayout.PagePadding, end = SnapTokLayout.PagePadding, top = SnapTokLayout.PagePadding, bottom = bottomPad),
                 verticalArrangement = Arrangement.spacedBy(SnapTokLayout.SectionGap),
             ) {
                 item {
                     TextButton(onClick = { dismissDownload(focusedDownloadId) }) { Text("Back to Library") }
                     Text("Download details", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
                 }
-                if (exporting) item { LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Exporting media copy")) }
+                if (exporting) item {
+                    val pct = exportProgress
+                    if (pct != null && pct in 1..99) {
+                        LinearProgressIndicator(progress = { pct / 100f }, modifier = Modifier.fillMaxWidth().semanticsLabel("Exporting media copy $pct%"))
+                    } else {
+                        LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Exporting media copy"))
+                    }
+                }
                 item {
                     val current = job
                     if (current == null) LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Loading download details"))
                     else JobCard(current, settings.copy(grid = false), Modifier.fillMaxWidth(), isDetail = true)
+                }
+                job?.takeIf { it.caption.isNotBlank() || it.creator.isNotBlank() }?.let { current ->
+                    item("caption-details") { CaptionDetailsCard(current) }
                 }
             }
         }
@@ -240,9 +431,10 @@ fun LibraryScreen(
     if (selectedQueue != null) {
         BackHandler(enabled = handlesBack) { queueView = null }
         val queued = if (selectedQueue == LibraryQueueView.ACTIVE) active else needsAttention
+        val bottomPad = if (layout.useRail) SnapTokLayout.BottomClearance else SnapTokLayout.PagePadding
         LazyColumn(
             Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(SnapTokLayout.PagePadding),
+            contentPadding = PaddingValues(start = SnapTokLayout.PagePadding, end = SnapTokLayout.PagePadding, top = SnapTokLayout.PagePadding, bottom = bottomPad),
             verticalArrangement = Arrangement.spacedBy(SnapTokLayout.SectionGap),
         ) {
             item {
@@ -255,180 +447,858 @@ fun LibraryScreen(
         return
     }
 
-    val filtered = jobs.filter { job ->
-        (collection.isEmpty() || job.collection == collection) &&
-            matchesLibrarySearch("${job.title} ${job.creator} ${job.caption}", job.url, search) &&
-            when (filter) {
-                "Saved" -> job.status == JobStatus.SAVED
-                "Active" -> activeDownload(job)
-                "Favourites" -> job.favourite
-                "Failed" -> job.status == JobStatus.FAILED
-                else -> true
+    val hasActiveFilters = search.isNotBlank() ||
+        filter != "All" ||
+        mediaTypeFilter != "All" ||
+        platformFilter != "All" ||
+        collection.isNotEmpty()
+
+    fun clearAllFilters() {
+        search = ""
+        filter = "All"
+        mediaTypeFilter = "All"
+        platformFilter = "All"
+        collection = ""
+    }
+
+    val filtered = remember(jobs, collection, search, filter, mediaTypeFilter, platformFilter, sort, metadataTick) {
+        jobs.filter { job ->
+            (collection.isEmpty() || job.collection == collection) &&
+                matchesLibrarySearch("${job.title} ${job.creator} ${job.caption} ${job.collection}", job.url, search) &&
+                when (filter) {
+                    "Saved" -> job.status == JobStatus.SAVED
+                    "Favourites" -> job.favourite
+                    else -> true
+                } &&
+                (mediaTypeFilter == "All" || jobMediaType(job) == mediaTypeFilter) &&
+                (platformFilter == "All" || platformDisplayName(videoPlatform(job.url)) == platformFilter)
+        }.let { list ->
+            when (sort) {
+                "Oldest" -> list.sortedBy { it.createdAt }
+                "Title" -> list.sortedBy { it.title.lowercase() }
+                "Creator" -> list.sortedWith(compareBy<DownloadJob> { it.creator.isBlank() }.thenBy { it.creator.lowercase() }.thenByDescending { it.createdAt })
+                "Largest file" -> list.sortedByDescending { it.mediaUri?.let(SavedMediaCache::peek)?.bytes ?: -1L }
+                "Longest" -> list.sortedByDescending { it.mediaUri?.let(SavedMediaCache::peek)?.durationMs ?: -1L }
+                else -> list
             }
-    }.let { list ->
-        when (sort) {
-            "Oldest" -> list.sortedBy { it.createdAt }
-            "Title" -> list.sortedBy { it.title.lowercase() }
-            else -> list
         }
     }
 
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        state = libraryScroll,
-        contentPadding = PaddingValues(SnapTokLayout.PagePadding),
-        verticalArrangement = Arrangement.spacedBy(SnapTokLayout.SectionGap),
-    ) {
-        item {
-            PageHeading(
-                title = "Library",
-                description = "${jobs.count { it.status == JobStatus.SAVED }} saved · ${jobs.count { it.favourite }} favourites",
-            )
-        }
-        if (active.isNotEmpty() || needsAttention.isNotEmpty()) item {
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
-                if (active.isNotEmpty()) {
-                    OutlinedButton(onClick = { queueView = LibraryQueueView.ACTIVE }, shape = RoundedCornerShape(14.dp)) {
-                        Text("Active (${active.size})")
-                    }
-                }
-                if (needsAttention.isNotEmpty()) {
-                    OutlinedButton(onClick = { queueView = LibraryQueueView.ATTENTION }, shape = RoundedCornerShape(14.dp)) {
-                        Text("Needs attention (${needsAttention.size})")
-                    }
+    // Handle focusedDownloadId when expanded 2-pane is active.
+    if (useTwoPane && focusedDownloadId != null) {
+        val onDismiss by rememberUpdatedState(dismissDownload)
+        val onUnavailable by rememberUpdatedState(downloadUnavailable)
+        LaunchedEffect(focusedDownloadId, model) {
+            var seen = false
+            model.observeDownload(focusedDownloadId).collect { current ->
+                if (current != null) {
+                    seen = true
+                    inspectorId = current.id
+                } else if (!seen) {
+                    onUnavailable(focusedDownloadId)
+                } else {
+                    onDismiss(focusedDownloadId)
                 }
             }
         }
-        item {
-            OutlinedTextField(
-                search,
-                { search = it },
-                Modifier.fillMaxWidth(),
-                label = { Text("Search downloads") },
-                leadingIcon = { Icon(SnapIcons.Search, null) },
-                trailingIcon = {
-                    if (search.isNotEmpty()) IconButton(onClick = { search = "" }) { Icon(SnapIcons.Close, "Clear search") }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(18.dp),
-            )
+    }
+
+    val activeInspectorJob = remember(useTwoPane, focusedDownloadId, inspectorId, jobs, filtered) {
+        if (!useTwoPane) null
+        else {
+            val id = focusedDownloadId ?: inspectorId
+            jobs.firstOrNull { it.id == id } ?: filtered.firstOrNull()
         }
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box {
-                        TextButton(onClick = { collectionsMenu = true }) {
-                            Text(collection.ifBlank { "All collections" })
-                            Icon(SnapIcons.ArrowDropDown, null)
+    }
+
+    val compactLargeFont = layout.widthClass == WindowWidthClass.Compact && LocalDensity.current.fontScale >= 1.5f
+    val gridColumns = if (settings.grid && !compactLargeFont) {
+        if (layout.widthClass == WindowWidthClass.Compact) GridCells.Fixed(2)
+        else GridCells.Adaptive(SnapTokLayout.GridMinTileWidth)
+    } else {
+        GridCells.Fixed(1)
+    }
+
+    val listBottomPadding = when {
+        selectionMode -> 88.dp
+        layout.useRail -> SnapTokLayout.BottomClearance
+        else -> SnapTokLayout.PagePadding
+    }
+
+    @Composable
+    fun LibraryMainPane(modifier: Modifier) {
+        Box(modifier) {
+            LazyVerticalGrid(
+                columns = gridColumns,
+                modifier = Modifier.fillMaxSize(),
+                state = gridState,
+                contentPadding = PaddingValues(
+                    start = SnapTokLayout.PagePadding,
+                    end = SnapTokLayout.PagePadding,
+                    top = SnapTokLayout.PagePadding,
+                    bottom = listBottomPadding,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(if (settings.grid) 12.dp else SnapTokLayout.GroupGap),
+            ) {
+                item(key = "lib-heading", span = { GridItemSpan(maxLineSpan) }) {
+                    if (selectionMode) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(Modifier.weight(1f)) {
+                                PageHeading(
+                                    title = "${selectedIds.size} selected",
+                                    description = "Tap items to toggle selection",
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = {
+                                    val allFilteredIds = filtered.mapTo(HashSet()) { it.id }
+                                    selectedIds = if (selectedIds.containsAll(allFilteredIds) && allFilteredIds.isNotEmpty()) {
+                                        emptySet()
+                                    } else {
+                                        allFilteredIds
+                                    }
+                                }) {
+                                    Text(if (filtered.isNotEmpty() && filtered.all { it.id in selectedIds }) "Clear all" else "Select all")
+                                }
+                                TextButton(onClick = { selectedIds = emptySet() }) { Text("Done") }
+                            }
                         }
-                        DropdownMenu(collectionsMenu, { collectionsMenu = false }) {
-                            (listOf("") + jobs.map { it.collection }.filter { it.isNotBlank() }.distinct()).forEach { value ->
-                                DropdownMenuItem(
-                                    text = { Text(value.ifBlank { "All collections" }) },
-                                    onClick = { collection = value; collectionsMenu = false },
+                    } else {
+                        val savedCount = jobs.count { it.status == JobStatus.SAVED }
+                        val favCount = jobs.count { it.favourite }
+                        val desc = if (hasActiveFilters) {
+                            "${filtered.size} shown · $savedCount saved · $favCount favourites"
+                        } else {
+                            "$savedCount saved · $favCount favourites"
+                        }
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Box(Modifier.weight(1f)) {
+                                PageHeading(title = "Library", description = desc)
+                            }
+                            if (filtered.isNotEmpty()) {
+                                IconButton(onClick = { selectedIds = setOf(filtered.first().id) }) {
+                                    Icon(SnapIcons.SelectAll, "Select items", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!selectionMode && (active.isNotEmpty() || needsAttention.isNotEmpty())) {
+                    item(key = "lib-queue-pills", span = { GridItemSpan(maxLineSpan) }) {
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
+                            if (active.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = { queueView = LibraryQueueView.ACTIVE },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
+                                ) {
+                                    Text("Active (${active.size})")
+                                }
+                            }
+                            if (needsAttention.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = { queueView = LibraryQueueView.ATTENTION },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
+                                ) {
+                                    Text("Needs attention (${needsAttention.size})")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!selectionMode) {
+                    item(key = "lib-search", span = { GridItemSpan(maxLineSpan) }) {
+                        OutlinedTextField(
+                            search,
+                            { search = it },
+                            Modifier.fillMaxWidth(),
+                            label = { Text("Search downloads") },
+                            leadingIcon = { Icon(SnapIcons.Search, null) },
+                            trailingIcon = {
+                                if (search.isNotEmpty()) IconButton(onClick = { search = "" }) { Icon(SnapIcons.Close, "Clear search") }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(18.dp),
+                        )
+                    }
+
+                    item(key = "lib-controls", span = { GridItemSpan(maxLineSpan) }) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Box {
+                                    val collectionLabel = collection.ifBlank { "All collections" }
+                                    TextButton(
+                                        onClick = { collectionsMenu = true },
+                                        modifier = Modifier.semantics {
+                                            contentDescription = "Collection filter, $collectionLabel"
+                                            stateDescription = if (collectionsMenu) "Expanded" else "Collapsed"
+                                        },
+                                    ) {
+                                        Text(collectionLabel)
+                                        Icon(SnapIcons.ArrowDropDown, null)
+                                    }
+                                    DropdownMenu(collectionsMenu, { collectionsMenu = false }) {
+                                        DropdownMenuItem(
+                                            text = { Text("All collections (${jobs.size})") },
+                                            onClick = { collection = ""; collectionsMenu = false },
+                                        )
+                                        collectionCounts.forEach { (name, count) ->
+                                            DropdownMenuItem(
+                                                text = { Text("$name ($count)") },
+                                                onClick = { collection = name; collectionsMenu = false },
+                                            )
+                                        }
+                                        if (collectionCounts.isNotEmpty()) {
+                                            HorizontalDivider()
+                                            DropdownMenuItem(
+                                                text = { Text("Manage collections…") },
+                                                onClick = { collectionsMenu = false; manageCollections = true },
+                                            )
+                                        }
+                                    }
+                                }
+                                Box {
+                                    TextButton(
+                                        onClick = { sortMenu = true },
+                                        modifier = Modifier.semantics {
+                                            contentDescription = "Sort by, $sort"
+                                            stateDescription = if (sortMenu) "Expanded" else "Collapsed"
+                                        },
+                                    ) {
+                                        Text(sort)
+                                        Icon(SnapIcons.ArrowDropDown, null)
+                                    }
+                                    DropdownMenu(sortMenu, { sortMenu = false }) {
+                                        listOf("Newest", "Oldest", "Title", "Creator", "Largest file", "Longest").forEach { value ->
+                                            DropdownMenuItem(text = { Text(value) }, onClick = { sort = value; sortMenu = false })
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { filtersVisible = !filtersVisible },
+                                    modifier = Modifier.semantics { stateDescription = if (filtersVisible) "Expanded" else "Collapsed" },
+                                ) {
+                                    Icon(
+                                        SnapIcons.Tune,
+                                        if (filtersVisible) "Hide library filters" else "Show library filters",
+                                        tint = if (filter != "All" || mediaTypeFilter != "All" || platformFilter != "All") {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                    )
+                                }
+                                IconButton(onClick = { model.changeSettings { it.copy(grid = !it.grid) } }) {
+                                    TitaniumBlurIconSwap(
+                                        showAlternate = settings.grid,
+                                        reduceMotion = settings.reduceMotion,
+                                        primary = { Icon(SnapIcons.GridView, "Use grid view") },
+                                        alternate = { Icon(SnapIcons.ViewList, "Use list view") },
+                                    )
+                                }
+                            }
+                            if (filtersVisible) {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
+                                    listOf("All", "Saved", "Favourites").forEach { value ->
+                                        FilterChip(selected = filter == value, onClick = { filter = value }, label = { Text(value) })
+                                    }
+                                }
+                            }
+                            if (jobs.isNotEmpty()) {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
+                                    items(listOf("Video", "Photos", "Audio")) { type ->
+                                        val selected = mediaTypeFilter == type
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = { mediaTypeFilter = if (selected) "All" else type },
+                                            label = { Text(type) },
+                                        )
+                                    }
+                                    items(availablePlatforms) { platform ->
+                                        val selected = platformFilter == platform
+                                        FilterChip(
+                                            selected = selected,
+                                            onClick = { platformFilter = if (selected) "All" else platform },
+                                            label = { Text(platform) },
+                                        )
+                                    }
+                                    if (hasActiveFilters) {
+                                        item("clear-filters-chip") {
+                                            AssistChip(
+                                                onClick = ::clearAllFilters,
+                                                label = { Text("Clear filters") },
+                                                leadingIcon = { Icon(SnapIcons.Close, null, Modifier.size(16.dp)) },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (exporting) {
+                    item(key = "lib-exporting", span = { GridItemSpan(maxLineSpan) }) {
+                        val semantics = LocalSnapTokSemanticColors.current
+                        val pct = exportProgress
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().border(SnapTokLayout.CardBorder, semantics.hairline, RoundedCornerShape(18.dp)),
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                        ) {
+                            Column(Modifier.padding(16.dp)) {
+                                if (pct != null && pct in 1..99) {
+                                    LinearProgressIndicator(progress = { pct / 100f }, modifier = Modifier.fillMaxWidth().semanticsLabel("Exporting media copy $pct%"))
+                                } else {
+                                    LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Exporting media copy"))
+                                }
+                                Text(
+                                    if (pct != null && pct in 1..99) "Exporting a new file · $pct%. Keep SnapTok open."
+                                    else "Exporting a new file. Keep SnapTok open.",
+                                    Modifier.padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                                    style = MaterialTheme.typography.bodySmall,
                                 )
                             }
                         }
                     }
-                    Box {
-                        TextButton(onClick = { sortMenu = true }) {
-                            Text(sort)
-                            Icon(SnapIcons.ArrowDropDown, null)
-                        }
-                        DropdownMenu(sortMenu, { sortMenu = false }) {
-                            listOf("Newest", "Oldest", "Title").forEach { value ->
-                                DropdownMenuItem(text = { Text(value) }, onClick = { sort = value; sortMenu = false })
+                }
+
+                if (filtered.isEmpty()) {
+                    item(key = "lib-empty", span = { GridItemSpan(maxLineSpan) }) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(vertical = 44.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(SnapIcons.VideoLibrary, null, Modifier.size(44.dp), tint = MaterialTheme.colorScheme.outline)
+                            Text(
+                                if (jobs.isEmpty()) "Nothing here yet" else "No matching downloads",
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            Text(
+                                when {
+                                    jobs.isEmpty() -> "Save your first video, photo carousel, or audio clip from the Save tab."
+                                    collection.isNotEmpty() -> "No items in \"$collection\" match your current filters."
+                                    else -> "Try adjusting your search query or active filters."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (jobs.isNotEmpty() && hasActiveFilters) {
+                                FilledTonalButton(
+                                    onClick = ::clearAllFilters,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
+                                ) {
+                                    Text("Clear filters")
+                                }
                             }
                         }
                     }
-                    IconButton(
-                        onClick = { filtersVisible = !filtersVisible },
-                        modifier = Modifier.semantics { stateDescription = if (filtersVisible) "Expanded" else "Collapsed" },
-                    ) {
-                        Icon(
-                            SnapIcons.Tune,
-                            if (filtersVisible) "Hide library filters" else "Show library filters",
-                            tint = if (filter != "All") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    IconButton(onClick = { model.changeSettings { it.copy(grid = !it.grid) } }) {
-                        Icon(
-                            if (settings.grid) SnapIcons.ViewList else SnapIcons.GridView,
-                            if (settings.grid) "Use list view" else "Use grid view",
-                        )
-                    }
                 }
-                if (filtersVisible) FlowRow(horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
-                    listOf("All", "Saved", "Active", "Favourites", "Failed").forEach { value ->
-                        FilterChip(selected = filter == value, onClick = { filter = value }, label = { Text(value) })
-                    }
-                }
-            }
-        }
-        if (exporting) item {
-            val semantics = LocalSnapTokSemanticColors.current
-            Surface(
-                modifier = Modifier.fillMaxWidth().border(1.dp, semantics.hairline, RoundedCornerShape(18.dp)),
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-            ) {
-                Column(Modifier.padding(16.dp)) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Exporting media copy"))
-                    Text(
-                        "Exporting a new file. Keep SnapTok open.",
-                        Modifier.padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                        style = MaterialTheme.typography.bodySmall,
+
+                itemsIndexed(filtered, key = { _, job -> job.id }) { index, job ->
+                    JobCard(
+                        job = job,
+                        cardSettings = settings,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .titaniumStaggerEnter(index, settings.reduceMotion),
+                        highlighted = useTwoPane && activeInspectorJob?.id == job.id,
+                        onSelectCard = if (useTwoPane) ({
+                            inspectorId = job.id
+                            if (focusedDownloadId != null && focusedDownloadId != job.id) dismissDownload(focusedDownloadId)
+                        }) else null,
                     )
                 }
             }
-        }
-        if (filtered.isEmpty()) item {
-            Column(
-                Modifier.fillMaxWidth().padding(vertical = 44.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(SnapIcons.VideoLibrary, null, Modifier.size(44.dp), tint = MaterialTheme.colorScheme.outline)
-                Text("Nothing here yet", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Try a different filter or save your first video.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+
+            if (selectionMode) {
+                val allFavourited = selectedJobs.isNotEmpty() && selectedJobs.all { it.favourite }
+                val shareable = selectedJobs.filter { it.status == JobStatus.SAVED && it.outputs().isNotEmpty() }
+                BulkSelectionBar(
+                    count = selectedIds.size,
+                    allFavourited = allFavourited,
+                    canShare = shareable.isNotEmpty(),
+                    reduceMotion = settings.reduceMotion,
+                    onCollection = { bulkCollectionDialog = true },
+                    onShare = {
+                        shareSavedMultiple(context, shareable)
+                        selectedIds = emptySet()
+                    },
+                    onFavourite = {
+                        model.setFavouriteBulk(selectedIds, !allFavourited)
+                        selectedIds = emptySet()
+                    },
+                    onDelete = { bulkDeleteConfirm = true },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = SnapTokLayout.PagePadding, vertical = 14.dp),
                 )
             }
         }
-        items(filtered.chunked(if (settings.grid) 2 else 1), key = { row -> row.joinToString { it.id } }) { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                row.forEach { job ->
-                    JobCard(job, settings, Modifier.weight(1f))
+    }
+
+    if (useTwoPane) {
+        val semantics = LocalSnapTokSemanticColors.current
+        Row(Modifier.fillMaxSize()) {
+            LibraryMainPane(Modifier.weight(1f).fillMaxHeight())
+            VerticalDivider(thickness = SnapTokLayout.CardBorder, color = semantics.hairline)
+            LibraryInspectorPane(
+                job = activeInspectorJob,
+                exporting = exporting,
+                exportProgress = exportProgress,
+                renderDetailCard = { job -> JobCard(job, settings.copy(grid = false), Modifier.fillMaxWidth(), isDetail = true) },
+                modifier = Modifier.width(SnapTokLayout.InspectorWidth).fillMaxHeight(),
+            )
+        }
+    } else {
+        LibraryMainPane(Modifier.fillMaxSize())
+    }
+}
+
+@Composable
+private fun LibraryInspectorPane(
+    job: DownloadJob?,
+    exporting: Boolean,
+    exportProgress: Int?,
+    renderDetailCard: @Composable (DownloadJob) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyColumn(
+        modifier = modifier.background(MaterialTheme.colorScheme.surfaceContainerLow),
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = SnapTokLayout.PagePadding, bottom = SnapTokLayout.BottomClearance),
+        verticalArrangement = Arrangement.spacedBy(SnapTokLayout.GroupGap),
+    ) {
+        item("inspector-head") {
+            Text(
+                if (job != null) "Download details" else "Inspector",
+                modifier = Modifier.semantics { heading() },
+                style = MaterialTheme.typography.titleLarge,
+            )
+        }
+        if (exporting) {
+            item("inspector-export") {
+                if (exportProgress != null && exportProgress in 1..99) {
+                    LinearProgressIndicator(progress = { exportProgress / 100f }, modifier = Modifier.fillMaxWidth().semanticsLabel("Exporting media copy $exportProgress%"))
+                } else {
+                    LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Exporting media copy"))
                 }
-                if (settings.grid && row.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+        if (job == null) {
+            item("inspector-empty") {
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(SnapIcons.VideoLibrary, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.outline)
+                    Text("Select an item to inspect", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        } else {
+            item("inspector-card-${job.id}") { renderDetailCard(job) }
+            if (job.caption.isNotBlank() || job.creator.isNotBlank()) {
+                item("inspector-caption-${job.id}") { CaptionDetailsCard(job) }
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CaptionDetailsCard(current: DownloadJob) {
+    val semantics = LocalSnapTokSemanticColors.current
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(SnapTokLayout.CardBorder, semantics.hairline, RoundedCornerShape(20.dp)),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Caption & creator", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            if (current.creator.isNotBlank()) {
+                Text(current.creator, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text(
+                current.caption.ifBlank { "No caption was provided by the source." },
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BulkSelectionBar(
+    count: Int,
+    allFavourited: Boolean,
+    canShare: Boolean,
+    reduceMotion: Boolean,
+    onCollection: () -> Unit,
+    onShare: () -> Unit,
+    onFavourite: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val semantics = LocalSnapTokSemanticColors.current
+    Surface(
+        modifier = modifier
+            .widthIn(max = 520.dp)
+            .fillMaxWidth()
+            .border(SnapTokLayout.CardBorder, semantics.hairline, RoundedCornerShape(20.dp)),
+        shape = RoundedCornerShape(20.dp),
+        color = semantics.capsule,
+        shadowElevation = 6.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("$count selected", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onCollection, modifier = Modifier.titaniumPressScale(reduceMotion = reduceMotion)) {
+                    Icon(SnapIcons.Collections, "Move selected to collection")
+                }
+                IconButton(onClick = onFavourite, modifier = Modifier.titaniumPressScale(reduceMotion = reduceMotion)) {
+                    Icon(
+                        if (allFavourited) SnapIcons.Favorite else SnapIcons.FavoriteBorder,
+                        if (allFavourited) "Remove selected from favourites" else "Favourite selected",
+                        tint = if (allFavourited) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                IconButton(onClick = onShare, enabled = canShare, modifier = Modifier.titaniumPressScale(enabled = canShare, reduceMotion = reduceMotion)) {
+                    Icon(SnapIcons.Share, "Share selected")
+                }
+                IconButton(onClick = onDelete, modifier = Modifier.titaniumPressScale(reduceMotion = reduceMotion)) {
+                    Icon(SnapIcons.Delete, "Delete selected", tint = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MediaFirstGridCard(
+    job: DownloadJob,
+    settings: DownloadSettings,
+    modifier: Modifier,
+    selectionMode: Boolean,
+    selected: Boolean,
+    highlighted: Boolean,
+    onTap: () -> Unit,
+    onLongPress: () -> Unit,
+    favourite: () -> Unit,
+    organise: () -> Unit,
+    remove: () -> Unit,
+    delete: () -> Unit,
+    edit: () -> Unit,
+    retry: () -> Unit,
+    cancel: () -> Unit,
+    retryCurrent: () -> Unit,
+    defaultsDiffer: Boolean,
+    showDownload: () -> Unit,
+) {
+    val context = LocalContext.current
+    val semantics = LocalSnapTokSemanticColors.current
+    val outputs = remember(job.outputsJson, job.mediaUri) { job.outputs() }
+    val photoCount = remember(outputs) { outputs.count { it.mimeType.startsWith("image/") } }
+    val album = photoCount > 0
+    val saved = job.status == JobStatus.SAVED
+    val ended = job.status == JobStatus.FAILED || job.status == JobStatus.CANCELLED
+    val active = activeDownload(job)
+    val partial = ended && outputs.isNotEmpty()
+    val imported = job.requestKey.startsWith("import:") || job.url == "snaptok:import"
+    val canRetry = ended && !partial && !imported && !job.requestKey.startsWith("export:")
+    val recovery = downloadRecovery(job, outputs.isNotEmpty())
+    val openOriginal: (() -> Unit)? = openableOriginalUrl(job.url)?.takeUnless { imported }?.let { url ->
+        { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }; Unit }
+    }
+    val mediaState = rememberSavedMedia(if (saved) job.mediaUri else null)
+    val media = mediaState.second
+    var menu by remember { mutableStateOf(false) }
+
+    val borderWidth = if (selected || highlighted) 2.dp else SnapTokLayout.CardBorder
+    val borderColor = if (selected || highlighted) MaterialTheme.colorScheme.primary else semantics.hairline
+
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(20.dp))
+            .border(borderWidth, borderColor, RoundedCornerShape(20.dp))
+            .combinedClickable(
+                onClick = onTap,
+                onLongClick = onLongPress,
+                onClickLabel = when {
+                    selectionMode -> if (selected) "Deselect ${job.title}" else "Select ${job.title}"
+                    saved -> "${if (album) "Open photos" else "Play"} ${job.title}"
+                    else -> "View ${job.title}"
+                },
+            ),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Column {
+            // Full-bleed 4:5 media thumbnail with scrim overlays
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(0.84f)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                contentAlignment = Alignment.Center,
+            ) {
+                val thumb = media?.thumbnail
+                if (thumb != null) {
+                    Image(thumb.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                } else {
+                    Icon(
+                        when {
+                            album -> SnapIcons.PhotoLibrary
+                            job.audioOnly -> SnapIcons.MusicNote
+                            else -> SnapIcons.VideoFile
+                        },
+                        null,
+                        Modifier.size(36.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                // Top & bottom scrim gradients guarantee >= 7:1 contrast for badges over any image
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .align(Alignment.TopCenter)
+                        .background(Brush.verticalGradient(listOf(Color(0x99060608), Color.Transparent))),
+                )
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xBA060608)))),
+                )
+
+                // Top-left platform badge
+                Surface(
+                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xB8060608),
+                ) {
+                    Text(
+                        if (imported) "Imported" else platformDisplayName(videoPlatform(job.url)),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color(0xFFF5F5F7),
+                        maxLines = 1,
+                    )
+                }
+
+                // Top-right selection checkbox or favourite icon
+                if (selectionMode) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) Color.White else Color(0x73060608)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            if (selected) SnapIcons.Check else SnapIcons.RadioUnchecked,
+                            if (selected) "Selected" else "Not selected",
+                            Modifier.size(16.dp),
+                            tint = if (selected) Color(0xFF060608) else Color.White,
+                        )
+                    }
+                } else if (saved) {
+                    IconButton(
+                        onClick = favourite,
+                        modifier = Modifier.align(Alignment.TopEnd).size(SnapTokLayout.TouchTarget),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x8A060608)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            TitaniumBlurIconSwap(
+                                showAlternate = job.favourite,
+                                reduceMotion = settings.reduceMotion,
+                                primary = {
+                                    Icon(
+                                        SnapIcons.FavoriteBorder,
+                                        "Favourite · ${job.title}",
+                                        Modifier.size(16.dp),
+                                        tint = Color.White,
+                                    )
+                                },
+                                alternate = {
+                                    Icon(
+                                        SnapIcons.Favorite,
+                                        "Remove favourite · ${job.title}",
+                                        Modifier.size(16.dp),
+                                        tint = Color.White,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // Bottom-right duration / photo-count / audio / active status pill
+                val overlayBadge = when {
+                    !saved -> capsuleSubtitle(job)
+                    photoCount > 1 -> "$photoCount photos"
+                    album || media?.photo == true -> "Photo"
+                    job.audioOnly -> {
+                        val secs = (media?.durationMs ?: 0L) / 1000L
+                        if (secs > 0L) "Audio · ${formatDurationClock(secs)}" else "Audio"
+                    }
+                    media != null && media.durationMs > 0L -> formatDurationClock(media.durationMs / 1000L)
+                    else -> null
+                }
+                if (overlayBadge != null) {
+                    Surface(
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp),
+                        shape = RoundedCornerShape(8.dp),
+                        color = when {
+                            job.status == JobStatus.FAILED -> Color(0xE0B91C1C)
+                            !saved -> Color(0xD9111115)
+                            else -> Color(0xCC060608)
+                        },
+                    ) {
+                        Text(
+                            overlayBadge,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                // Slim progress strip at bottom of thumbnail while active
+                if (active && job.status == JobStatus.DOWNLOADING && job.progress in 1..99) {
+                    LinearProgressIndicator(
+                        progress = { job.progress / 100f },
+                        modifier = Modifier.fillMaxWidth().height(3.dp).align(Alignment.BottomCenter),
+                        color = Color.White,
+                        trackColor = Color(0x44FFFFFF),
+                    )
+                }
+            }
+
+            // Compact 2-line metadata footer + overflow actions
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        job.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val metaParts = buildList {
+                        if (job.creator.isNotBlank()) add(job.creator)
+                        if (job.collection.isNotBlank()) add(job.collection)
+                        else media?.bytes?.let { add(Formatter.formatFileSize(context, it)) }
+                    }
+                    Text(
+                        metaParts.joinToString(" · ").ifBlank { if (saved) "Tap to open" else downloadStage(job) },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (job.status == JobStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!selectionMode) {
+                    Box {
+                        val actionLabel = if (album) "Photo album actions" else if (saved) "Video actions" else "Download actions"
+                        IconButton(onClick = { menu = true }, modifier = Modifier.size(SnapTokLayout.TouchTarget)) {
+                            Icon(SnapIcons.MoreVert, "$actionLabel · ${job.title}", Modifier.size(18.dp))
+                        }
+                        JobOverflowMenu(
+                            expanded = menu,
+                            onDismiss = { menu = false },
+                            job = job,
+                            album = album,
+                            saved = saved,
+                            active = active,
+                            ended = ended,
+                            partial = partial,
+                            canRetry = canRetry,
+                            defaultsDiffer = defaultsDiffer,
+                            isDetail = false,
+                            showRecoveryButton = false,
+                            recoveryAction = recovery.action,
+                            openOriginal = openOriginal,
+                            showDownload = showDownload,
+                            organise = organise,
+                            retry = retry,
+                            retryCurrent = retryCurrent,
+                            cancel = cancel,
+                            share = { shareSaved(context, job) },
+                            edit = edit,
+                            delete = delete,
+                            remove = remove,
+                            outputsNotEmpty = outputs.isNotEmpty(),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun LibraryCard(
     job: DownloadJob,
     settings: DownloadSettings,
     modifier: Modifier,
+    selectionMode: Boolean,
+    selected: Boolean,
+    highlighted: Boolean,
+    onToggleSelect: () -> Unit,
+    onLongPress: (() -> Unit)?,
+    onInspect: (() -> Unit)?,
     play: () -> Unit,
     favourite: () -> Unit,
     organise: () -> Unit,
     remove: () -> Unit,
     delete: () -> Unit,
     edit: () -> Unit,
-    details: () -> Unit,
     retry: () -> Unit,
     cancel: () -> Unit,
     retryCurrent: () -> Unit,
+    defaultsDiffer: Boolean,
     isDetail: Boolean,
     showDownload: () -> Unit,
     chooseFolder: () -> Unit,
     increaseLimit: () -> Unit,
     retrySilent: () -> Unit,
+    updateEngineAndRetry: () -> Unit = {},
+    openCookiesVault: () -> Unit = {},
+    openCustomFlags: () -> Unit = {},
+    copyDiagnostics: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val semantics = LocalSnapTokSemanticColors.current
@@ -450,6 +1320,9 @@ private fun LibraryCard(
             DownloadRecoveryAction.RETRY -> retry
             DownloadRecoveryAction.CHOOSE_FOLDER -> chooseFolder
             DownloadRecoveryAction.INCREASE_LIMIT -> increaseLimit
+            DownloadRecoveryAction.UPDATE_ENGINE -> updateEngineAndRetry
+            DownloadRecoveryAction.SIGN_IN_COOKIES -> openCookiesVault
+            DownloadRecoveryAction.EDIT_FLAGS -> openCustomFlags
             DownloadRecoveryAction.OPEN_ORIGINAL -> openOriginal ?: return@let null
             DownloadRecoveryAction.DELETE_PARTIAL -> delete
         }
@@ -458,37 +1331,75 @@ private fun LibraryCard(
     val showRecoveryButton = recoveryButton != null && !settings.grid
     var menu by remember { mutableStateOf(false) }
 
+    val borderWidth = if (selected || highlighted) 2.dp else SnapTokLayout.CardBorder
+    val borderColor = if (selected || highlighted) MaterialTheme.colorScheme.primary else semantics.hairline
+
+    val interactiveModifier = if (!isDetail) {
+        modifier
+            .clip(RoundedCornerShape(20.dp))
+            .combinedClickable(
+                onClick = {
+                    when {
+                        selectionMode -> onToggleSelect()
+                        onInspect != null -> onInspect()
+                        saved && job.mediaUri != null -> play()
+                        else -> showDownload()
+                    }
+                },
+                onLongClick = onLongPress,
+            )
+    } else modifier
+
     Surface(
-        modifier = modifier
+        modifier = interactiveModifier
             .then(if (settings.reduceMotion) Modifier else Modifier.animateContentSize())
-            .border(1.dp, semantics.hairline, RoundedCornerShape(22.dp)),
-        shape = RoundedCornerShape(22.dp),
+            .border(borderWidth, borderColor, RoundedCornerShape(20.dp)),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
     ) {
         Column(
-            Modifier.padding(if (settings.grid) 12.dp else 16.dp),
+            Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (selectionMode) {
+                    Icon(
+                        if (selected) SnapIcons.CheckCircle else SnapIcons.RadioUnchecked,
+                        if (selected) "Selected" else "Not selected",
+                        Modifier.padding(end = 8.dp).size(20.dp),
+                        tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 Text(
-                    if (imported) "Imported media" else videoPlatform(job.url),
+                    if (imported) "Imported media" else platformDisplayName(videoPlatform(job.url)),
                     Modifier.weight(1f),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (saved) {
+                if (saved && !selectionMode) {
                     IconButton(onClick = favourite, modifier = Modifier.size(SnapTokLayout.TouchTarget)) {
-                        Icon(
-                            if (job.favourite) SnapIcons.Favorite else SnapIcons.FavoriteBorder,
-                            if (job.favourite) "Remove favourite · ${job.title}" else "Favourite · ${job.title}",
-                            tint = if (job.favourite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        TitaniumBlurIconSwap(
+                            showAlternate = job.favourite,
+                            reduceMotion = settings.reduceMotion,
+                            primary = {
+                                Icon(
+                                    SnapIcons.FavoriteBorder,
+                                    "Favourite · ${job.title}",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            },
+                            alternate = {
+                                Icon(
+                                    SnapIcons.Favorite,
+                                    "Remove favourite · ${job.title}",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            },
                         )
                     }
                 }
             }
-            if (saved) job.mediaUri?.let { uri ->
-                if (settings.grid) MediaTile(uri, job.audioOnly) else SavedVideoDetails(uri)
-            }
+            if (saved) job.mediaUri?.let { uri -> SavedVideoDetails(uri) }
             Text(
                 job.title,
                 modifier = if (isDetail) Modifier.semantics { heading() } else Modifier,
@@ -497,83 +1408,315 @@ private fun LibraryCard(
                 overflow = TextOverflow.Ellipsis,
             )
             if (job.creator.isNotBlank()) {
-                Text(job.creator, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                Text(
+                    job.creator,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             if (job.collection.isNotBlank()) {
                 Text(job.collection, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             }
             DownloadStatus(job, recovery, isDetail, settings.reduceMotion)
-            Row(verticalAlignment = Alignment.Top) {
-                FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
-                    if (saved && job.mediaUri != null) {
-                        FilledTonalButton(
-                            onClick = play,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .titaniumPressScale(reduceMotion = settings.reduceMotion)
-                                .semanticsLabel("${if (album) "Open photos" else "Play"} ${job.title}"),
-                        ) {
-                            Icon(if (album) SnapIcons.FolderOpen else SnapIcons.PlayArrow, null, Modifier.size(18.dp))
-                            if (!settings.grid) {
+            if (!selectionMode) {
+                Row(verticalAlignment = Alignment.Top) {
+                    FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
+                        if (saved && job.mediaUri != null) {
+                            FilledTonalButton(
+                                onClick = play,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .titaniumPressScale(reduceMotion = settings.reduceMotion)
+                                    .semanticsLabel("${if (album) "Open photos" else "Play"} ${job.title}"),
+                            ) {
+                                Icon(if (album) SnapIcons.FolderOpen else SnapIcons.PlayArrow, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(if (album) "Open" else "Play")
+                                Text(if (album) "Open" else "Play", Modifier.clearAndSetSemantics {})
                             }
                         }
+                        if (saved && isDetail && outputs.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = { shareSaved(context, job) },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
+                            ) { Text("Share") }
+                        }
+                        recoveryButton?.let { (action, onClick) ->
+                            if (partial) OutlinedButton(onClick = onClick, shape = RoundedCornerShape(14.dp)) { Text(action.label) }
+                            else FilledTonalButton(
+                                onClick = onClick,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
+                            ) { Text(action.label) }
+                        }
+                        if (!saved && !isDetail && !showRecoveryButton) {
+                            TextButton(onClick = showDownload) { Text("View download") }
+                        }
+                        if (isDetail && copyDiagnostics != null && (job.status == JobStatus.FAILED || job.status == JobStatus.RETRYING)) {
+                            OutlinedButton(
+                                onClick = copyDiagnostics,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
+                            ) { Text("Copy safe diagnostics") }
+                        }
+                        if (active && isDetail && job.status != JobStatus.SAVING) {
+                            TextButton(onClick = cancel) { Text("Cancel download") }
+                        }
                     }
-                    if (saved && isDetail && outputs.isNotEmpty()) {
-                        OutlinedButton(onClick = { shareSaved(context, job) }, shape = RoundedCornerShape(14.dp)) { Text("Share") }
-                    }
-                    if (!settings.grid) recoveryButton?.let { (action, onClick) ->
-                        if (partial) OutlinedButton(onClick = onClick, shape = RoundedCornerShape(14.dp)) { Text(action.label) }
-                        else FilledTonalButton(
-                            onClick = onClick,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
-                        ) { Text(action.label) }
-                    }
-                    if (!saved && !isDetail && !showRecoveryButton) {
-                        TextButton(onClick = showDownload) { Text(if (settings.grid) "Details" else "View download") }
-                    }
-                    if (active && isDetail && job.status != JobStatus.SAVING) {
-                        TextButton(onClick = cancel) { Text("Cancel download") }
+                    Box {
+                        val actionLabel = if (album) "Photo album actions" else if (saved) "Video actions" else "Download actions"
+                        IconButton(onClick = { menu = true }) { Icon(SnapIcons.MoreVert, "$actionLabel · ${job.title}") }
+                        JobOverflowMenu(
+                            expanded = menu,
+                            onDismiss = { menu = false },
+                            job = job,
+                            album = album,
+                            saved = saved,
+                            active = active,
+                            ended = ended,
+                            partial = partial,
+                            canRetry = canRetry,
+                            defaultsDiffer = defaultsDiffer,
+                            isDetail = isDetail,
+                            showRecoveryButton = showRecoveryButton,
+                            recoveryAction = recovery.action,
+                            openOriginal = openOriginal,
+                            showDownload = showDownload,
+                            organise = organise,
+                            retry = retry,
+                            retryCurrent = retryCurrent,
+                            cancel = cancel,
+                            share = { shareSaved(context, job) },
+                            edit = edit,
+                            delete = delete,
+                            remove = remove,
+                            outputsNotEmpty = outputs.isNotEmpty(),
+                            copyDiagnostics = copyDiagnostics,
+                        )
                     }
                 }
-                Box {
-                    val actionLabel = if (album) "Photo album actions" else if (saved) "Video actions" else "Download actions"
-                    IconButton(onClick = { menu = true }) { Icon(SnapIcons.MoreVert, "$actionLabel · ${job.title}") }
-                    DropdownMenu(menu, { menu = false }) {
-                        fun close(action: () -> Unit) { menu = false; action() }
-                        if (!isDetail && (saved || showRecoveryButton)) {
-                            DropdownMenuItem(text = { Text("Download details") }, onClick = { close(showDownload) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun JobOverflowMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    job: DownloadJob,
+    album: Boolean,
+    saved: Boolean,
+    active: Boolean,
+    ended: Boolean,
+    partial: Boolean,
+    canRetry: Boolean,
+    defaultsDiffer: Boolean,
+    isDetail: Boolean,
+    showRecoveryButton: Boolean,
+    recoveryAction: DownloadRecoveryAction?,
+    openOriginal: (() -> Unit)?,
+    showDownload: () -> Unit,
+    organise: () -> Unit,
+    retry: () -> Unit,
+    retryCurrent: () -> Unit,
+    cancel: () -> Unit,
+    share: () -> Unit,
+    edit: () -> Unit,
+    delete: () -> Unit,
+    remove: () -> Unit,
+    outputsNotEmpty: Boolean,
+    copyDiagnostics: (() -> Unit)? = null,
+) {
+    DropdownMenu(expanded, onDismiss) {
+        fun close(action: () -> Unit) {
+            onDismiss()
+            action()
+        }
+        if (!isDetail && (saved || showRecoveryButton)) {
+            DropdownMenuItem(text = { Text("Download details") }, onClick = { close(showDownload) })
+        }
+        if (openOriginal != null && (!showRecoveryButton || recoveryAction != DownloadRecoveryAction.OPEN_ORIGINAL)) {
+            DropdownMenuItem(text = { Text("Open original post") }, onClick = { close(openOriginal) })
+        }
+        DropdownMenuItem(text = { Text("Collection…") }, onClick = { close(organise) })
+        if (canRetry && (!showRecoveryButton || recoveryAction != DownloadRecoveryAction.RETRY)) {
+            DropdownMenuItem(text = { Text("Retry") }, onClick = { close(retry) })
+        }
+        if (canRetry && defaultsDiffer) {
+            DropdownMenuItem(text = { Text("Retry with current defaults") }, onClick = { close(retryCurrent) })
+        }
+        if (active && !isDetail && job.status != JobStatus.SAVING) {
+            DropdownMenuItem(text = { Text("Cancel download") }, onClick = { close(cancel) })
+        }
+        if (saved) {
+            if (!isDetail && outputsNotEmpty) {
+                DropdownMenuItem(text = { Text("Share saved file") }, onClick = { close(share) })
+            }
+            if (!album && job.mediaUri != null) {
+                DropdownMenuItem(text = { Text("Trim / export audio") }, onClick = { close(edit) })
+            }
+            DropdownMenuItem(text = { Text("Delete file…") }, onClick = { close(delete) })
+        }
+        if (partial && !showRecoveryButton) {
+            DropdownMenuItem(text = { Text("Delete partial files…") }, onClick = { close(delete) })
+        }
+        if (copyDiagnostics != null && (job.status == JobStatus.FAILED || job.status == JobStatus.RETRYING)) {
+            DropdownMenuItem(text = { Text("Copy safe diagnostics") }, onClick = { close(copyDiagnostics) })
+        }
+        if ((saved || ended) && !partial) {
+            DropdownMenuItem(text = { Text("Remove history…") }, onClick = { close(remove) })
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CollectionPickerDialog(
+    title: String,
+    initialName: String,
+    existing: List<Pair<String, Int>>,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var name by remember(initialName) { mutableStateOf(initialName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    name,
+                    { name = it.take(60) },
+                    modifier = Modifier.fillMaxWidth().semanticsLabel("Collection name"),
+                    label = { Text("Collection name") },
+                    singleLine = true,
+                )
+                Text("Leave blank to remove from a collection.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (existing.isNotEmpty()) {
+                    FlowRow(
+                        modifier = Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        existing.forEach { (item, count) ->
+                            FilterChip(
+                                selected = name.trim().equals(item, ignoreCase = true),
+                                onClick = { name = item },
+                                label = { Text("$item ($count)") },
+                            )
                         }
-                        if (openOriginal != null && (!showRecoveryButton || recovery.action != DownloadRecoveryAction.OPEN_ORIGINAL)) {
-                            DropdownMenuItem(text = { Text("Open original post") }, onClick = { close(openOriginal) })
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(name) }) { Text(confirmLabel) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ManageCollectionsSheet(
+    collections: List<Pair<String, Int>>,
+    reduceMotion: Boolean,
+    onSelect: (String) -> Unit,
+    onRename: (String, String) -> Unit,
+    onDelete: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var renaming by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf<String?>(null) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    renaming?.let { oldName ->
+        var draft by remember(oldName) { mutableStateOf(oldName) }
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text("Rename collection") },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it.take(60) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("New name") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = draft.trim().isNotBlank() && draft.trim() != oldName,
+                    onClick = { onRename(oldName, draft); renaming = null },
+                ) { Text("Rename") }
+            },
+            dismissButton = { TextButton(onClick = { renaming = null }) { Text("Cancel") } },
+        )
+    }
+
+    deleting?.let { target ->
+        ConfirmDialog(
+            title = "Remove collection \"$target\"?",
+            body = "Items stay in your Library and saved files are untouched.",
+            action = "Remove collection",
+            dismiss = { deleting = null },
+        ) {
+            onDelete(target)
+            deleting = null
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        contentWindowInsets = { WindowInsets.navigationBars },
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("Manage collections", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
+            if (collections.isEmpty()) {
+                Text(
+                    "No collections yet. Add any download to a collection from its menu or using bulk select.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                collections.forEachIndexed { index, (name, count) ->
+                    if (index > 0) TitaniumHairline()
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = SnapTokLayout.TouchTarget),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(role = Role.Button) { onSelect(name) }
+                                .padding(vertical = 6.dp),
+                        ) {
+                            Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "$count ${if (count == 1) "item" else "items"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
-                        DropdownMenuItem(text = { Text("Collection…") }, onClick = { close(organise) })
-                        DropdownMenuItem(text = { Text("Caption & creator") }, onClick = { close(details) })
-                        if (canRetry && (!showRecoveryButton || recovery.action != DownloadRecoveryAction.RETRY)) {
-                            DropdownMenuItem(text = { Text("Retry") }, onClick = { close(retry) })
+                        IconButton(onClick = { renaming = name }, modifier = Modifier.titaniumPressScale(reduceMotion = reduceMotion)) {
+                            Icon(SnapIcons.Edit, "Rename $name")
                         }
-                        if (canRetry) {
-                            DropdownMenuItem(text = { Text("Retry with current defaults") }, onClick = { close(retryCurrent) })
-                        }
-                        if (active && !isDetail && job.status != JobStatus.SAVING) {
-                            DropdownMenuItem(text = { Text("Cancel download") }, onClick = { close(cancel) })
-                        }
-                        if (saved) {
-                            if (!isDetail && outputs.isNotEmpty()) {
-                                DropdownMenuItem(text = { Text("Share saved file") }, onClick = { close { shareSaved(context, job) } })
-                            }
-                            if (!album && job.mediaUri != null) {
-                                DropdownMenuItem(text = { Text("Trim / export audio") }, onClick = { close(edit) })
-                            }
-                            DropdownMenuItem(text = { Text("Delete file…") }, onClick = { close(delete) })
-                        }
-                        if (partial && !showRecoveryButton) {
-                            DropdownMenuItem(text = { Text("Delete partial files…") }, onClick = { close(delete) })
-                        }
-                        if ((saved || ended) && !partial) {
-                            DropdownMenuItem(text = { Text("Remove history…") }, onClick = { close(remove) })
+                        IconButton(onClick = { deleting = name }, modifier = Modifier.titaniumPressScale(reduceMotion = reduceMotion)) {
+                            Icon(SnapIcons.Delete, "Remove $name", tint = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
@@ -666,12 +1809,17 @@ private fun RetrySizeDialog(job: DownloadJob, dismiss: () -> Unit, retry: (Int) 
         title = { Text("Increase file size limit") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
-                Text("This download used a ${job.maxSizeMb} MB limit. Choose a higher limit for the retry.")
+                Text("This download used a ${formatSizeLimitMb(job.maxSizeMb)} limit. Choose a higher limit for the retry.")
                 Box {
-                    OutlinedButton(onClick = { expanded = true }) { Text("Limit · $limit MB") }
+                    OutlinedButton(
+                        onClick = { expanded = true },
+                        modifier = Modifier.semantics {
+                            stateDescription = if (expanded) "Expanded" else "Collapsed"
+                        },
+                    ) { Text("Limit · ${formatSizeLimitMb(limit)}") }
                     DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
                         limits.forEach { size ->
-                            DropdownMenuItem(text = { Text("$size MB") }, onClick = {
+                            DropdownMenuItem(text = { Text(formatSizeLimitMb(size)) }, onClick = {
                                 limit = size
                                 expanded = false
                             })
@@ -683,27 +1831,6 @@ private fun RetrySizeDialog(job: DownloadJob, dismiss: () -> Unit, retry: (Int) 
         confirmButton = { TextButton(onClick = { retry(limit) }) { Text("Retry download") } },
         dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
     )
-}
-
-@Composable
-private fun MediaTile(uri: String, audio: Boolean) {
-    val context = LocalContext.current
-    val semantics = LocalSnapTokSemanticColors.current
-    val media by produceState<SavedMediaDetails?>(null, uri) {
-        value = withContext(Dispatchers.IO) { runCatching { readSavedMedia(context, uri.toUri()) }.getOrNull() }
-    }
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .aspectRatio(1f)
-            .clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-            .border(1.dp, semantics.hairline, RoundedCornerShape(14.dp)),
-        contentAlignment = Alignment.Center,
-    ) {
-        media?.thumbnail?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-            ?: Icon(if (audio) SnapIcons.MusicNote else SnapIcons.VideoFile, null, Modifier.size(40.dp))
-    }
 }
 
 @Composable
@@ -719,31 +1846,45 @@ fun ConfirmDialog(title: String, body: String, action: String, dismiss: () -> Un
 
 @Composable
 private fun ExportDialog(job: DownloadJob, dismiss: () -> Unit, export: (Long, Long?, Boolean) -> Unit) {
-    var start by rememberSaveable(job.id) { mutableStateOf("0") }
+    val context = LocalContext.current
+    val durationSeconds by produceState<Long?>(null, job.mediaUri) {
+        val uri = job.mediaUri ?: return@produceState
+        value = SavedMediaCache.getOrLoad(context, uri)?.durationMs?.div(1000L)?.takeIf { it > 0L }
+    }
+    var start by rememberSaveable(job.id) { mutableStateOf("0:00") }
     var end by rememberSaveable(job.id) { mutableStateOf("") }
     var audio by rememberSaveable(job.id) { mutableStateOf(job.audioOnly) }
-    val valid = start.toLongOrNull()?.let {
-        it >= 0 && it <= 86400 && (end.isBlank() || end.toLongOrNull()?.let { finish -> finish > it && finish <= 86400 } == true)
-    } == true
+    val startSeconds = parseTimestampSeconds(start)
+    val endSeconds = if (end.isBlank()) null else parseTimestampSeconds(end)
+    val valid = startSeconds != null && (end.isBlank() || (endSeconds != null && endSeconds > startSeconds))
     AlertDialog(
         onDismissRequest = dismiss,
         title = { Text("Create a new copy") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("The original stays unchanged. Times are in seconds. Leave End blank to use the rest of the file.", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    buildString {
+                        append("The original stays unchanged.")
+                        durationSeconds?.let { append(" Clip length · ${formatDurationClock(it)}.") }
+                        append(" Leave End blank to keep the rest of the clip.")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                )
                 OutlinedTextField(
-                    start, { start = it }, label = { Text("Start (seconds)") },
-                    isError = start.isNotBlank() && start.toLongOrNull()?.let { it in 0..86400 } != true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    start, { start = it }, label = { Text("Start (m:ss or seconds)") },
+                    isError = start.isNotBlank() && startSeconds == null,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                 )
                 OutlinedTextField(
                     end, { end = it }, label = { Text("End (optional)") },
                     isError = end.isNotBlank() && !valid,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                 )
                 if (!valid && (start.isNotBlank() || end.isNotBlank())) {
                     Text(
-                        "Enter whole seconds between 0 and 86400, with End after Start.",
+                        "Enter a valid time (such as 0:30 or 30), with End after Start.",
                         Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
@@ -759,7 +1900,9 @@ private fun ExportDialog(job: DownloadJob, dismiss: () -> Unit, export: (Long, L
                 }
             }
         },
-        confirmButton = { TextButton(enabled = valid, onClick = { export(start.toLong(), end.toLongOrNull(), audio) }) { Text("Export copy") } },
+        confirmButton = {
+            TextButton(enabled = valid, onClick = { export(startSeconds!!, endSeconds, audio) }) { Text("Export copy") }
+        },
         dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
     )
 }

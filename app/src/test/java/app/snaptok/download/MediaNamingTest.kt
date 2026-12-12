@@ -48,4 +48,12 @@ class MediaNamingTest {
         )
         assertEquals("Web", MediaNaming.subfolder(job, video))
     }
+
+    @Test fun previewExamplesCoverEveryTemplateId() {
+        MediaNaming.TEMPLATES.forEach { (id, _) ->
+            val example = MediaNaming.previewExample(id)
+            assertTrue(example.endsWith(".mp4"))
+            assertFalse(example.isBlank())
+        }
+    }
 }
