@@ -41,9 +41,11 @@ class PreviewUpdateException(message: String) : IOException(message)
 
 class PreviewUpdateFeed internal constructor(
     private val openConnection: (URL) -> HttpURLConnection,
-    private val manifestPublicKeySpkiBase64: String? = null,
+    private val manifestPublicKeySpkiBase64: String?,
 ) {
     constructor() : this({ it.openConnection() as HttpURLConnection }, null)
+
+    internal constructor(openConnection: (URL) -> HttpURLConnection) : this(openConnection, null)
 
     suspend fun check(installedVersionCode: Long, sdkInt: Int): PreviewUpdate? = request(
         timeoutMs = 30_000,
@@ -232,7 +234,7 @@ class PreviewUpdateFeed internal constructor(
         throw PreviewUpdateException(ioError)
     }
 
-    private companion object {
+    internal companion object {
         const val MAX_MANIFEST_BYTES = 24 * 1024L
         const val MAX_APK_BYTES = 256 * 1024 * 1024L
         const val MAX_REDIRECTS = 2
@@ -277,7 +279,7 @@ class PreviewUpdateFeed internal constructor(
             else -> throw PreviewUpdateException(INVALID_MANIFEST)
         }
 
-        inline fun InputStream.readChunks(
+        private inline fun InputStream.readChunks(
             limit: Long,
             limitMessage: String,
             consume: (ByteArray, Int, Long) -> Unit,
