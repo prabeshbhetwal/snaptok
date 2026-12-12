@@ -3,6 +3,25 @@
 All notable user-facing changes to SnapTok for Android are documented here.
 Release notes in GitHub Releases and the in-app updater are generated from this file.
 
+## [2.1.0] - 2026-12-12
+
+### New
+- Media-first Library grid with long-press multi-select for batch delete, batch share, batch favourites, and moving items to collections.
+- Collection manager to rename or remove collections, plus platform filters, media-type chips, sorting (newest, largest, creator, longest), and one-tap Clear filters.
+- Adaptive two-pane layouts for tablets, foldables, and landscape screens across Library, Save, and Settings.
+- Android Quick Settings tile and home-screen shortcuts for instant Save, Floating Save toggle, and Library access.
+- Pinch-to-zoom and double-tap zoom inside the photo album viewer, plus per-domain toggles and screen privacy protection in the Cookies Vault.
+
+### Improved
+- Clearer Save button labels showing playlist and batch item counts, contextual photo options in the Share sheet, and automatic separation between audio-only and photo slideshow modes.
+- Faster clip trimming and audio exports with live progress, proper media audio focus and keep-screen-on during playback, and predictive back gestures on Android 13+.
+- Stronger on-device privacy and safety checks with scoped cookie mounting, redacted diagnostic exports, stricter custom flag allowlisting, and higher contrast across Dark, AMOLED, and Light themes.
+
+### Fixed
+- Prevents background save retries and interruptions from failing on Android 15 foreground limits and automatically cleans up stale temporary files.
+- Improved one-tap capture reliability across supported apps, system share sheets, and non-English locales while ignoring hidden off-screen controls.
+- Fixed status pill text clipping, tabular progress numbers, and photo-post option badges.
+
 ## [2.0.0] - 2026-12-11
 
 ### New

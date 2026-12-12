@@ -1,9 +1,9 @@
 {
-  "versionCode": 23,
-  "versionName": "2.0.0",
+  "versionCode": 24,
+  "versionName": "2.1.0",
   "minSdk": 29,
-  "size": 127647945,
-  "sha256": "4483bf205b8f221a424b73bcc4ca3a25ab503f3ae8305e0fdec4dae64e97ac9e",
-  "url": "https://github.com/prabeshbhetwal/snaptok/releases/download/v2.0.0-preview/SnapTok-2.0.0-build23-universal-preview.apk",
-  "releaseNotes": "New:\n• Redesigned Dark, AMOLED, and Light themes with optional wallpaper colour tint on Android 12+.\n• One-tap Floating Save capture over TikTok, YouTube, Instagram, X, Reddit, Facebook, Twitch, and mobile browsers.\n• Support for playlists, 1,000+ public websites, parallel downloads, custom filename templates, English subtitles, and an on-device encrypted Cookies Vault.\n• Optional 3-step quick setup for default quality, theme, and floating capture.\nImproved:\n• Organised Settings into Everyday and Advanced sections with clearer plain-language controls and faster access to updates, storage, and privacy.\n• Smoother transitions, edge-docking gestures, and live progress indicators across Save, Library, and the Floating Save button.\nFixed:\n• Clearer recovery actions for folder permissions, file size limits, and slideshow soundtracks without losing queued options."
+  "size": 128271325,
+  "sha256": "12f4c3895ab27fcbf02ca5b8304c243e84d0488cdde638fef39591818f1e7709",
+  "url": "https://github.com/prabeshbhetwal/snaptok/releases/download/v2.1.0-preview/SnapTok-2.1.0-build24-universal-preview.apk",
+  "releaseNotes": "New:\n• Media-first Library grid with long-press multi-select for batch delete, batch share, batch favourites, and moving items to collections.\n• Collection manager to rename or remove collections, plus platform filters, media-type chips, sorting (newest, largest, creator, longest), and one-tap Clear filters.\n• Adaptive two-pane layouts for tablets, foldables, and landscape screens across Library, Save, and Settings.\n• Android Quick Settings tile and home-screen shortcuts for instant Save, Floating Save toggle, and Library access.\n• Pinch-to-zoom and double-tap zoom inside the photo album viewer, plus per-domain toggles and screen privacy protection in the Cookies Vault.\nImproved:\n• Clearer Save button labels showing playlist and batch item counts, contextual photo options in the Share sheet, and automatic separation between audio-only and photo slideshow modes.\n• Faster clip trimming and audio exports with live progress, proper media audio focus and keep-screen-on during playback, and predictive back gestures on Android 13+.\n• Stronger on-device privacy and safety checks with scoped cookie mounting, redacted diagnostic exports, stricter custom flag allowlisting, and higher contrast across Dark, AMOLED, and Light themes.\nFixed:\n• Prevents background save retries and interruptions from failing on Android 15 foreground limits and automatically cleans up stale temporary files.\n• Improved one-tap capture reliability across supported apps, system share sheets, and non-English locales while ignoring hidden off-screen controls.\n• Fixed status pill text clipping, tabular progress numbers, and photo-post option badges."
 }

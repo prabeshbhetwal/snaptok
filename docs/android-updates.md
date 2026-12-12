@@ -24,6 +24,7 @@ Keep the manifest on an existing verified release while a newer one is being pre
 
 ## Release verification history
 
+- **2.1.0 (build 24):** Media-first Library grid with multi-select bulk actions and collection management, adaptive 2-pane tablet/foldable layouts, Quick Settings tile and launcher shortcuts, photo album pinch-to-zoom, fast Media3 trim/audio export with live progress, Android 15 foreground fallback & predictive back, scoped Cookies Vault & network hardening, and full 226/226 unit-test + 0-error lint verification.
 - **2.0.0 (build 23):** Unified Android release with Dark/AMOLED/Light themes, multi-platform Floating Save capture, playlists, open public website support, parallel downloads, encrypted Cookies Vault, and grouped Everyday/Advanced Settings.
 - **0.6.6 Preview verification (1 December 2026):** Build 17 ran the in-app update flow on a disposable Android 15 ARM64 emulator over a local HTTPS fixture serving the manifest and signed universal build 18 APK through the GitHub redirect path. SnapTok verified the package, Android installed the update in place, and existing Library entries and file checksums remained intact.
 
