@@ -180,12 +180,13 @@ internal fun activeSaveOverrideBadges(
     qualityOverride: Int?,
     photoOverrideMode: String?,
 ): List<String> = buildList {
+    val effectiveAudio = audio && !photoOnlyRoute
     if (batch) add("Batch")
-    if (audio && !photoOnlyRoute) add("Audio")
-    if (!audio && qualityOverride != null && !(photoOnlyRoute && photoOverrideMode == "images")) {
+    if (effectiveAudio) add("Audio")
+    if (!effectiveAudio && qualityOverride != null && !(photoOnlyRoute && photoOverrideMode == "images")) {
         add(VideoQuality.label(qualityOverride))
     }
-    if (!audio && !batch && photoOverrideMode != null) {
+    if (!effectiveAudio && !batch && photoOverrideMode != null) {
         add(
             when (photoOverrideMode) {
                 "slideshow" -> "Slideshow"

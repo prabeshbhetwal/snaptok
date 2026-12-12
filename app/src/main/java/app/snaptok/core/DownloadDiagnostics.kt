@@ -56,8 +56,8 @@ object DownloadDiagnostics {
         text = cookieLineRegex.replace(text, "[COOKIE_REDACTED]")
         text = authHeaderRegex.replace(text) { "${it.groupValues[1]}[REDACTED]" }
         text = bearerRegex.replace(text) { "${it.groupValues[1]} [REDACTED]" }
-        text = userInfoUrlRegex.replace(text) { "${it.groupValues[1]}[CREDENTIALS_REDACTED]@" }
         text = urlWithQueryRegex.replace(text) { match -> redactUrlQuery(match.value) }
+        text = userInfoUrlRegex.replace(text) { "${it.groupValues[1]}[CREDENTIALS_REDACTED]@" }
         text = localPathRegex.replace(text, "[PATH_REDACTED]")
         return text
     }
@@ -65,8 +65,8 @@ object DownloadDiagnostics {
     fun redactUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return ""
-        val noUser = userInfoUrlRegex.replace(trimmed) { "${it.groupValues[1]}[CREDENTIALS_REDACTED]@" }
-        return redactUrlQuery(noUser)
+        val queryRedacted = redactUrlQuery(trimmed)
+        return userInfoUrlRegex.replace(queryRedacted) { "${it.groupValues[1]}[CREDENTIALS_REDACTED]@" }
     }
 
     private fun redactUrlQuery(rawUrl: String): String {

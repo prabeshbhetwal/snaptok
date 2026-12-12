@@ -46,6 +46,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         publisher: VideoPublisher,
         foreground: Boolean,
         promoteForeground: suspend () -> Unit = { setForeground(getForegroundInfo()) },
+        stagingDirectory: File = File(applicationContext.cacheDir, "staging/$jobId"),
     ): Result {
         val job = dao.get(jobId) ?: return Result.failure()
         if (job.status in listOf(JobStatus.SAVED, JobStatus.CANCELLED, JobStatus.FAILED)) return Result.success()
@@ -66,7 +67,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 return Result.retry()
             }
         }
-        val directory = File(applicationContext.cacheDir, "staging/$jobId")
+        val directory = stagingDirectory
         val attempt = if (job.status == JobStatus.RETRYING) job.attempts + 1 else maxOf(1, job.attempts)
         var promotedForeground = false
         return try {

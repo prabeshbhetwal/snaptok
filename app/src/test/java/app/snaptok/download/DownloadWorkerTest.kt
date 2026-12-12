@@ -324,19 +324,31 @@ class DownloadWorkerTest {
     }
 
     @Test fun permanentFailureDeletesStagingWhileTransientRetryPreservesIt() = runBlocking {
-        val staging = File(context.cacheDir, "staging/${job.id}").apply { mkdirs() }
+        val staging = File(context.cacheDir, "test-staging-retry/${job.id}").apply { mkdirs() }
         val partial = File(staging, "video.mp4.part").apply { writeText("partial-chunk") }
         try {
             assertEquals(
                 ListenableWorker.Result.retry(),
-                worker().execute(db.downloads(), engine(IOException("Connection reset")), publisher, false),
+                worker().execute(
+                    db.downloads(),
+                    engine(IOException("Connection reset")),
+                    publisher,
+                    false,
+                    stagingDirectory = staging,
+                ),
             )
             assertEquals(JobStatus.RETRYING, db.downloads().get(job.id)!!.status)
             assertTrue("Retry must keep .part fragments for resume", partial.exists())
 
             assertEquals(
                 ListenableWorker.Result.success(),
-                worker(1).execute(db.downloads(), engine(IOException("Video is private")), publisher, false),
+                worker(1).execute(
+                    db.downloads(),
+                    engine(IOException("Video is private")),
+                    publisher,
+                    false,
+                    stagingDirectory = staging,
+                ),
             )
             assertEquals(JobStatus.FAILED, db.downloads().get(job.id)!!.status)
             assertFalse("Permanent failure must remove orphaned staging dir", staging.exists())
@@ -346,11 +358,17 @@ class DownloadWorkerTest {
     }
 
     @Test fun userCancellationDeletesStagingWhileWorkInterruptionKeepsIt() = runBlocking {
-        val staging = File(context.cacheDir, "staging/${job.id}").apply { mkdirs() }
+        val staging = File(context.cacheDir, "test-staging-cancel/${job.id}").apply { mkdirs() }
         val partial = File(staging, "video.mp4.part").apply { writeText("resumable") }
         try {
             try {
-                worker().execute(db.downloads(), engine(CancellationException("Constraint lost")), publisher, false)
+                worker().execute(
+                    db.downloads(),
+                    engine(CancellationException("Constraint lost")),
+                    publisher,
+                    false,
+                    stagingDirectory = staging,
+                )
                 fail("Expected cancellation")
             } catch (_: CancellationException) { }
             assertEquals(JobStatus.QUEUED, db.downloads().get(job.id)!!.status)
@@ -363,7 +381,13 @@ class DownloadWorkerTest {
                 }
             }
             try {
-                worker().execute(db.downloads(), userCancelEngine, publisher, false)
+                worker().execute(
+                    db.downloads(),
+                    userCancelEngine,
+                    publisher,
+                    false,
+                    stagingDirectory = staging,
+                )
                 fail("Expected cancellation")
             } catch (_: CancellationException) { }
             assertEquals(JobStatus.CANCELLED, db.downloads().get(job.id)!!.status)
