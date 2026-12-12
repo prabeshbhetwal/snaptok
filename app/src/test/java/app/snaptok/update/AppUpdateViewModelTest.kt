@@ -185,4 +185,28 @@ class AppUpdateViewModelTest {
             Dispatchers.resetMain()
         }
     }
+
+    @Test fun checkReportsUpToDateWhenNoNewerReleaseExists() = runBlocking {
+        val feed = PreviewUpdateFeed { url ->
+            object : HttpURLConnection(url) {
+                override fun getResponseCode() = HttpURLConnection.HTTP_NOT_FOUND
+                override fun getInputStream() = ByteArrayInputStream(ByteArray(0))
+                override fun connect() = Unit
+                override fun disconnect() = Unit
+                override fun usingProxy() = false
+            }
+        }
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val model = AppUpdateViewModel(ApplicationProvider.getApplicationContext(), feed)
+        try {
+            model.check()
+            val state = withTimeout(5_000) {
+                model.state.filterIsInstance<AppUpdateState.Check>().first { it.message != null }
+            }
+            assertEquals("You’re up to date.", state.message)
+        } finally {
+            model.viewModelScope.cancel()
+            Dispatchers.resetMain()
+        }
+    }
 }

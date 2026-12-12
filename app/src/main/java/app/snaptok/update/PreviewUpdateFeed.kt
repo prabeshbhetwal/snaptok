@@ -19,7 +19,11 @@ import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URISyntaxException
 import java.net.URL
+import java.security.KeyFactory
 import java.security.MessageDigest
+import java.security.Signature
+import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
 
 @ConsistentCopyVisibility
 data class PreviewUpdate internal constructor(
@@ -30,14 +34,16 @@ data class PreviewUpdate internal constructor(
     val sha256: String,
     val url: String,
     val releaseNotes: String,
+    val signatureVerified: Boolean = false,
 )
 
 class PreviewUpdateException(message: String) : IOException(message)
 
 class PreviewUpdateFeed internal constructor(
     private val openConnection: (URL) -> HttpURLConnection,
+    private val manifestPublicKeySpkiBase64: String? = null,
 ) {
-    constructor() : this({ it.openConnection() as HttpURLConnection })
+    constructor() : this({ it.openConnection() as HttpURLConnection }, null)
 
     suspend fun check(installedVersionCode: Long, sdkInt: Int): PreviewUpdate? = request(
         timeoutMs = 30_000,
@@ -68,7 +74,7 @@ class PreviewUpdateFeed internal constructor(
                 }
                 fetch(url, allowAssetRedirects = true) { connection, status ->
                     if (status != HttpURLConnection.HTTP_OK) {
-                        throw PreviewUpdateException("The app update APK is unavailable. Check for updates again later.")
+                        throw PreviewUpdateException("The app update is temporarily unavailable. Check for updates again later.")
                     }
                     writeVerifiedApk(connection, update, destination, progress)
                 }
@@ -103,10 +109,55 @@ class PreviewUpdateFeed internal constructor(
             ) {
                 throw PreviewUpdateException(INVALID_MANIFEST)
             }
-            return PreviewUpdate(code, name, minSdk.toInt(), size, digest.lowercase(), url, notes)
+            val normalizedDigest = digest.lowercase()
+            val signatureBase64 = if (manifest.has("signature") && !manifest.isNull("signature")) {
+                manifest.get("signature") as? String ?: throw PreviewUpdateException(INVALID_MANIFEST)
+            } else {
+                null
+            }
+            val signatureVerified = verifyManifestSignature(
+                code = code,
+                name = name,
+                minSdk = minSdk,
+                size = size,
+                sha256Hex = normalizedDigest,
+                url = url,
+                notes = notes,
+                signatureBase64 = signatureBase64,
+            )
+            return PreviewUpdate(code, name, minSdk.toInt(), size, normalizedDigest, url, notes, signatureVerified)
         } catch (_: JSONException) {
             throw PreviewUpdateException(INVALID_MANIFEST)
         }
+    }
+
+    private fun verifyManifestSignature(
+        code: Long,
+        name: String,
+        minSdk: Long,
+        size: Long,
+        sha256Hex: String,
+        url: String,
+        notes: String,
+        signatureBase64: String?,
+    ): Boolean {
+        val publicKeyEncoded = manifestPublicKeySpkiBase64?.takeIf { it.isNotBlank() } ?: return false
+        if (signatureBase64.isNullOrBlank()) {
+            throw PreviewUpdateException("The app update manifest is missing a required cryptographic signature.")
+        }
+        val valid = runCatching {
+            val keyBytes = Base64.getDecoder().decode(publicKeyEncoded)
+            val sigBytes = Base64.getDecoder().decode(signatureBase64)
+            val publicKey = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(keyBytes))
+            val verifier = Signature.getInstance("SHA256withECDSA")
+            verifier.initVerify(publicKey)
+            verifier.update(canonicalManifestPayload(code, name, minSdk, size, sha256Hex, url, notes))
+            verifier.verify(sigBytes)
+        }.getOrDefault(false)
+        if (!valid) {
+            throw PreviewUpdateException("The app update manifest signature could not be verified.")
+        }
+        return true
     }
 
     private fun writeVerifiedApk(
@@ -193,6 +244,16 @@ class PreviewUpdateFeed internal constructor(
         val versionName = Regex("[A-Za-z0-9][A-Za-z0-9.+_-]{0,63}")
         val sha256 = Regex("[A-Fa-f0-9]{64}")
         val redirectStatuses = setOf(301, 302, 303, 307, 308)
+
+        internal fun canonicalManifestPayload(
+            code: Long,
+            name: String,
+            minSdk: Long,
+            size: Long,
+            sha256Hex: String,
+            url: String,
+            notes: String,
+        ): ByteArray = "$code\n$name\n$minSdk\n$size\n${sha256Hex.lowercase()}\n$url\n$notes".toByteArray(Charsets.UTF_8)
         val assetPath = Regex("/prabeshbhetwal/snaptok/releases/download/[A-Za-z0-9][A-Za-z0-9._-]{0,127}/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\.apk")
         val cdnHosts = setOf("release-assets.githubusercontent.com", "objects.githubusercontent.com")
         // GitHub's release asset CDN paths include the numeric repository ID.

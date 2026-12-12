@@ -35,8 +35,8 @@ class FolderFixtureTest {
                 ?: error("Missing folder-picker control: $text")).click()
         }
         tap("Settings")
-        assertTrue("SnapTok did not display Download settings after opening Settings",
-            device.wait(Until.hasObject(By.pkg(context.packageName).text("Download settings")), 20_000))
+        assertTrue("SnapTok did not display Settings after opening Settings",
+            device.wait(Until.hasObject(By.pkg(context.packageName).text("Save location")), 20_000))
         val settings = device.findObject(By.pkg(context.packageName).scrollable(true))
             ?: error("Settings list is missing")
         settings.setGestureMargin(80)

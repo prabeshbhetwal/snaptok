@@ -23,7 +23,7 @@ internal object XPhotoPost {
     private val path = Regex("/(?:[A-Za-z0-9_]+/status|i/web/status)/([0-9]{6,})(?:/(photo|video)/([1-9][0-9]*))?/?")
     private val assetPath = Regex("/media/[A-Za-z0-9_-]+(?:\\.(?:jpg|jpeg|png|webp))?")
     private val assetQuery = Regex("(?:name=orig|(?:format=(?:jpg|jpeg|png|webp)&name=orig))")
-    private val temporaryStatus = setOf(403, 408, 429, 500, 502, 503, 504)
+    private val temporaryStatus = setOf(401, 403, 408, 429, 500, 502, 503, 504)
 
     fun isExplicit(url: String): Boolean = route(url)?.kind == "photo"
     fun isUnselectedStatus(url: String): Boolean = route(url)?.kind == ""
@@ -139,7 +139,7 @@ internal object XPhotoPost {
                 connection.instanceFollowRedirects = false
                 connection.connectTimeout = 12_000
                 connection.readTimeout = 15_000
-                connection.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/129.0.0.0 Safari/537.36")
+                connection.setRequestProperty("User-Agent", PHOTO_BROWSER_USER_AGENT)
                 connection.setRequestProperty("Accept-Encoding", "identity")
                 when (val status = connection.responseCode) {
                     HttpURLConnection.HTTP_OK -> return readHtml(connection)

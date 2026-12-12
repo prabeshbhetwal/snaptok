@@ -13,11 +13,11 @@ Saved videos, photo carousels, and thumbnails provide 100% of the visual colour.
 | Role | Dark Signature | AMOLED True Black | Light Alabaster |
 | :--- | :--- | :--- | :--- |
 | **Canvas (60%)** | `#060608` | `#000000` | `#F8F8FA` |
-| **Surface Ladder (`L1 → L2 → L3`)** | `#111115` → `#1A1A20` → `#23232B` | `#0C0C0F` → `#16161B` → `#202027` | `#FFFFFF` → `#EFEFF3` → `#E5E5EB` |
-| **Ink Primary / Secondary (30%)** | `#F5F5F7` / `#A1A2AC` | `#F5F5F7` / `#A1A2AC` | `#0B0B0D` / `#55565F` |
+| **Surface Ladder (`L1 → L2 → L3`)** | `#111115` → `#1A1A20` → `#23232B` | `#0C0C0F` → `#16161B` → `#202027` | `#F3F3F7` → `#FFFFFF` → `#EFEFF3` → `#E5E5EB` |
+| **Ink Primary / Secondary (30%)** | `#F5F5F7` / `#A4A6B0` | `#F5F5F7` / `#A4A6B0` | `#0B0B0D` / `#53555F` |
 | **Primary CTA Pill** | `#FFFFFF` fill / `#060608` text | `#FFFFFF` fill / `#000000` text | `#0B0B0D` fill / `#FFFFFF` text |
-| **Titanium Chrome & Hairlines (10%)** | `#D6D8E0` / `#26262F` | `#E2E4EC` / `#24242D` | `#3C3E46` / `#E2E2EA` |
-| **Semantic Status Only** | Success `#34D399` · Warning `#F59E0B` · Error `#F87171` | Same | Success `#059669` · Warning `#B45309` · Error `#B91C1C` |
+| **Titanium Chrome & Outlines (10%)** | `#D6D8E0` / `#676978` | `#E2E4EC` / `#676978` | `#3C3E46` / `#70727E` |
+| **Semantic Status Only** | Success `#34D399` · Warning `#F59E0B` · Error `#F87171` | Same | Success `#065F46` · Warning `#92400E` · Error `#B91C1C` |
 
 - Every foreground/background pair is verified at `≥ 4.5:1` WCAG AA contrast in `SnapTokContrastTest`.
 - Zero legacy muted green surfaces, zero boxed card walls in Settings, zero purple-to-blue gradients.

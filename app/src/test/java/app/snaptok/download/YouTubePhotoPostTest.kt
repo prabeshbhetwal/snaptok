@@ -50,6 +50,8 @@ class YouTubePhotoPostTest {
 
     @Test fun onlyAcceptsSecureFirstPartyImagePaths() {
         assertTrue(YouTubePhotoPost.mediaUrl("https://yt3.ggpht.com/photo=w1080"))
+        assertTrue(YouTubePhotoPost.mediaUrl("https://yt3.googleusercontent.com/photo=w1080"))
+        assertTrue(YouTubePhotoPost.mediaUrl("https://lh3.googleusercontent.com/photo=w1080"))
         listOf(
             "https://yt3.ggpht.com",
             "http://yt3.ggpht.com/photo",

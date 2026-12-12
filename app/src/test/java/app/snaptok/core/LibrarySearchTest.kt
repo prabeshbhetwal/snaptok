@@ -8,5 +8,6 @@ class LibrarySearchTest {
         assertTrue(matchesLibrarySearch("Morning walk", url, "abc"))
         assertTrue(matchesLibrarySearch("Morning walk", url, " "))
         assertFalse(matchesLibrarySearch("Morning walk", url, "TikTok"))
+        assertTrue(matchesLibrarySearch("Morning walk @hana Kyoto Travel", url, "travel hana"))
     }
 }

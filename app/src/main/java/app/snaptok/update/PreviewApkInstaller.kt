@@ -10,6 +10,7 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
 
 class PreviewInstallException(message: String) : IOException(message)
 
@@ -25,15 +26,15 @@ class PreviewApkInstaller(context: Context) {
         Uri.fromParts("package", app.packageName, null)
     )
 
-    fun verify(apk: File, offeredVersionCode: Long) {
-        verifiedApk(apk, offeredVersionCode)
+    fun verify(apk: File, offeredVersionCode: Long, expectedSha256: String? = null) {
+        verifiedApk(apk, offeredVersionCode, expectedSha256)
     }
 
-    fun installIntent(apk: File, offeredVersionCode: Long): Intent {
+    fun installIntent(apk: File, offeredVersionCode: Long, expectedSha256: String? = null): Intent {
         if (!canInstallPackages()) {
             throw PreviewInstallException("Allow SnapTok to install updates in Android Settings, then try again.")
         }
-        val file = verifiedApk(apk, offeredVersionCode)
+        val file = verifiedApk(apk, offeredVersionCode, expectedSha256)
         val uri = try {
             FileProvider.getUriForFile(app, "${app.packageName}.preview-updates", file)
         } catch (_: IllegalArgumentException) {
@@ -54,7 +55,7 @@ class PreviewApkInstaller(context: Context) {
     }
 
     @Suppress("DEPRECATION") // The int flags work on every supported Android version.
-    private fun verifiedApk(apk: File, offeredVersionCode: Long): File {
+    private fun verifiedApk(apk: File, offeredVersionCode: Long, expectedSha256: String?): File {
         val unavailable = "The downloaded update is unavailable. Download it again."
         val file = try {
             val directory = File(app.cacheDir.canonicalFile, "app-updates")
@@ -64,6 +65,9 @@ class PreviewApkInstaller(context: Context) {
         }
         if (file == null || !file.isFile || file.extension != "apk") {
             throw PreviewInstallException(unavailable)
+        }
+        if (expectedSha256 != null) {
+            verifySha256(file, expectedSha256)
         }
         val installed = try {
             packages.getPackageInfo(app.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
@@ -83,11 +87,49 @@ class PreviewApkInstaller(context: Context) {
         if ((candidate.applicationInfo?.minSdkVersion ?: Int.MAX_VALUE) > Build.VERSION.SDK_INT) {
             throw PreviewInstallException("This update does not support your Android version.")
         }
-        val installedSigners = installed.signingInfo?.apkContentsSigners.orEmpty().toSet()
-        val candidateSigners = candidate.signingInfo?.apkContentsSigners.orEmpty().toSet()
-        if (installedSigners.isEmpty() || installedSigners != candidateSigners) {
+        val installedInfo = installed.signingInfo
+        val candidateInfo = candidate.signingInfo
+        val installedSigners = installedInfo?.apkContentsSigners.orEmpty().toSet()
+        val candidateSigners = candidateInfo?.apkContentsSigners.orEmpty().toSet()
+        val exactMatch = installedSigners.isNotEmpty() && installedSigners == candidateSigners
+        // Allow valid APK Signature Scheme v3 single-signer key rotation when candidate lineage proves continuity.
+        val validRotation = !exactMatch &&
+            installedSigners.size == 1 &&
+            candidateSigners.size == 1 &&
+            candidateInfo?.hasMultipleSigners() == false &&
+            candidateInfo.hasPastSigningCertificates() &&
+            installedSigners.single() in candidateInfo.signingCertificateHistory.orEmpty()
+        if (!exactMatch && !validRotation) {
             throw PreviewInstallException("The update is not signed with SnapTok's installed signing certificate.")
         }
         return file
+    }
+
+    private fun verifySha256(file: File, expectedHex: String) {
+        if (!SHA256_REGEX.matches(expectedHex)) {
+            throw PreviewInstallException("The downloaded update failed its integrity check. Download it again.")
+        }
+        val actual = try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().buffered().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    digest.update(buffer, 0, count)
+                }
+            }
+            digest.digest()
+        } catch (_: IOException) {
+            throw PreviewInstallException("The downloaded update is unavailable. Download it again.")
+        }
+        val expected = expectedHex.lowercase().chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        if (!MessageDigest.isEqual(actual, expected)) {
+            throw PreviewInstallException("The downloaded update failed its integrity check. Download it again.")
+        }
+    }
+
+    private companion object {
+        val SHA256_REGEX = Regex("[A-Fa-f0-9]{64}")
     }
 }

@@ -53,4 +53,90 @@ class CurrentPostRulesTest {
         assertNull(CurrentPostRules.freshLink("$url https://vt.tiktok.com/Different/", 1001, 1000, 1200))
         assertNull(CurrentPostRules.freshLink("x".repeat(17000) + url, 1001, 1000, 1200))
     }
+
+    @Test fun countedShareAcceptsObservedPunctuationAndRejectsNonPostControls() {
+        listOf(
+            "Share video, 25K shares",
+            "Share video · 25K",
+            "Share (25K)",
+            "Share reel 1.2M shares",
+            "Share photo 12",
+        ).forEach { assertTrue(it, CurrentPostRules.isShare(it)) }
+        listOf(
+            "Share profile, 25K shares",
+            "Share live · 1K",
+            "25K shares",
+            "Share with 2 friends",
+        ).forEach { assertFalse(it, CurrentPostRules.isShare(it)) }
+    }
+
+    @Test fun multiLocaleShareCopyAndSystemSheetLabelsMatchWithoutFalsePositives() {
+        val sharePositive = listOf(
+            "es" to "Compartir video",
+            "es" to "Compartir video 25 mil",
+            "fr" to "Partager la vidéo",
+            "fr" to "Partager la vidéo 12,4K partages",
+            "de" to "Video teilen",
+            "de" to "Teilen 1,2 Tsd.",
+            "pt" to "Compartilhar vídeo",
+            "it" to "Condividi video",
+            "id" to "Bagikan video",
+            "tr" to "Videoyu paylaş",
+            "ru" to "Поделиться видео",
+            "ja" to "動画をシェア",
+            "ja" to "シェア 2.5万",
+            "ko" to "공유하기",
+            "zh" to "分享视频",
+            "zh" to "转发 1.2万",
+            "ar" to "مشاركة الفيديو",
+            "hi" to "वीडियो शेयर करें",
+            "vi" to "Chia sẻ video",
+        )
+        sharePositive.forEach { (lang, label) ->
+            assertTrue("$lang share '$label'", CurrentPostRules.isShare(label, language = lang))
+        }
+        assertFalse(CurrentPostRules.isShare("Compartir perfil", language = "es"))
+        assertFalse(CurrentPostRules.isShare("Partager le profil", language = "fr"))
+        assertFalse(CurrentPostRules.isShare("Profil teilen", language = "de"))
+
+        val copyPositive = listOf(
+            "es" to "Copiar enlace",
+            "fr" to "Copier le lien",
+            "de" to "Link kopieren",
+            "pt" to "Copiar link",
+            "it" to "Copia link",
+            "id" to "Salin tautan",
+            "tr" to "Bağlantıyı kopyala",
+            "ru" to "Скопировать ссылку",
+            "ja" to "リンクをコピー",
+            "ko" to "링크 복사",
+            "zh" to "复制链接",
+            "zh" to "複製連結",
+            "ar" to "نسخ الرابط",
+            "hi" to "लिंक कॉपी करें",
+            "vi" to "Sao chép liên kết",
+        )
+        copyPositive.forEach { (lang, label) ->
+            assertTrue("$lang copy '$label'", CurrentPostRules.isCopy(label, language = lang))
+        }
+
+        // Bare "Copy" / localized equivalents are rejected inside social apps and accepted only on Android's system sharesheet.
+        assertFalse(CurrentPostRules.isCopy("Copy", language = "en"))
+        assertFalse(CurrentPostRules.isCopy("Copiar", language = "es"))
+        assertFalse(CurrentPostRules.isCopy("コピー", language = "ja"))
+        assertTrue(CurrentPostRules.isSystemShareSheetCopy("Copy", language = "en"))
+        assertTrue(CurrentPostRules.isSystemShareSheetCopy("Copiar", language = "es"))
+        assertTrue(CurrentPostRules.isSystemShareSheetCopy("Copier", language = "fr"))
+        assertTrue(CurrentPostRules.isSystemShareSheetCopy("Kopieren", language = "de"))
+        assertTrue(CurrentPostRules.isSystemShareSheetCopy("コピー", language = "ja"))
+        assertFalse(CurrentPostRules.isSystemShareSheetCopy("Copy message", language = "en"))
+    }
+
+    @Test fun tikTokLiteAndBrowserPreferredIdsAreMapped() {
+        assertEquals("TikTok", CurrentPostRules.profileFor("com.zhiliaoapp.musically.go")?.name)
+        assertEquals("TikTok", CurrentPostRules.profileFor("com.ss.android.ugc.trill.go")?.name)
+        assertEquals("omnibarTextInput", CurrentPostRules.browserUrlBarIdsFor("com.duckduckgo.mobile.android").first())
+        val firefoxIds = CurrentPostRules.browserUrlBarIdsFor("org.mozilla.firefox")
+        assertTrue(firefoxIds.containsAll(listOf("mozac_browser_toolbar_url_view", "url_bar_title", "toolbar_url", "url_edit_text")))
+    }
 }

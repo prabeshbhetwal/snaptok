@@ -54,6 +54,24 @@ class InstagramPhotoPostTest {
         assertFalse(InstagramPhotoPost.isSource("https://www.instagram.com.evil.test/p/Fake/"))
     }
 
+    @Test fun supportsReorderedPropsAndSinglePhotoGraphImageEmbeds() = runBlocking {
+        val reordered = fixture(count = 2).replace("\"isRichEmbed\":true,\"isSidecar\":true", "\"isSidecar\":true,\"other\":1,\"isRichEmbed\":true")
+        val sidecar = requireNotNull(InstagramPhotoPost.load(POST) { reordered })
+        assertEquals(2, sidecar.images.size)
+
+        val singleNode = JSONObject().put("__typename", "GraphImage").put("id", MEDIA).put("shortcode", "Sample123")
+            .put("is_video", false).put("display_url", FIRST)
+            .put("dimensions", JSONObject().put("width", 1080).put("height", 1080))
+            .put("owner", JSONObject().put("username", "SingleCreator"))
+        val singleJson = JSONObject()
+            .put("context", JSONObject().put("type", "GraphImage").put("shortcode", "Sample123").put("copyright_blocked", false))
+            .put("gql_data", JSONObject().put("shortcode_media", singleNode))
+        val singleHtml = """<body data-media-id="$MEDIA"><script type="application/json">{"props":{"isRichEmbed":true,"contextJSON":${JSONObject.quote(singleJson.toString())}}}</script></body>"""
+        val single = requireNotNull(InstagramPhotoPost.load(POST) { singleHtml })
+        assertEquals(listOf(listOf(FIRST)), single.images)
+        assertEquals("SingleCreator", single.creator)
+    }
+
     private fun fixture(
         code: String = "Sample123", count: Int? = null, paged: Boolean = false, video: Boolean = false,
         duplicate: Boolean = false, invalidCdn: Boolean = false, reversed: Boolean = false

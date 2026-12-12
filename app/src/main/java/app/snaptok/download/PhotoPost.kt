@@ -23,6 +23,8 @@ internal class PhotoHttpException(val status: Int, private val source: String = 
     fun forSoundtrack() = PhotoHttpException(status, source, soundtrack = true)
 }
 internal const val RETRY_WITHOUT_MUSIC_GUIDANCE = "Open Download details and choose Retry without music."
+internal const val PHOTO_BROWSER_USER_AGENT =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
 
 internal class PhotoSoundtrackException(description: String, val retryable: Boolean = false, cause: Throwable? = null) :
     PhotoPostException("$description $RETRY_WITHOUT_MUSIC_GUIDANCE", cause)
@@ -112,7 +114,10 @@ object PhotoMetadata {
     fun mediaURL(value: String): Boolean = runCatching {
         val uri = URI(value); val host = uri.host?.lowercase().orEmpty()
         uri.scheme == "https" && uri.userInfo == null && uri.port == -1 &&
-            listOf("tiktokcdn.com", "tiktokcdn-us.com", "tiktokv.com", "byteoversea.com", "ibytedtos.com", "byteimg.com", "musical.ly").any { host == it || host.endsWith(".$it") }
+            listOf(
+                "tiktokcdn.com", "tiktokcdn-us.com", "tiktokcdn-eu.com", "tiktokv.com", "tiktokw.us",
+                "ttwstatic.com", "byteoversea.com", "bytefcdn-oversea.com", "ibytedtos.com", "byteimg.com", "musical.ly",
+            ).any { host == it || host.endsWith(".$it") }
     }.getOrDefault(false)
 }
 
@@ -325,19 +330,23 @@ class PhotoDownloader internal constructor(
             if (hop > 0) onRedirect(uri)?.let { return it }
             val c = openConnection(URL(value))
             c.connectTimeout = 15000; c.readTimeout = 20000; c.instanceFollowRedirects = false
-            val userAgent = if (source == PhotoSource.INSTAGRAM) "Mozilla/5.0"
-                else "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/129.0.0.0 Safari/537.36"
+            val userAgent = if (source == PhotoSource.INSTAGRAM) "Mozilla/5.0" else PHOTO_BROWSER_USER_AGENT
             c.setRequestProperty("User-Agent", userAgent)
             if (!page) c.setRequestProperty("Referer", source.referer)
             val code = try { c.responseCode } catch (error: IOException) { c.disconnect(); throw error }
             if (code in 300..399) {
                 val location = c.getHeaderField("Location"); c.disconnect()
-                value = uri.resolve(location ?: throw IOException("Missing redirect")).toString()
+                val rawLocation = location ?: throw IOException("Missing redirect")
+                value = try {
+                    uri.resolve(rawLocation).toString()
+                } catch (_: IllegalArgumentException) {
+                    throw PhotoPostException("The source returned an invalid redirect.")
+                }
             } else if (code == 200) return onSuccess(c)
             else {
                 c.disconnect()
                 if (code in setOf(401, 403, 408, 429, 451, 500, 502, 503, 504)) throw PhotoHttpException(code, source.title)
-                throw PhotoPostException("${source.title} could not deliver this post ($code). Try again later.")
+                throw PhotoPostException("${source.title} could not deliver this post right now. Try again later.")
             }
         }
         throw PhotoPostException("The post redirected too many times.")

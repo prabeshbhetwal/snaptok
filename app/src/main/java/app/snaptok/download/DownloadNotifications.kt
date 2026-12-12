@@ -11,9 +11,6 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
-import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.work.ForegroundInfo
@@ -73,7 +70,6 @@ class DownloadNotifications(private val context: Context, private val preference
             .setSmallIcon(R.drawable.ic_download).setContentTitle("Download complete")
             .setContentText(title).setStyle(NotificationCompat.BigTextStyle().bigText("$title\nSaved to $destination"))
             .setContentIntent(play).addAction(0, "Open", play).setAutoCancel(true).build())
-        briefMessage("Download complete")
     }
     fun failed(jobId: String, message: String) {
         val settings = preferences.snapshot()
@@ -83,7 +79,9 @@ class DownloadNotifications(private val context: Context, private val preference
             .setSmallIcon(R.drawable.ic_download).setContentTitle("Download failed")
             .setContentText(message).setStyle(NotificationCompat.BigTextStyle().bigText(message))
             .setContentIntent(details).addAction(0, "View download", details).setAutoCancel(true).build())
-        briefMessage("Download failed. Open SnapTok for details.")
+    }
+    fun clearProgress(jobId: String) {
+        manager.cancel(id(jobId))
     }
     fun clearFailure(jobId: String) {
         manager.cancel("failed-$jobId", 0)
@@ -102,6 +100,5 @@ class DownloadNotifications(private val context: Context, private val preference
             }
         }
     }
-    private fun briefMessage(message: String) { Handler(Looper.getMainLooper()).post { Toast.makeText(context, message, Toast.LENGTH_SHORT).show() } }
     private fun allowed() = manager.areNotificationsEnabled() && (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
 }

@@ -62,6 +62,28 @@ class EngineReleaseTest {
         }
     }
 
+    @Test fun fallsBackToTagRedirectAndOfficialChecksumsWhenGitHubApiIsRateLimited() {
+        val archive = zip(latest)
+        val destination = directory.newFile()
+        val sumsText = "${BundledExtractor.digest(archive)}  yt-dlp\n"
+        val sumsCdn = "https://release-assets.githubusercontent.com/github-production-release-asset/307260205/22222222-2222-3333-4444-555555555555"
+        val engine = EngineRelease { url ->
+            when (url.toString()) {
+                metadata -> reply(url, 403)
+                "https://github.com/yt-dlp/yt-dlp/releases/latest" ->
+                    reply(url, 302, location = "https://github.com/yt-dlp/yt-dlp/releases/tag/$latest")
+                "https://github.com/yt-dlp/yt-dlp/releases/download/$latest/SHA2-256SUMS" ->
+                    reply(url, 302, location = sumsCdn)
+                sumsCdn -> reply(url, 200, sumsText.toByteArray())
+                asset -> reply(url, 302, location = cdn)
+                cdn -> reply(url, 200, archive.readBytes())
+                else -> error("Unexpected URL: $url")
+            }
+        }
+        assertEquals(latest, engine.downloadIfNewer(BundledExtractor.VERSION, destination))
+        assertArrayEquals(archive.readBytes(), destination.readBytes())
+    }
+
     private fun zip(version: String): File = directory.newFile().apply {
         ZipOutputStream(outputStream()).use { zip ->
             zip.putNextEntry(ZipEntry("yt_dlp/version.py"))

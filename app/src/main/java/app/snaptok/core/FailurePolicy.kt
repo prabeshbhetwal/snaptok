@@ -1,10 +1,16 @@
 package app.snaptok.core
 
+import app.snaptok.download.CustomArgsRejectedException
 import app.snaptok.download.PhotoHttpException
 import app.snaptok.download.PhotoSoundtrackException
 import app.snaptok.download.PhotoSoundtrackTimeoutException
 import app.snaptok.download.RETRY_WITHOUT_MUSIC_GUIDANCE
+import app.snaptok.security.CookieVaultCorruptedException
+import app.snaptok.security.CookieVaultKeyInvalidatedException
+import app.snaptok.security.PublicNetworkBlockedException
 import java.io.FileNotFoundException
+import java.security.cert.CertPathValidatorException
+import javax.net.ssl.SSLException
 
 data class DownloadFailure(val message: String, val retryable: Boolean)
 
@@ -25,6 +31,21 @@ object FailurePolicy {
             .ifBlank { message }
         val httpStatuses = httpStatusPattern.findAll(text).map { it.groupValues[1].toInt() }.toSet()
         return when {
+            error is PublicNetworkBlockedException ||
+                "blocked a connection to a local or private network address" in text ->
+                DownloadFailure("Local and private network addresses are blocked for security.", false)
+            error is CustomArgsRejectedException ->
+                DownloadFailure("Custom extractor flags were rejected for safety. Update or clear them in Advanced settings.", false)
+            error is CookieVaultKeyInvalidatedException ->
+                DownloadFailure("The Cookies Vault encryption key was reset by Android. Open Cookies Vault to clear and re-import your cookies.", false)
+            error is CookieVaultCorruptedException ||
+                "no cookies are stored in the cookies vault" in text ||
+                "encrypted cookie vault" in text ->
+                DownloadFailure("The Cookies Vault could not be read. Open Cookies Vault to re-import your cookies.", false)
+            error is SSLException || error is CertPathValidatorException ||
+                error.cause is SSLException || error.cause is CertPathValidatorException ||
+                "certificate_verify_failed" in text || "sslcertverificationerror" in text ->
+                DownloadFailure("A secure HTTPS connection could not be verified. Check your device clock and network, then retry.", false)
             error is app.snaptok.download.MediaVerificationException -> DownloadFailure("The downloaded file could not be verified. SnapTok needs a fresh copy from the source.", true)
             error is PhotoSoundtrackException -> {
                 if (error.cause?.let { storageFailure(it, it.message.orEmpty().lowercase()) } == true) DownloadFailure(STORAGE_FAILURE, false)
@@ -38,7 +59,9 @@ object FailurePolicy {
                 in temporaryHttpStatuses -> soundtrackFailure("The source is temporarily unavailable for this soundtrack.", retryable = true)
                 else -> soundtrackFailure("The slideshow soundtrack could not be downloaded.", retryable = false)
             }
-            error is PhotoHttpException && error.status in setOf(401, 451) ->
+            error is PhotoHttpException && error.status == 401 ->
+                DownloadFailure("This post requires login or is not publicly accessible. Sign in with Cookies Vault or open the original post.", false)
+            error is PhotoHttpException && error.status == 451 ->
                 DownloadFailure("The source restricted access to this post. Open the original post to check availability.", false)
             error is app.snaptok.download.PhotoPostException -> DownloadFailure(error.message ?: "This photo post could not be saved.", false)
             "live streams are not supported" in text -> DownloadFailure("Live streams cannot be saved. Try again after the stream has ended.", false)
@@ -49,14 +72,16 @@ object FailurePolicy {
             storageFailure(error, text) -> DownloadFailure(STORAGE_FAILURE, false)
             error is SecurityException -> DownloadFailure("Storage access was denied. Open SnapTok and retry.", false)
             "separate audio track" in text ->
-                DownloadFailure("This video needs separate audio and video tracks to be combined. This version cannot save it with sound. Open the original post instead.", false)
+                DownloadFailure("This video’s audio and video tracks could not be combined with sound. Try another format or open the original post.", false)
             429 in httpStatuses || "rate-limit" in text || "rate limit" in text || "too many requests" in text ->
                 DownloadFailure("The source is limiting requests. Wait a while before retrying, or open the original post.", false)
             "captcha" in text || 403 in httpStatuses ->
                 DownloadFailure("The source blocked this request. Open the original post to check access, then try again later.", false)
             "requested format" in text || "unsupported url" in text || error is IllegalArgumentException ->
                 DownloadFailure("This post has no supported video or photo album. Live streams and inaccessible posts are not supported.", false)
-            "protected" in text || "sign in" in text || "login" in text || "authentication" in text ->
+            "protected" in text || "sign in" in text || "login" in text || "authentication" in text ||
+                "confirm your age" in text || "age-restricted" in text || "not a bot" in text ||
+                "cookies are no longer valid" in text || "members-only" in text || 401 in httpStatuses ->
                 DownloadFailure("This post requires login or is not publicly accessible. Open the original post to check it.", false)
             "no video" in text -> DownloadFailure("This post does not contain a downloadable video.", false)
             "video is private" in text || "private video" in text || "private account" in text || "log in" in text ->

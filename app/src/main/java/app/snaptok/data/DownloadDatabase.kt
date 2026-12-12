@@ -54,9 +54,39 @@ data class DownloadJob(
     @ColumnInfo(defaultValue = "''") val customArgs: String = "",
 )
 
+data class JobProgressRow(val id: String, val status: String, val progress: Int)
+
+data class JobOutputProjection(
+    val id: String,
+    val status: String,
+    val mediaUri: String?,
+    val outputsJson: String,
+    val requestKey: String,
+    val audioOnly: Boolean,
+    val title: String,
+    val container: String,
+    val audioFormat: String,
+) {
+    fun outputs(): List<MediaOutput> = parseMediaOutputs(
+        requestKey = requestKey,
+        outputsJson = outputsJson,
+        mediaUri = mediaUri,
+        audioOnly = audioOnly,
+        title = title,
+        container = container,
+        audioFormat = audioFormat,
+    )
+}
+
 @Dao
 interface DownloadDao {
     @Query("SELECT * FROM downloads ORDER BY createdAt DESC") fun observeAll(): Flow<List<DownloadJob>>
+    @Query(
+        "SELECT id, status, progress FROM downloads " +
+            "WHERE status IN ('Queued', 'Downloading', 'Saving', 'Retrying') OR createdAt >= :since " +
+            "ORDER BY createdAt DESC LIMIT 25",
+    )
+    fun observeFloatingSummary(since: Long): Flow<List<JobProgressRow>>
     @Query("SELECT * FROM downloads WHERE id = :id") fun observe(id: String): Flow<DownloadJob?>
     @Query("SELECT * FROM downloads WHERE id = :id") suspend fun get(id: String): DownloadJob?
     @Query("SELECT * FROM downloads WHERE url = :url") suspend fun findUrl(url: String): DownloadJob?
@@ -64,8 +94,18 @@ interface DownloadDao {
     @Query("DELETE FROM downloads WHERE id = :id AND status IN ('Saved', 'Failed', 'Cancelled') AND (status = 'Saved' OR (mediaUri IS NULL AND outputsJson = '[]'))")
     suspend fun removeFinished(id: String): Int
     @Query("SELECT * FROM downloads") suspend fun all(): List<DownloadJob>
+    @Query("SELECT * FROM downloads WHERE status = 'Saved' AND id != :excludeId AND sourceId = :sourceId")
+    suspend fun savedBySourceId(excludeId: String, sourceId: String): List<DownloadJob>
+    @Query("SELECT id, status, mediaUri, outputsJson, requestKey, audioOnly, title, container, audioFormat FROM downloads WHERE status = 'Saved' AND id != :excludeId")
+    suspend fun savedOutputRefsExcept(excludeId: String): List<JobOutputProjection>
+    @Query("SELECT id, status, mediaUri, outputsJson, requestKey, audioOnly, title, container, audioFormat FROM downloads WHERE mediaUri IS NOT NULL OR outputsJson != '[]'")
+    suspend fun outputRefs(): List<JobOutputProjection>
     @Query("UPDATE downloads SET favourite = :value WHERE id = :id") suspend fun favourite(id: String, value: Boolean)
     @Query("UPDATE downloads SET collection = :value WHERE id = :id") suspend fun collection(id: String, value: String)
+    @Query("UPDATE downloads SET collection = :newName WHERE collection = :oldName") suspend fun renameCollection(oldName: String, newName: String): Int
+    @Query("UPDATE downloads SET collection = '' WHERE collection = :name") suspend fun clearCollection(name: String): Int
+    @Query("UPDATE downloads SET collection = :name WHERE id IN (:ids)") suspend fun setCollectionForIds(ids: List<String>, name: String): Int
+    @Query("UPDATE downloads SET favourite = :value WHERE id IN (:ids)") suspend fun setFavouriteForIds(ids: List<String>, value: Boolean): Int
     @Query("UPDATE downloads SET creator = :creator, caption = :caption, sourceId = :sourceId WHERE id = :id")
     suspend fun metadata(id: String, creator: String, caption: String, sourceId: String)
     @Query("UPDATE downloads SET outputsJson = :outputs, mediaUri = CASE WHEN status = 'Saved' THEN mediaUri ELSE NULL END WHERE id = :id") suspend fun outputs(id: String, outputs: String)

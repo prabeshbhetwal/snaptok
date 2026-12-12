@@ -3,7 +3,12 @@ package app.snaptok.download
 import android.app.Application
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import app.snaptok.data.DownloadJob
+import app.snaptok.data.StorageManager
+import app.snaptok.data.exportCopy
+import app.snaptok.data.outputs
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -40,5 +45,40 @@ class StorageValidationTest {
                 FolderStorage(app).labelAndValidate(Uri.parse("content://com.android.externalstorage.documents/document/primary:Movies"))
             }
         }
+    }
+
+    @Test fun fallbackMimeTypeMatchesContainerAndAudioFormat() {
+        val mkv = DownloadJob(
+            id = "mkv",
+            url = "https://www.tiktok.com/@a/video/1",
+            mediaUri = "content://media/external/video/media/1",
+            container = "mkv",
+        )
+        val mp3 = DownloadJob(
+            id = "mp3",
+            url = "https://www.tiktok.com/@a/video/2",
+            mediaUri = "content://media/external/audio/media/2",
+            audioOnly = true,
+            audioFormat = "mp3",
+        )
+        val opus = mp3.copy(id = "opus", requestKey = "opus", audioFormat = "opus")
+        assertEquals("video/x-matroska", mkv.outputs().single().mimeType)
+        assertEquals("audio/mpeg", mp3.outputs().single().mimeType)
+        assertEquals("audio/ogg", opus.outputs().single().mimeType)
+        assertEquals("video/mp4", mkv.exportCopy("exp-v", audio = false).copy(mediaUri = "content://v").outputs().single().mimeType)
+        assertEquals("audio/mp4", mp3.exportCopy("exp-a", audio = true).copy(mediaUri = "content://a").outputs().single().mimeType)
+    }
+
+    @Test fun cleanOrphanedExportsRemovesOnlyExportFiles() {
+        val dir = folder.newFolder("cache-test")
+        val exp1 = dir.resolve("export-abc.mp4").apply { writeText("12345") }
+        val exp2 = dir.resolve("export-def.m4a").apply { writeText("678") }
+        val keep = dir.resolve("other-file.tmp").apply { writeText("keep") }
+
+        val cleared = StorageManager.cleanOrphanedExports(dir)
+        assertEquals(8L, cleared)
+        assertFalse(exp1.exists())
+        assertFalse(exp2.exists())
+        assertTrue(keep.exists())
     }
 }

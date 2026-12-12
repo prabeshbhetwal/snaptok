@@ -14,9 +14,9 @@ import app.snaptok.data.DownloadOptions
 import app.snaptok.update.AppUpdateState
 import app.snaptok.update.PreviewUpdate
 
-@Preview(name = "Download settings", widthDp = 390)
+@Preview(name = "Settings", widthDp = 390)
 @Preview(
-    name = "Download settings at large text",
+    name = "Settings at large text",
     widthDp = 360,
     fontScale = 1.8f,
     uiMode = Configuration.UI_MODE_NIGHT_YES
@@ -66,7 +66,7 @@ private fun UpdateAvailablePreview() {
                     install = {},
                     discard = {}
                 )
-                DownloadEngineCard("Bundled engine", updating = false) {}
+                DownloadEngineCard("Engine 2026.11.23 (built-in)", updating = false) {}
             }
         }
     }

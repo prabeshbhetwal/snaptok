@@ -13,6 +13,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.time.Duration
+import java.util.Locale
 
 /** Synthetic UI trees verify routing/safety; these are not evidence of TikTok compatibility. */
 @RunWith(RobolectricTestRunner::class)
@@ -36,7 +37,11 @@ class CurrentPostServiceTest {
             .putBoolean(CurrentPostRules.MODE, true).putBoolean(CurrentPostRules.CONSENT, true).commit()
         service.connect()
     }
-    @After fun cleanup() { service.onDestroy(); CurrentPostCapture.tickets.clear() }
+    @After fun cleanup() {
+        service.onDestroy()
+        CurrentPostCapture.tickets.clear()
+        CurrentPostCapture.clearDiagnostic()
+    }
     @Suppress("DEPRECATION") private fun node(label: String = "", pkg: String = source, visible: Boolean = true, action: (() -> Boolean)? = null): AccessibilityNodeInfo =
         AccessibilityNodeInfo.obtain().apply {
             packageName = pkg; text = label; isVisibleToUser = visible; isEnabled = true; isClickable = action != null
@@ -157,5 +162,106 @@ class CurrentPostServiceTest {
         service.onUnbind(null); advance(9000)
         assertFalse(CurrentPostAccessibilityService.connected.value)
         assertFalse(CurrentPostCapture.busy.value); assertNull(shadowOf(service).nextStartedActivity)
+    }
+
+    @Test fun hiddenOffScreenPagerSubtreesDoNotTriggerTruncationOrAmbiguity() {
+        val offscreenBefore = node(visible = false).apply {
+            repeat(250) { i -> shadowOf(this).addChild(node(if (i == 0) "Share" else "Offscreen $i", visible = false, action = { true })) }
+        }
+        val offscreenAfter = node(visible = false).apply {
+            repeat(250) { i -> shadowOf(this).addChild(node("Next $i", visible = false)) }
+        }
+        val sheet = tree(node("Copy link", action = { service.tree = tree(); true }))
+        service.tree = tree(offscreenBefore, node("Share video", action = { service.tree = sheet; true }), offscreenAfter)
+        CurrentPostAccessibilityService.startCapture(); advance(1200)
+        assertEquals(listOf("Share video", "Copy link"), clicks)
+        assertNotNull(shadowOf(service).nextStartedActivity)
+        assertNull(CurrentPostCapture.lastDiagnostic.value)
+    }
+
+    @Test fun containerLabelledActionWithMatchingChildLabelDoesNotCauseFalseAmbiguity() {
+        val shareAction = 0x01020001
+        val sheet = tree(node("Copy link", action = { service.tree = tree(); true }))
+        val childShare = node("Share video", action = { true })
+        val post = node("", action = { true }).apply {
+            isClickable = false
+            addAction(AccessibilityNodeInfo.AccessibilityAction(shareAction, "Share video"))
+            shadowOf(this).addChild(childShare)
+            shadowOf(this).setOnPerformActionListener { id, _ ->
+                assertEquals(shareAction, id); clicks += "Container Share"; service.tree = sheet; true
+            }
+        }
+        service.tree = tree(post)
+        CurrentPostAccessibilityService.startCapture(); advance(1200)
+        assertEquals(listOf("Container Share", "Copy link"), clicks)
+        assertNotNull(shadowOf(service).nextStartedActivity)
+    }
+
+    @Test fun systemShareSheetCopyHandoffWorksOnlyAfterOpeningShare() {
+        val intentResolver = "com.android.intentresolver"
+        // Direct capture starting on the system sharesheet is never allowed.
+        service.tree = tree(node("Copy", pkg = intentResolver, action = { true }), pkg = intentResolver)
+        CurrentPostAccessibilityService.startCapture(); advance(500)
+        assertTrue(clicks.isEmpty())
+        assertEquals(CaptureFailureReason.UNSUPPORTED_APP, CurrentPostCapture.lastDiagnostic.value?.reason)
+
+        // After opening Share from TikTok, system sharesheet's "Copy" completes the handoff safely.
+        val systemSheet = tree(node("Copy", pkg = intentResolver, action = { service.tree = tree(pkg = intentResolver); true }), pkg = intentResolver)
+        service.tree = tree(node("Share video", action = { service.tree = systemSheet; true }))
+        CurrentPostAccessibilityService.startCapture(); advance(1400)
+        assertEquals(listOf("Share video", "Copy"), clicks)
+        assertNotNull(shadowOf(service).nextStartedActivity)
+    }
+
+    @Test fun duckDuckGoOmnibarCapturesDirectlyWhileFocusedOrHiddenBarsFailSafely() {
+        val ddg = "com.duckduckgo.mobile.android"
+        val omnibar = node("https://www.youtube.com/watch?v=dQw4w9WgXcQ", pkg = ddg).apply {
+            viewIdResourceName = "$ddg:id/omnibarTextInput"
+            isFocused = false
+        }
+        service.tree = tree(omnibar, pkg = ddg)
+        CurrentPostAccessibilityService.startCapture(); advance(200)
+        val started = shadowOf(service).nextStartedActivity
+        assertEquals(SaveClipboardActivity::class.java.name, started?.component?.className)
+        val ticket = CurrentPostCapture.tickets.take(
+            started?.getStringExtra(CurrentPostCapture.EXTRA_TOKEN),
+            android.os.SystemClock.elapsedRealtime(),
+        )
+        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", ticket?.directUrl)
+        CurrentPostAccessibilityService.finishCapture()
+
+        // Focused omnibar (user typing) must be ignored.
+        val focusedBar = node("https://www.youtube.com/watch?v=dQw4w9WgXcQ", pkg = ddg).apply {
+            viewIdResourceName = "$ddg:id/omnibarTextInput"
+            isFocused = true
+        }
+        service.tree = tree(focusedBar, pkg = ddg)
+        CurrentPostAccessibilityService.startCapture(); advance(200)
+        assertNull(shadowOf(service).nextStartedActivity)
+        assertEquals(CaptureFailureReason.NO_BROWSER_URL, CurrentPostCapture.lastDiagnostic.value?.reason)
+
+        // Hidden Chrome address bar records ADDRESS_BAR_HIDDEN diagnostic guidance.
+        val chrome = "com.android.chrome"
+        val hiddenBar = node("https://www.youtube.com/watch?v=dQw4w9WgXcQ", pkg = chrome, visible = false).apply {
+            viewIdResourceName = "$chrome:id/url_bar"
+        }
+        service.tree = tree(hiddenBar, pkg = chrome)
+        CurrentPostAccessibilityService.startCapture(); advance(200)
+        assertNull(shadowOf(service).nextStartedActivity)
+        assertEquals(CaptureFailureReason.ADDRESS_BAR_HIDDEN, CurrentPostCapture.lastDiagnostic.value?.reason)
+    }
+
+    @Test fun spanishLocaleOneTapCapturesShareAndCopy() {
+        val previous = Locale.getDefault()
+        Locale.setDefault(Locale.forLanguageTag("es"))
+        try {
+            val sheet = tree(node("Copiar enlace", action = { service.tree = tree(); true }))
+            service.tree = tree(node("", action = { service.tree = sheet; true }).apply { contentDescription = "Compartir video 25 mil" })
+            CurrentPostAccessibilityService.startCapture(); advance(1200)
+            assertEquals(2, clicks.size)
+            assertNotNull(shadowOf(service).nextStartedActivity)
+        } finally {
+            Locale.setDefault(previous)
+        }
     }
 }

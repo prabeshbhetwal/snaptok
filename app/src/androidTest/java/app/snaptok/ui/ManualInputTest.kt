@@ -105,7 +105,7 @@ class ManualInputTest {
             requireNotNull(device.wait(Until.findObject(By.textContains(folder)), 5_000)).click()
             assertTrue(device.wait(Until.hasObject(By.text("TikTok defaults")), 5_000))
             requireNotNull(device.wait(Until.findObject(By.text("Done")), 5_000)).click()
-            assertTrue(device.wait(Until.hasObject(By.text("Download settings")), 5_000))
+            assertTrue(device.wait(Until.hasObject(By.text("Save location")), 5_000))
             requireNotNull(device.wait(Until.findObject(By.text("Save")), 5_000)).click()
             assertTrue(device.wait(Until.hasObject(By.text(link)), 5_000))
         } finally {
@@ -116,7 +116,7 @@ class ManualInputTest {
     @Test fun rejectedInputStaysAvailableForCorrection() {
         launchAndPaste("not a video link")
         device.findObject(By.text("Download post")).click()
-        assertTrue(device.wait(Until.hasObject(By.textContains("Use a supported video-post link")), 5_000))
+        assertTrue(device.wait(Until.hasObject(By.textContains("Use a supported video")), 5_000))
         assertNotNull(device.findObject(By.text("not a video link")))
     }
 

@@ -25,12 +25,20 @@ object MediaNaming {
     const val SUBFOLDER_CREATOR = "creator"
 
     val TEMPLATES = listOf(
-        TEMPLATE_ID to "SnapTok ID (Default)",
+        TEMPLATE_ID to "Default (SnapTok ID)",
         TEMPLATE_TITLE to "Title",
         TEMPLATE_CREATOR_TITLE to "Creator - Title",
         TEMPLATE_DATE_CREATOR_TITLE to "Date - Creator - Title",
         TEMPLATE_PLATFORM_TITLE to "Platform - Title",
     )
+
+    fun previewExample(templateId: String): String = when (templateId) {
+        TEMPLATE_TITLE -> "Sunset reel-a4f8c2.mp4"
+        TEMPLATE_CREATOR_TITLE -> "Creator - Sunset reel-a4f8c2.mp4"
+        TEMPLATE_DATE_CREATOR_TITLE -> "20261212-Creator-Sunset reel-a4f8c2.mp4"
+        TEMPLATE_PLATFORM_TITLE -> "TikTok-Sunset reel-a4f8c2.mp4"
+        else -> "SnapTok-a4f8c2.mp4"
+    }
 
     val SUBFOLDERS = listOf(
         SUBFOLDER_NONE to "No subfolders",

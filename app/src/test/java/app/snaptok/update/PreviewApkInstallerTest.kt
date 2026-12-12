@@ -81,6 +81,16 @@ class PreviewApkInstallerTest {
         assertEquals("package:${app.packageName}", intent.dataString)
     }
 
+    @Test fun reVerifiesApkSha256DigestWhenProvided() {
+        archive()
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(apk.readBytes()).joinToString("") { "%02x".format(it) }
+        installer.verify(apk, 17L, expectedSha256 = digest)
+        assertThrows(PreviewInstallException::class.java) {
+            installer.verify(apk, 17L, expectedSha256 = "0".repeat(64))
+        }
+    }
+
     private fun assertRejected(detail: String, offeredBuild: Long = 17L) {
         val error = assertThrows(PreviewInstallException::class.java) { installer.verify(apk, offeredBuild) }
         assertTrue(error.message, error.message.orEmpty().contains(detail))
