@@ -48,10 +48,17 @@ class StorageManager(private val context: Context, private val dao: DownloadDao,
     }
 
     companion object {
-        internal fun cleanOrphanedExports(cacheDir: java.io.File): Long {
+        internal fun cleanOrphanedExports(
+            cacheDir: java.io.File,
+            minAgeMs: Long = 0L,
+            nowMs: Long = System.currentTimeMillis(),
+        ): Long {
             var cleared = 0L
             cacheDir.listFiles().orEmpty()
-                .filter { it.isFile && it.name.startsWith("export-") }
+                .filter { file ->
+                    file.isFile && file.name.startsWith("export-") &&
+                        (minAgeMs <= 0L || (nowMs - file.lastModified()) >= minAgeMs)
+                }
                 .forEach { file ->
                     val length = file.length()
                     if (file.delete()) cleared += length

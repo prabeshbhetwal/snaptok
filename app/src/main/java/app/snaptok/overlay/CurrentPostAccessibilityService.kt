@@ -3,6 +3,7 @@ package app.snaptok.overlay
 import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
 import android.content.Intent
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -62,10 +63,17 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        val active = attempt
+        if (active == null) {
+            handler.removeCallbacksAndMessages(null)
+            CurrentPostCapture.tickets.clear()
+            CurrentPostCapture.busy.value = false
+            return
+        }
         cancel(
             "Capture interrupted. Tap again or use Share → SnapTok.",
             CaptureFailureReason.INTERRUPTED,
-            attempt?.profile?.name,
+            active.profile.name,
         )
     }
     override fun onUnbind(intent: Intent?): Boolean { disconnect(); return super.onUnbind(intent) }
@@ -409,7 +417,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                     val labelledActions = node.actionList.filter { matches(it.label) }
                     if (node.isVisibleToUser && node.isEnabled && node.packageName?.toString() == rootPkg && labelledActions.isNotEmpty()) {
                         labelledActions.forEach { action ->
-                            if (found.none { it.node == node && it.actionId == action.id }) {
+                            if (found.none { sameControlNode(it.node, node) && it.actionId == action.id }) {
                                 @Suppress("DEPRECATION")
                                 found += Control(AccessibilityNodeInfo.obtain(node), action.id)
                             }
@@ -427,7 +435,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                         }
                         if (target != null) {
                             if (canClick(target) && target.isEnabled && target.isVisibleToUser && target.packageName?.toString() == rootPkg &&
-                                found.none { it.node == target && it.actionId == AccessibilityNodeInfo.ACTION_CLICK }
+                                found.none { sameControlNode(it.node, target) && it.actionId == AccessibilityNodeInfo.ACTION_CLICK }
                             ) {
                                 found += Control(target, AccessibilityNodeInfo.ACTION_CLICK)
                             } else {
@@ -452,6 +460,17 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         } finally {
             queue.forEach(::recycle)
         }
+    }
+
+    private fun sameControlNode(a: AccessibilityNodeInfo, b: AccessibilityNodeInfo): Boolean {
+        if (a == b) return true
+        val boundsA = Rect().also { a.getBoundsInScreen(it) }
+        val boundsB = Rect().also { b.getBoundsInScreen(it) }
+        return !boundsA.isEmpty &&
+            boundsA == boundsB &&
+            a.windowId == b.windowId &&
+            a.className == b.className &&
+            a.viewIdResourceName == b.viewIdResourceName
     }
 
     private fun canClick(node: AccessibilityNodeInfo) =

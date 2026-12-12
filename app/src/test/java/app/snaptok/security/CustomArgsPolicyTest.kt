@@ -92,6 +92,9 @@ class CustomArgsPolicyTest {
         val removed = CustomArgsPolicy.togglePreset(withTwo, sponsor)
         assertFalse(CustomArgsPolicy.isPresetActive(removed, sponsor))
         assertTrue(CustomArgsPolicy.isPresetActive(removed, speed))
+        // Toggling a preset when raw input is invalid must preserve the user's text instead of wiping it.
+        val invalid = "--bad-unknown-flag"
+        assertEquals(invalid, CustomArgsPolicy.togglePreset(invalid, sponsor))
     }
 
     @Test fun enforcesLengthAndTokenCaps() {
@@ -99,5 +102,7 @@ class CustomArgsPolicyTest {
         assertTrue(CustomArgsPolicy.parse(tooLong) is CustomArgsPolicy.Result.Rejected)
         val tooManyTokens = (1..21).joinToString(" ") { "--geo-bypass" }
         assertTrue(CustomArgsPolicy.parse(tooManyTokens) is CustomArgsPolicy.Result.Rejected)
+        val inlineExpandedOverflow = (1..11).joinToString(" ") { "--retries=1" }
+        assertTrue(CustomArgsPolicy.parse(inlineExpandedOverflow) is CustomArgsPolicy.Result.Rejected)
     }
 }

@@ -15,6 +15,7 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.net.URI
 import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
 import java.security.GeneralSecurityException
 import java.security.InvalidKeyException
@@ -198,7 +199,11 @@ class CookieVault(
         val scopedBytes = lock.withLock {
             withContext(Dispatchers.IO) {
                 if (!hasCookies()) throw IOException("No cookies are stored in the Cookies Vault.")
-                val meta = if (metaFile.isFile) runCatching { readMeta() }.getOrNull() else null
+                val meta = if (metaFile.isFile) {
+                    runCatching { readMeta() }.getOrNull()
+                } else {
+                    null
+                } ?: return@withContext null
                 val decrypted = cipherBackend.decrypt(dataFile.readBytes())
                 try {
                     val raw = decrypted.toString(Charsets.UTF_8)
@@ -206,8 +211,8 @@ class CookieVault(
                         raw = raw,
                         targetUrl = targetUrl,
                         nowEpochSec = nowSeconds(),
-                        disabledDomains = meta?.domains?.filterNot { it.enabled }?.map { it.domain }?.toSet().orEmpty(),
-                        allowGenericSites = meta?.allowGenericSites ?: false,
+                        disabledDomains = meta.domains.filterNot { it.enabled }.map { it.domain }.toSet(),
+                        allowGenericSites = meta.allowGenericSites,
                     )
                     filtered?.toByteArray(Charsets.UTF_8)
                 } finally {
@@ -304,8 +309,16 @@ class CookieVault(
         try {
             tempMeta.writeText(payload)
             restrictOwnerOnly(tempMeta)
-            if (metaFile.exists()) metaFile.delete()
-            check(tempMeta.renameTo(metaFile)) { "Could not save vault metadata." }
+            runCatching {
+                Files.move(
+                    tempMeta.toPath(),
+                    metaFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            }.recoverCatching {
+                Files.move(tempMeta.toPath(), metaFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }.getOrThrow()
             restrictOwnerOnly(metaFile)
         } finally {
             if (tempMeta.exists()) tempMeta.delete()
@@ -335,8 +348,10 @@ class CookieVault(
                 fields[key] = value
             }
         }
+        val cookieCount = fields["cookieCount"]?.toIntOrNull()
+            ?: throw IOException("Corrupted cookie vault metadata.")
         return CookieVaultSummary(
-            cookieCount = fields["cookieCount"]?.toIntOrNull() ?: 0,
+            cookieCount = cookieCount,
             domainCount = fields["domainCount"]?.toIntOrNull() ?: domains.size,
             updatedAt = fields["updatedAt"]?.toLongOrNull() ?: dataFile.lastModified(),
             expiredCount = fields["expiredCount"]?.toIntOrNull() ?: 0,

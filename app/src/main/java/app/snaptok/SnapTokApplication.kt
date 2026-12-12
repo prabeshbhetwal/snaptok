@@ -29,7 +29,7 @@ class SnapTokApplication : Application() {
         container.scope.launch {
             // Sweep any orphaned plaintext temp cookies, interrupted exports, or expired update APKs left by a prior crash.
             runCatching { container.cookieVault.sweepStaleTempFiles(cacheDir) }
-            runCatching { app.snaptok.data.StorageManager.cleanOrphanedExports(cacheDir) }
+            runCatching { app.snaptok.data.StorageManager.cleanOrphanedExports(cacheDir, minAgeMs = 60_000L) }
             runCatching { app.snaptok.update.AppUpdateViewModel.cleanExpiredUpdates(cacheDir) }
             // Database-first enqueue is recoverable if the process stopped before scheduling.
             runCatching {

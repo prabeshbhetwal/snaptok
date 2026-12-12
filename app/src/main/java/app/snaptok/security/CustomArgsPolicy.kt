@@ -204,6 +204,9 @@ object CustomArgsPolicy {
                 }
             }
         }
+        if (canonicalOut.size > MAX_TOKENS) {
+            return Result.Rejected("Custom arguments are limited to $MAX_TOKENS tokens.")
+        }
         return Result.Valid(canonicalOut)
     }
 
@@ -213,7 +216,11 @@ object CustomArgsPolicy {
     }
 
     fun togglePreset(raw: String, preset: SafePreset): String {
-        val current = (parse(raw) as? Result.Valid)?.tokens?.toMutableList() ?: mutableListOf()
+        val parsed = parse(raw)
+        val current = when (parsed) {
+            is Result.Valid -> parsed.tokens.toMutableList()
+            is Result.Rejected -> return raw
+        }
         val match = findSubsequence(current, preset.tokens)
         if (match >= 0) {
             repeat(preset.tokens.size) { current.removeAt(match) }

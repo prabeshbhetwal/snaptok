@@ -264,4 +264,27 @@ class CurrentPostServiceTest {
             Locale.setDefault(previous)
         }
     }
+
+    @Test fun idleInterruptDoesNotRecordFailureDiagnostic() {
+        CurrentPostCapture.clearDiagnostic()
+        service.onInterrupt()
+        assertNull(CurrentPostCapture.lastDiagnostic.value)
+        assertFalse(CurrentPostCapture.busy.value)
+    }
+
+    @Suppress("DEPRECATION")
+    @Test fun clickableRowWithTwoMatchingChildrenDeduplicatesAndClicksOnce() {
+        val row = node("Copy link row", action = { service.tree = tree(); true }).apply {
+            text = ""
+            setBoundsInScreen(android.graphics.Rect(0, 100, 400, 160))
+        }
+        val label = node("Copy link")
+        val icon = node("").apply { contentDescription = "Copy link" }
+        shadowOf(row).addChild(label)
+        shadowOf(row).addChild(icon)
+        service.tree = tree(row)
+        CurrentPostAccessibilityService.startCapture(); advance(1000)
+        assertEquals(listOf("Copy link row"), clicks)
+        assertNotNull(shadowOf(service).nextStartedActivity)
+    }
 }

@@ -80,5 +80,13 @@ class StorageValidationTest {
         assertFalse(exp1.exists())
         assertFalse(exp2.exists())
         assertTrue(keep.exists())
+
+        val now = 1_000_000L
+        val fresh = dir.resolve("export-active.mp4").apply { writeText("live"); setLastModified(now - 5_000L) }
+        val stale = dir.resolve("export-stale.mp4").apply { writeText("olddata"); setLastModified(now - 120_000L) }
+        val startupCleared = StorageManager.cleanOrphanedExports(dir, minAgeMs = 60_000L, nowMs = now)
+        assertEquals(7L, startupCleared)
+        assertTrue("Fresh active export must not be removed by startup sweep", fresh.exists())
+        assertFalse("Stale orphaned export must be removed by startup sweep", stale.exists())
     }
 }

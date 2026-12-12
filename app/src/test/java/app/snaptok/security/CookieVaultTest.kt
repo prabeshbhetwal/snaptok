@@ -129,6 +129,27 @@ class CookieVaultTest {
         }
     }
 
+    @Test fun corruptedOrMissingVaultMetadataFailsClosedWithoutMountingDisabledCookies() = runBlocking {
+        val now = 1_750_000_000L
+        val vaultDir = temp.newFolder("vault-corrupt-meta")
+        val cacheDir = temp.newFolder("cache-corrupt-meta")
+        val vault = CookieVault(vaultDir, XorTestCipher(), nowSeconds = { now })
+        vault.importCookies(".youtube.com\tTRUE\t/\tTRUE\t${now + 86_400}\tSID\tyt-secret")
+        vault.setDomainEnabled("youtube.com", false)
+
+        // Corrupt metadata on disk.
+        File(vaultDir, "cookies.meta").writeText("corrupted-metadata-without-fields")
+        vault.useScopedTempFile(cacheDir, "https://www.youtube.com/watch?v=dQw4w9WgXcQ") { file ->
+            assertNull("Corrupted metadata must fail closed", file)
+        }
+
+        // Missing metadata on disk.
+        File(vaultDir, "cookies.meta").delete()
+        vault.useScopedTempFile(cacheDir, "https://www.youtube.com/watch?v=dQw4w9WgXcQ") { file ->
+            assertNull("Missing metadata must fail closed", file)
+        }
+    }
+
     @Test fun sweepsStaleTempFilesAndAutoRecoversFromKeyInvalidation() = runBlocking {
         val cacheDir = temp.newFolder("cache-sweep")
         val orphanDir = File(cacheDir, CookieVault.VAULT_TMP_DIR).apply { mkdirs() }
