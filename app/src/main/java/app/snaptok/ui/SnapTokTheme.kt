@@ -36,9 +36,9 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 
-internal enum class WindowWidthClass { Compact, Medium, Expanded }
+enum class WindowWidthClass { Compact, Medium, Expanded }
 
-internal data class WindowLayoutInfo(
+data class WindowLayoutInfo(
     val widthClass: WindowWidthClass,
     val isCompactHeight: Boolean,
     val widthDp: Dp,
@@ -48,7 +48,7 @@ internal data class WindowLayoutInfo(
     val isExpanded: Boolean get() = widthClass == WindowWidthClass.Expanded
 }
 
-internal fun windowLayoutInfo(maxWidth: Dp, maxHeight: Dp): WindowLayoutInfo {
+fun windowLayoutInfo(maxWidth: Dp, maxHeight: Dp): WindowLayoutInfo {
     val widthClass = when {
         maxWidth >= 840.dp -> WindowWidthClass.Expanded
         maxWidth >= 600.dp -> WindowWidthClass.Medium
