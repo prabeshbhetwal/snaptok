@@ -26,6 +26,29 @@ import java.net.URI
 
 class CustomArgsRejectedException(message: String) : IOException(message)
 
+/** Extraction failed for a job that asked for cookies while the Cookies Vault was paused. */
+internal class CookiesPausedException(cause: NativeExtractorException) : NativeExtractorException(cause.message.orEmpty()) {
+    init { initCause(cause) }
+}
+
+/** Applies the Cookies Vault switch when the job runs. The options stored with the job are not changed. */
+internal suspend fun <T> withJobCookies(
+    job: DownloadJob,
+    vault: CookieVault?,
+    cacheDir: File,
+    cookiesEnabled: () -> Boolean,
+    extract: suspend (File?) -> T,
+): T = when {
+    !job.useCookies -> extract(null)
+    !cookiesEnabled() -> try {
+        extract(null)
+    } catch (error: NativeExtractorException) {
+        throw CookiesPausedException(error)
+    }
+    vault != null && vault.hasCookies() -> vault.useScopedTempFile(cacheDir, job.url, extract)
+    else -> extract(null)
+}
+
 /** Native extraction stays behind this boundary so the provider can be replaced. */
 interface DownloadEngine {
     suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo
@@ -88,6 +111,7 @@ data class DownloadedVideo(
 class YtDlpEngine(
     private val context: Context,
     private val cookieVault: CookieVault? = null,
+    private val cookiesEnabled: () -> Boolean = { true },
     private val maxConcurrency: () -> Int = { 2 },
 ) : DownloadEngine {
     private val extractor = NativeExtractor(context)
@@ -142,7 +166,6 @@ class YtDlpEngine(
 
     private suspend fun downloadStandard(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo =
         withTimeout(60 * 60 * 1000L) {
-            val vault = cookieVault
             val runWithCookie: suspend (File?) -> DownloadedVideo = { cookieFile ->
                 runInterruptible(Dispatchers.IO) {
                     PublicNetworkGuard.requirePublicUrl(job.url)
@@ -196,13 +219,7 @@ class YtDlpEngine(
                 }
             }
 
-            if (job.useCookies && vault != null && vault.hasCookies()) {
-                vault.useScopedTempFile(context.cacheDir, job.url) { tempCookie ->
-                    runWithCookie(tempCookie)
-                }
-            } else {
-                runWithCookie(null)
-            }
+            withJobCookies(job, cookieVault, context.cacheDir, cookiesEnabled, runWithCookie)
         }
 
     suspend fun inspect(url: String, playlistCap: Int = 50, useCookies: Boolean = false): AvailableQualities =
