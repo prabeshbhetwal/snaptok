@@ -234,7 +234,7 @@ private fun SnapTokScreen(
         }
     }
 
-    BackHandler(enabled = (tab != 0 || settingsSubpage != null) && player == null) {
+    BackHandler(enabled = tab != 0 && player == null) {
         when {
             tab == 2 && settingsSubpage != null -> settingsSubpage = null
             tab == 1 && focusedDownloadId != null -> dismissDownload(focusedDownloadId)

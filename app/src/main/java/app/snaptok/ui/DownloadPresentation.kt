@@ -7,6 +7,7 @@ import app.snaptok.data.DOWNLOAD_SIZE_LIMITS
 import app.snaptok.data.DownloadJob
 import app.snaptok.data.DownloadOptions
 import app.snaptok.data.JobStatus
+import app.snaptok.data.encodeOutputs
 import app.snaptok.data.outputs
 import app.snaptok.download.RETRY_WITHOUT_MUSIC_GUIDANCE
 import java.net.URI
@@ -217,6 +218,29 @@ internal fun shareUrlSummary(url: String): String? {
     }
 }
 
+/** Null means nothing was chosen, so nothing may change. An empty name removes the items from their collections. */
+internal fun bulkCollectionChoice(name: String, remove: Boolean): String? =
+    if (remove) "" else name.trim().ifEmpty { null }
+
+internal fun canRetryDownload(job: DownloadJob): Boolean =
+    (job.status == JobStatus.FAILED || job.status == JobStatus.CANCELLED) &&
+        !job.requestKey.startsWith("export:") && !job.requestKey.startsWith("import:") && job.url != "snaptok:import"
+
+/** Only a failed clean-up or export is known to leave incomplete files; others may be good files from an earlier save. */
+internal fun leftIncompleteFiles(job: DownloadJob): Boolean =
+    !canRetryDownload(job) ||
+        job.error.orEmpty().startsWith("The download failed and some published files could not be removed.")
+
+/** A copy of a failed or cancelled job holding only its media that can still be opened, or null if there is none. */
+internal fun keptFiles(job: DownloadJob, isReadable: (String) -> Boolean): DownloadJob? {
+    if (job.status != JobStatus.FAILED && job.status != JobStatus.CANCELLED) return null
+    val readable = job.outputs().filter { output ->
+        listOf("image/", "video/", "audio/").any(output.mimeType::startsWith) && isReadable(output.uri)
+    }
+    val first = readable.firstOrNull() ?: return null
+    return job.copy(mediaUri = first.uri, outputsJson = encodeOutputs(readable))
+}
+
 internal val MAX_RETRY_SIZE_MB = DOWNLOAD_SIZE_LIMITS.last()
 
 internal fun downloadRecovery(
@@ -231,8 +255,11 @@ internal fun downloadRecovery(
         )
     }
     if (job.status != JobStatus.FAILED && job.status != JobStatus.CANCELLED) return DownloadRecovery(null, message)
-    if (hasPublishedOutputs) return DownloadRecovery(DownloadRecoveryAction.DELETE_PARTIAL, message)
-    if (job.requestKey.startsWith("export:") || job.requestKey.startsWith("import:")) return DownloadRecovery(null, message)
+    if (!canRetryDownload(job)) {
+        return DownloadRecovery(DownloadRecoveryAction.DELETE_PARTIAL.takeIf { hasPublishedOutputs }, message)
+    }
+    // The queue only changes a download's options once it has no files, so a plain retry is the one that always works here.
+    if (hasPublishedOutputs) return DownloadRecovery(DownloadRecoveryAction.RETRY, message)
     if (job.status == JobStatus.CANCELLED) return DownloadRecovery(DownloadRecoveryAction.RETRY, message)
 
     val reason = message.orEmpty()

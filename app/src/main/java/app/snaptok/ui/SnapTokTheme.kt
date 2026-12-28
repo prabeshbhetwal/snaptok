@@ -1,5 +1,6 @@
 package app.snaptok.ui
 
+import android.app.Activity
 import android.database.ContentObserver
 import android.os.Build
 import android.os.Handler
@@ -23,6 +24,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
@@ -368,6 +370,15 @@ internal fun snapTokColours(dark: Boolean, amoled: Boolean = false): ColorScheme
     else -> titaniumDark
 }
 
+private val LocalSystemBarsDark = staticCompositionLocalOf<Boolean?> { null }
+
+private fun Activity.applySystemBars(dark: Boolean) {
+    WindowCompat.getInsetsController(window, window.decorView).apply {
+        isAppearanceLightStatusBars = !dark
+        isAppearanceLightNavigationBars = !dark
+    }
+}
+
 @Composable
 fun SnapTokTheme(
     mode: String = "dark",
@@ -396,15 +407,14 @@ fun SnapTokTheme(
     }
     val systemReduceMotion = rememberSystemReduceMotion()
     val activity = LocalActivity.current
-    SideEffect {
-        activity?.window?.let { window ->
-            WindowCompat.getInsetsController(window, window.decorView).apply {
-                isAppearanceLightStatusBars = !dark
-                isAppearanceLightNavigationBars = !dark
-            }
-        }
+    // The player and album nest a dark theme over the app's own; hand the bars back when they close.
+    val outerDark by rememberUpdatedState(LocalSystemBarsDark.current)
+    SideEffect { activity?.applySystemBars(dark) }
+    DisposableEffect(activity) {
+        onDispose { outerDark?.let { activity?.applySystemBars(it) } }
     }
     CompositionLocalProvider(
+        LocalSystemBarsDark provides dark,
         LocalSnapTokSemanticColors provides semantics,
         LocalEffectiveReduceMotion provides (reduceMotion || systemReduceMotion),
     ) {

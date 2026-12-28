@@ -5,6 +5,7 @@ import app.snaptok.data.DownloadOptions
 import app.snaptok.data.JobStatus
 import app.snaptok.data.MediaOutput
 import app.snaptok.data.encodeOutputs
+import app.snaptok.data.outputs
 import app.snaptok.download.RETRY_WITHOUT_MUSIC_GUIDANCE
 import org.junit.Assert.*
 import org.junit.Test
@@ -63,9 +64,13 @@ class DownloadPresentationTest {
         assertEquals(DownloadRecovery(null, ambiguous), downloadRecovery(failed.copy(error = ambiguous), false))
     }
 
-    @Test fun partialOutputsAndExportsNeverOfferDownloadRetry() {
+    @Test fun existingFilesOfferRetryButExportsNeverDo() {
         val failed = job.copy(status = JobStatus.FAILED, error = "The source is temporarily unavailable. Try again later.")
-        assertEquals(DownloadRecoveryAction.DELETE_PARTIAL, downloadRecovery(failed, true).action)
+        assertEquals(DownloadRecoveryAction.RETRY, downloadRecovery(failed, true).action)
+        assertEquals(DownloadRecoveryAction.RETRY, downloadRecovery(job.copy(status = JobStatus.CANCELLED), true).action)
+        // The queue refuses to change options while files exist, so these must not offer an action that cannot work.
+        assertEquals(DownloadRecoveryAction.RETRY, downloadRecovery(failed.copy(
+            error = "Folder access was revoked. Choose the folder again in Settings, then retry."), true).action)
         assertNull(downloadRecovery(failed.copy(requestKey = "export:fixture"), false).action)
         assertEquals(DownloadRecoveryAction.DELETE_PARTIAL, downloadRecovery(failed.copy(requestKey = "export:fixture"), true).action)
         assertEquals(DownloadRecoveryAction.RETRY, downloadRecovery(job.copy(status = JobStatus.CANCELLED), false).action)
@@ -83,7 +88,43 @@ class DownloadPresentationTest {
         assertNull(downloadRecovery(failed.copy(photoMode = "images"), false).action)
         assertEquals(DownloadRecoveryAction.OPEN_ORIGINAL,
             downloadRecovery(failed.copy(error = "The source blocked this request. Open the original post to check access."), false).action)
-        assertEquals(DownloadRecoveryAction.DELETE_PARTIAL, downloadRecovery(failed, true).action)
+        assertEquals(DownloadRecoveryAction.RETRY, downloadRecovery(failed, true).action)
+    }
+
+    @Test fun existingFilesAreOnlyCalledPartialWhenCleanUpFailed() {
+        val failed = job.copy(status = JobStatus.FAILED, error = "The source is temporarily unavailable. Try again later.")
+        assertTrue(canRetryDownload(failed))
+        assertTrue(canRetryDownload(job.copy(status = JobStatus.CANCELLED)))
+        assertFalse(canRetryDownload(job.copy(status = JobStatus.SAVED)))
+        assertFalse(canRetryDownload(failed.copy(url = "snaptok:import")))
+        assertFalse(leftIncompleteFiles(failed))
+        assertFalse(leftIncompleteFiles(job.copy(status = JobStatus.CANCELLED)))
+        assertTrue(leftIncompleteFiles(failed.copy(requestKey = "export:fixture")))
+        assertTrue(leftIncompleteFiles(failed.copy(
+            error = "The download failed and some published files could not be removed. Restore folder access, then choose Delete partial files.")))
+    }
+
+    @Test fun keptFilesHoldOnlyMediaThatStillOpens() {
+        val outputs = listOf(
+            MediaOutput("content://gone", "image/jpeg", "1.jpg"),
+            MediaOutput("content://kept", "image/jpeg", "2.jpg"),
+            MediaOutput("content://subtitle", "application/x-subrip", "2.srt"),
+        )
+        val failed = job.copy(status = JobStatus.FAILED, outputsJson = encodeOutputs(outputs))
+        val kept = keptFiles(failed) { it != "content://gone" }!!
+        assertEquals("content://kept", kept.mediaUri)
+        assertEquals(listOf(outputs[1]), kept.outputs())
+        assertNotNull(keptFiles(failed.copy(status = JobStatus.CANCELLED)) { true })
+        assertNull(keptFiles(failed) { false })
+        assertNull(keptFiles(failed.copy(status = JobStatus.QUEUED)) { true })
+        assertNull(keptFiles(job.copy(status = JobStatus.FAILED)) { true })
+    }
+
+    @Test fun bulkCollectionChangesNothingWithoutAChoice() {
+        assertNull(bulkCollectionChoice("", remove = false))
+        assertNull(bulkCollectionChoice("   ", remove = false))
+        assertEquals("Learning", bulkCollectionChoice(" Learning ", remove = false))
+        assertEquals("", bulkCollectionChoice("", remove = true))
     }
 
     @Test fun openableOriginalUrlAcceptsPublicHttpLinksOnly() {
