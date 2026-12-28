@@ -108,14 +108,47 @@ class CarouselTest {
         assertTrue(declared.incomplete!!.message, declared.incomplete!!.message.startsWith("2 of 3 items were saved. Missing: item 3. "))
     }
 
+    @Test fun secondSourceCanConfirmTheNumberOfItems() {
+        val confirmed = collect("vv", counted = false, confirmTotal = { 2 })
+        assertEquals(2, confirmed.all().size)
+        assertNull(confirmed.incomplete)
+
+        val shortened = collect("vv", counted = false, confirmTotal = { 4 })
+        assertEquals(2, shortened.all().size)
+        assertEquals("2 of 4 items were saved. Missing: items 3, 4. Instagram did not provide this item.", shortened.incomplete?.message)
+
+        for (unproven in listOf(null, 1)) {
+            assertTrue(collect("vv", counted = false, confirmTotal = { unproven }).incomplete!!.message.startsWith("2 items were saved. "))
+        }
+        val unreachable = requireNotNull(collect("vv", counted = false, confirmTotal = { throw IOException("Connection reset") }).incomplete)
+        assertTrue("Asking again can still confirm it", FailurePolicy.classify(unreachable.cause).retryable)
+        assertNull(collect("vv", confirmTotal = { error("The first source stated the total") }).incomplete)
+    }
+
+    @Test fun engineCheckReadsOnlyItsOwnLines() {
+        fun line(index: Int, kind: String, count: String, height: String = "null") =
+            "SNAPTOK-CHECK {\"playlist_index\": $index, \"snaptok_kind\": \"$kind\", \"snaptok_count\": $count, \"height\": $height}"
+        val good = listOf(line(1, "photo", "3"), line(2, "unavailable", "3"), line(3, "video", "3", "1080"))
+        assertTrue(PluginCheck.passed(good.joinToString("\n")))
+        assertTrue(PluginCheck.passed((listOf("Deprecated Feature: fixture") + good + "[debug] done").joinToString("\r\n")))
+        val wrong = listOf(
+            emptyList(), good.take(2), good + good.last(), good.reversed(),
+            good.take(2) + line(3, "video", "3", "720"),
+            good.map { it.replace("\"snaptok_count\": 3", "\"snaptok_count\": null") },
+            good.take(2) + "SNAPTOK-CHECK {",
+        )
+        for (lines in wrong) assertFalse(lines.toString(), PluginCheck.passed(lines.joinToString("\n")))
+    }
+
     @Test fun photoAlbumNeedsProofThatEveryItemIsAPhoto() {
         val embedded = PhotoPost("1", "Embed", "", "", List(3) { listOf("$CDN/$it.jpg") })
         fun photos(kinds: String, counted: Boolean = true) =
             assertThrows(PhotoOnlyPostException::class.java) { collect(kinds, counted = counted) }
         assertNotNull(photos("ppp").album(null))
+        assertEquals("Fixture caption", photos("ppp").album(embedded)?.title)
         for (unproven in listOf(photos("p0p"), photos("puu"), photos("ppp", counted = false))) {
             assertNull(unproven.album(null))
-            assertSame("The embed lists only photos", embedded, unproven.album(embedded))
+            assertEquals("The embed lists only photos", embedded.copy(title = "Fixture caption"), unproven.album(embedded))
             assertNull("A shorter embed proves nothing", unproven.album(embedded.copy(images = embedded.images.take(2))))
         }
         val partial = photos("p0p").savePartly()
@@ -155,6 +188,18 @@ class CarouselTest {
         assertEquals(listOf("photo-1.jpg", "video-002.mp4", "photo-4.jpg"), post.files())
         assertFalse("A file over the limit must not stay in staging", File(directory, "video-003.mp4").exists())
         assertTrue(post.incomplete!!.message, "Missing: item 3. The media exceeds your file size limit." in post.incomplete!!.message)
+    }
+
+    @Test fun subtitlesCountTowardTheSizeLimit() {
+        val directory = write("vvv")
+        for (number in 1..3) File(directory, "video-00$number.mp4").writeText("x".repeat(40))
+        File(directory, "video-002.en.srt").writeText("x".repeat(30))
+        val post = collect(requireNotNull(readCarousel(directory)), maxBytes = 100)
+        // Item 2 fits only without its subtitles, and leaving them out makes room for item 3.
+        assertEquals(listOf("video-001.mp4", "video-003.mp4"), post.files())
+        assertFalse(File(directory, "video-002.en.srt").exists())
+        assertTrue(post.incomplete!!.message, "Missing: item 2. The media exceeds your file size limit." in post.incomplete!!.message)
+        assertTrue(post.all().sumOf { it.file.length() } <= 100)
     }
 
     @Test fun pickerOffersTheWholePostFirstAndKeepsSourcePositions() {
@@ -235,14 +280,15 @@ class CarouselTest {
     private fun collect(
         kinds: String, stdout: String = "", stderr: String = "",
         savePhoto: (CarouselItem, Long) -> File = { item, _ -> photo(item) }, verify: (File) -> Unit = {},
-        counted: Boolean = true, count: Int = kinds.length, cookiesPaused: Boolean = false,
-    ) = collect(requireNotNull(readCarousel(write(kinds, if (counted) count else 0))), stdout, stderr, savePhoto, verify, cookiesPaused = cookiesPaused)
+        counted: Boolean = true, count: Int = kinds.length, cookiesPaused: Boolean = false, confirmTotal: () -> Int? = { null },
+    ) = collect(requireNotNull(readCarousel(write(kinds, if (counted) count else 0))), stdout, stderr, savePhoto, verify,
+        cookiesPaused = cookiesPaused, confirmTotal = confirmTotal)
 
     private fun collect(
         post: SourcePost, stdout: String = "", stderr: String = "",
         savePhoto: (CarouselItem, Long) -> File = { item, _ -> photo(item) }, verify: (File) -> Unit = {},
-        maxBytes: Long = 1_000_000, cookiesPaused: Boolean = false,
-    ) = collectCarousel(post, stdout, stderr, maxBytes, savePhoto, { file, _ -> verify(file) }, cookiesPaused)
+        maxBytes: Long = 1_000_000, cookiesPaused: Boolean = false, confirmTotal: () -> Int? = { null },
+    ) = collectCarousel(post, stdout, stderr, maxBytes, savePhoto, { file, _ -> verify(file) }, cookiesPaused, confirmTotal)
 
     /**
      * p: photo, v: saved video, x: video whose download failed, n: video without any formats, w: the same without a duration,

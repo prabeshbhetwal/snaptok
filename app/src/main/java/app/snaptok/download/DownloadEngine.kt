@@ -17,6 +17,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -48,6 +49,8 @@ data class DownloadedVideo(
     val verified: Boolean = false,
     /** The place in the source post. It names the published file, so an item keeps its name when others are missing. */
     val position: Int? = null,
+    /** Replaces [title] in the file name when the title would change between attempts, such as "2 of 3 items". */
+    val fileTitle: String? = null,
     /** Set when the post has items that are not among these outputs. Such a download must never be marked Saved. */
     val incomplete: IncompletePost? = null,
 ) {
@@ -189,6 +192,7 @@ class YtDlpEngine(
                             post, output, failure?.message.orEmpty(), maxBytes,
                             savePhoto = { item, limit -> photoDownloader.downloadPhoto(item.photoUrls, directory, item.number, limit, PhotoSource.INSTAGRAM) },
                             verifyVideo = { file, metadata -> verifyNativeOutput(file, false, maxBytes, metadata, "", job.container) },
+                            confirmTotal = { runBlocking { InstagramPhotoPost.countItems(job.url) } },
                         )
                     }
                     failure?.let { throw it }
@@ -492,7 +496,7 @@ internal fun nativeDownloadOptions(job: DownloadJob, directory: File, cookieFile
         addAll(listOf("--write-subs", "--write-auto-subs", "--sub-langs", "en.*,en", "--sub-format", "srt/vtt"))
     }
     when {
-        !job.audioOnly -> addAll(listOf("-S", VideoQuality.sort(job.qualityHeight)))
+        !job.audioOnly -> addAll(listOf("--format-sort-force", "-S", VideoQuality.sort(job.qualityHeight)))
         job.qualityHeight > 0 -> addAll(listOf("-S", "res:${job.qualityHeight}"))
     }
     cookieFile?.let { addAll(listOf("--cookies", it.absolutePath)) }
@@ -529,7 +533,8 @@ internal fun nativeAlbumFallback(job: DownloadJob, stderr: String?): PhotoSource
             id == URI.create(job.url).rawPath.trimEnd('/').substringAfterLast('/') &&
             reason == "No video could be found in this tweet" -> PhotoSource.X
         provider.equals("instagram", ignoreCase = true) && InstagramPhotoPost.isSource(job.url) &&
-            (reason == "There is no video in this post" || reason == "No video formats found!" ||
+            (reason == "There is no video in this post" || reason == "Instagram did not return the items of this post" ||
+                reason == "No video formats found!" ||
                 reason.startsWith("No video formats found!; please report this issue")) -> PhotoSource.INSTAGRAM
         else -> null
     }

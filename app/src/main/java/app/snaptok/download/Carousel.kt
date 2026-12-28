@@ -21,13 +21,20 @@ class IncompletePost(val message: String, val cause: Exception)
  * No item is known to be a video, so the photo album route may save this post as a real album.
  * [post] is set only when the source confirmed that every one of its [count] items is a photo.
  */
-internal class PhotoOnlyPostException(val count: Int, val post: PhotoPost?, val savePartly: () -> DownloadedVideo) :
-    IOException("This post contains only photos.") {
-    /** The public embed confirms on its own that it lists only photos, but it must not be shorter than the post. */
-    fun album(embedded: PhotoPost?): PhotoPost? = embedded?.takeIf { it.images.size >= count } ?: post
+internal class PhotoOnlyPostException(
+    val count: Int,
+    val post: PhotoPost?,
+    private val name: String,
+    val savePartly: () -> DownloadedVideo,
+) : IOException("This post contains only photos.") {
+    /**
+     * The public embed confirms on its own that it lists only photos, but it must not be shorter than the post.
+     * Either way the album has the same [name], because files are named after it.
+     */
+    fun album(embedded: PhotoPost?): PhotoPost? = (embedded?.takeIf { it.images.size >= count } ?: post)?.copy(title = name)
 }
 
-/** The items of a post. [counted] is false when the source did not say how many there are. */
+/** The returned items of a post. [counted] is true only when the source stated the total, and the list then covers it. */
 internal class SourcePost(val items: List<CarouselItem>, val counted: Boolean)
 
 /** One entry of a post, numbered from 1 in the order of the source. */
@@ -85,7 +92,7 @@ internal fun readCarousel(directory: File): SourcePost? {
         runCatching { JSONObject(file.readText()) }.getOrNull()?.let { number to it }
     }.toMap()
     if (metadata.isEmpty()) return null
-    // yt-dlp counts only the items it could read. The plugin records how many the source has.
+    // yt-dlp counts only the items it could read. The plugin records the total that the source stated, if it did.
     val declared = metadata.values.maxOf { it.optInt("snaptok_count") }
     val count = maxOf(metadata.keys.max(), declared, metadata.values.maxOf { it.optInt("playlist_count") })
     val items = (1..count).map { number ->
@@ -104,7 +111,9 @@ internal fun readCarousel(directory: File): SourcePost? {
  * Collects every item in order. Photos are fetched here because the native engine saves only videos.
  * A missing item is reported through [DownloadedVideo.incomplete] and never dropped silently.
  *
- * [maxBytes] covers the whole post. [cookiesPaused] tells the user why the source may have withheld an item.
+ * [maxBytes] covers the whole post. [confirmTotal] asks a second source for the number of items when the first one did
+ * not state it. Without either, everything is saved but the post is reported as unconfirmed.
+ * [cookiesPaused] tells the user why the source may have withheld an item.
  */
 internal fun collectCarousel(
     post: SourcePost,
@@ -114,25 +123,38 @@ internal fun collectCarousel(
     savePhoto: (item: CarouselItem, limit: Long) -> File,
     verifyVideo: (File, JSONObject?) -> Unit,
     cookiesPaused: Boolean = false,
+    confirmTotal: () -> Int? = { null },
 ): DownloadedVideo {
-    val items = post.items
-    val details = items.firstNotNullOf { it.metadata }
+    val details = post.items.firstNotNullOf { it.metadata }
     fun text(key: String, limit: Int) = (details.opt(key) as? String).orEmpty().take(limit)
-    val title = text("title", 160).ifBlank { "Instagram post" }
+    // The title of the post itself does not depend on which items are readable.
+    val title = text("playlist_title", 160).ifBlank { text("title", 160) }.ifBlank { "Instagram post" }
     val creator = text("uploader", 200)
     val caption = text("description", 4000)
     val id = text("playlist_id", 200)
     val sourceId = if (id.isBlank()) "" else "Instagram:$id"
+    val name = caption.take(100).ifBlank { title }
 
     fun collect(): DownloadedVideo {
         val saved = mutableListOf<DownloadedVideo>()
         val subtitles = mutableMapOf<Int, List<DownloadedVideo>>()
         val missing = mutableListOf<Pair<CarouselItem, Exception>>()
-        // The videos are staged already, so they count first and the photos share what is left.
+        var unconfirmed: Exception? = null
+        val total = if (post.counted) post.items.size else try {
+            // A total below what was already returned is wrong, so it confirms nothing.
+            confirmTotal()?.takeIf { it >= post.items.size }
+        } catch (error: IOException) {
+            if (error is InterruptedIOException && error !is SocketTimeoutException) throw error
+            unconfirmed = error
+            null
+        }
+        val items = post.items + (post.items.size + 1..(total ?: 0)).map { CarouselItem(it, notReturned, null) }
+        // The videos and their subtitles are staged already, so they count first and the photos share what is left.
         var left = maxBytes
         val oversized = items.filter { item ->
-            val bytes = item.media?.length() ?: 0
-            (bytes > left).also { tooLarge -> if (tooLarge) item.media?.delete() else left -= bytes }
+            val files = item.media?.let { listOf(it) + item.subtitles }.orEmpty()
+            val bytes = files.sumOf { it.length() }
+            (bytes > left).also { tooLarge -> if (tooLarge) files.forEach { it.delete() } else left -= bytes }
         }
         for (item in items) {
             try {
@@ -151,6 +173,7 @@ internal fun collectCarousel(
                     photo = item.isPhoto,
                     verified = !item.isPhoto,
                     position = item.number,
+                    fileTitle = name,
                 )
                 saved += output
                 subtitles[item.number] = item.subtitles.mapIndexed { index, subtitle ->
@@ -173,7 +196,7 @@ internal fun collectCarousel(
         val failures = missing.map { (_, error) -> error to FailurePolicy.classify(error) }
         val cause = (failures.firstOrNull { it.second.retryable } ?: failures.firstOrNull())?.first
         if (saved.isEmpty()) throw checkNotNull(cause)
-        val uncounted = if (post.counted) "" else "Instagram did not say how many items this post has. Open the original post to check."
+        val uncounted = if (total != null) "" else "Instagram did not say how many items this post has. Open the original post to check."
         val incomplete = if (cause != null) {
             val numbers = missing.joinToString { (item, _) -> item.number.toString() }
             IncompletePost(
@@ -181,18 +204,23 @@ internal fun collectCarousel(
                     (failures.map { it.second.message } + uncounted).filter(String::isNotEmpty).distinct().joinToString(" "),
                 cause,
             )
-        } else if (!post.counted) {
-            IncompletePost("${if (saved.size == 1) "1 item was" else "${saved.size} items were"} saved. $uncounted", PhotoPostException(uncounted))
+        } else if (total == null) {
+            IncompletePost(
+                "${if (saved.size == 1) "1 item was" else "${saved.size} items were"} saved. $uncounted",
+                unconfirmed ?: PhotoPostException(uncounted),
+            )
         } else null
         val outputs = saved.flatMap { listOf(it) + subtitles[it.position].orEmpty() }
         return outputs.first().copy(title = "${items.size} items · $title", extraOutputs = outputs.drop(1), incomplete = incomplete)
     }
 
-    if (items.any { it.isVideo }) return collect()
-    val confirmed = post.counted && items.all { it.isPhoto && it.photoUrls.isNotEmpty() }
-    val album = if (confirmed) PhotoPost(id, caption.take(100).ifBlank { title }, creator, caption, items.map { it.photoUrls }) else null
-    throw PhotoOnlyPostException(items.size, album, ::collect)
+    if (post.items.any { it.isVideo }) return collect()
+    val confirmed = post.counted && post.items.all { it.isPhoto && it.photoUrls.isNotEmpty() }
+    val album = if (confirmed) PhotoPost(id, name, creator, caption, post.items.map { it.photoUrls }) else null
+    throw PhotoOnlyPostException(post.items.size, album, name, ::collect)
 }
+
+private val notReturned get() = JSONObject().put("snaptok_kind", "unavailable")
 
 private const val COOKIES_PAUSED =
     "Cookies Vault is paused, so this download ran without your sign-in cookies. Turn on Use cookies with downloads, then retry."

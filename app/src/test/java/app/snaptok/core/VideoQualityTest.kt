@@ -32,15 +32,15 @@ class VideoQualityTest {
         assertTrue(VideoQuality.SELECTOR.contains("[vcodec!=?none]"))
     }
     @Test fun qualityPreferenceDoesNotUpscaleOrRequireAnUnavailableExactFormat() {
-        assertEquals("res:720", VideoQuality.sort(720).substringBefore(","))
-        assertEquals("res", VideoQuality.sort(0).substringBefore(","))
+        assertEquals("res:720", VideoQuality.sort(720).split(",")[1])
+        assertEquals("res", VideoQuality.sort(0).split(",")[1])
         // No size filter: yt-dlp takes the smallest size above the limit when nothing fits it.
         assertFalse("height" in VideoQuality.SELECTOR || "width" in VideoQuality.SELECTOR)
     }
-    @Test fun resolutionIsComparedBeforeTheContainer() {
+    @Test fun resolutionIsComparedBeforeThePreferenceOfTheSourceAndTheContainer() {
         for (height in VideoQuality.defaults) {
             val order = VideoQuality.sort(height).split(",").map { it.substringBefore(":").trimStart('+') }
-            assertEquals(listOf("res", "fps", "vext", "hasaud", "vcodec"), order)
+            assertEquals(listOf("hasvid", "res", "fps", "preference", "vext", "hasaud", "vcodec"), order)
         }
     }
     @Test fun wholePostIsNeverCombinedWithOneOfItsItems() {

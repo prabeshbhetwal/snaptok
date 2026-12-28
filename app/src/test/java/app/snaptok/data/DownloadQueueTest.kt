@@ -83,6 +83,39 @@ class DownloadQueueTest {
         queue.enqueue(post, DownloadOptions(itemIndex = FIRST_ITEM_ONLY))
         assertEquals(setOf(FIRST_ITEM_ONLY, 1), dao.incomplete().map { it.itemIndex }.toSet())
     }
+    @Test fun firstItemAloneFindsTheOlderSaveOfThatItem() = runBlocking {
+        var fileExists = true
+        val queue = DownloadQueue(dao, scheduler, fileExists = { fileExists })
+        val post = "https://www.instagram.com/p/Fixture1234/"
+        val firstItem = DownloadOptions(itemIndex = FIRST_ITEM_ONLY)
+        queue.enqueue(post)
+        val old = dao.incomplete().single().id
+        dao.metadata(old, "", "", "Instagram:ChildItem12")
+        dao.saved(old, "First item", "content://media/1")
+        val earlier = dao.get(old)
+
+        assertEquals("Already saved", queue.enqueue(post, firstItem))
+        assertTrue(dao.incomplete().isEmpty())
+
+        // Downloading the older entry again would save the whole post, so a lost file gets a request of its own.
+        fileExists = false
+        assertEquals("Queued — you can keep scrolling", queue.enqueue(post, firstItem))
+        assertEquals(FIRST_ITEM_ONLY, dao.incomplete().single().itemIndex)
+        assertEquals(earlier, dao.get(old))
+    }
+    @Test fun wholeSaveDoesNotStandInForItsFirstItem() = runBlocking {
+        val post = "https://www.instagram.com/p/Fixture1234/"
+        queue.enqueue(post)
+        val whole = dao.incomplete().single().id
+        dao.metadata(whole, "", "", "Instagram:Fixture1234")
+        dao.saved(whole, "3 items", "content://media/1")
+        assertEquals("Queued — you can keep scrolling", queue.enqueue(post, DownloadOptions(itemIndex = FIRST_ITEM_ONLY)))
+    }
+    @Test fun soundOfTheFirstItemIsOneRequestHoweverItWasChosen() = runBlocking {
+        val post = "https://www.instagram.com/p/Fixture1234/"
+        queue.enqueue(post, DownloadOptions(audioOnly = true))
+        assertEquals("Already queued", queue.enqueue(post, DownloadOptions(audioOnly = true, itemIndex = FIRST_ITEM_ONLY)))
+    }
     @Test fun cancelledJobCanBeSharedAgain() = runBlocking {
         queue.enqueue(URL)
         val id = dao.incomplete().single().id

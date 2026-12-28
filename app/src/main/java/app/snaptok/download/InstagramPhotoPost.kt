@@ -25,16 +25,25 @@ internal object InstagramPhotoPost {
 
     suspend fun load(url: String): PhotoPost? = load(url, ::readEmbed)
 
-    internal suspend fun load(url: String, fetch: suspend (String) -> String?): PhotoPost? {
+    internal suspend fun load(url: String, fetch: suspend (String) -> String?): PhotoPost? =
+        readPost(url, fetch) { it.photo != null }?.photo
+
+    /** The number of items in the post, photos and videos, or null when the public embed does not prove it. */
+    suspend fun countItems(url: String): Int? = countItems(url, ::readEmbed)
+
+    internal suspend fun countItems(url: String, fetch: suspend (String) -> String?): Int? =
+        readPost(url, fetch) { true }?.children?.size
+
+    private suspend fun readPost(url: String, fetch: suspend (String) -> String?, usable: (Sidecar) -> Boolean): Sidecar? {
         val code = shortcode(url) ?: return null
         val embed = "https://www.instagram.com/p/$code/embed/"
-        val initial = fetch(embed)?.let { parse(it, code) } ?: return null
+        val initial = fetch(embed)?.let { parse(it, code) }?.takeIf(usable) ?: return null
         if (!initial.hasCount) {
             // Current rich embeds omit the count. Require the captioned form to confirm the same full ordered ID list.
-            val corroboration = fetch("${embed}captioned/")?.let { parse(it, code) } ?: return null
+            val corroboration = fetch("${embed}captioned/")?.let { parse(it, code) }?.takeIf(usable) ?: return null
             if (initial.id != corroboration.id || initial.children != corroboration.children) return null
         }
-        return initial.photo
+        return initial
     }
 
     private suspend fun readEmbed(address: String): String? = photoIo {
@@ -73,7 +82,8 @@ internal object InstagramPhotoPost {
         postPath.matchEntire(uri.rawPath.orEmpty())?.groupValues?.get(1)
     }.getOrNull()
 
-    private data class Sidecar(val id: String, val children: List<String>, val hasCount: Boolean, val photo: PhotoPost)
+    /** [photo] is null when the post is not made of photos only. */
+    private data class Sidecar(val id: String, val children: List<String>, val hasCount: Boolean, val photo: PhotoPost?)
 
     private fun parse(html: String, expected: String): Sidecar? {
         if (html.length > MAX_EMBED_BYTES) return null
@@ -118,15 +128,17 @@ internal object InstagramPhotoPost {
             val images = (0 until edges.length()).map { index ->
                 val node = edges.optJSONObject(index)?.optJSONObject("node") ?: return null
                 val child = node.optString("id")
-                val dimensions = node.optJSONObject("dimensions") ?: return null
-                val image = node.optString("display_url")
-                if (!mediaId.matches(child) || child == id || child in ids || node.opt("is_video") != false ||
-                    node.optString("video_url").isNotEmpty() || dimensions.optInt("height") <= 0 ||
-                    dimensions.optInt("width") <= 0 || !isInstagramPhotoMedia(image)) return null
+                if (!mediaId.matches(child) || child == id || child in ids) return null
                 ids += child
-                listOf(image)
+                val dimensions = node.optJSONObject("dimensions")
+                val image = node.optString("display_url")
+                val isPhoto = node.opt("is_video") == false && node.optString("video_url").isEmpty() && dimensions != null &&
+                    dimensions.optInt("height") > 0 && dimensions.optInt("width") > 0 && isInstagramPhotoMedia(image)
+                if (isPhoto) listOf(image) else null
             }
-            Sidecar(id, ids, hasCount, PhotoPost(id, caption.take(100).ifBlank { "Instagram photos" }, creator, caption, images))
+            val photo = if (null in images) null else
+                PhotoPost(id, caption.take(100).ifBlank { "Instagram photos" }, creator, caption, images.filterNotNull())
+            Sidecar(id, ids, hasCount, photo)
         } catch (_: JSONException) { null }
     }
 }

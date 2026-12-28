@@ -7,6 +7,7 @@ import app.snaptok.BuildConfig
 import app.snaptok.R
 import app.snaptok.data.DownloadJob
 import app.snaptok.security.PublicNetworkGuard
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -16,6 +17,22 @@ import java.util.zip.ZipInputStream
 
 /** [stdout] still holds the skip notices when a post was only partly downloaded. */
 internal class NativeExtractorException(message: String, val stdout: String = "") : IOException(message)
+
+/** Runs a made-up post through both plugins. Only the marked lines count, so other output does not matter. */
+internal object PluginCheck {
+    const val URL = "snaptokcheck:post"
+    private const val MARK = "SNAPTOK-CHECK "
+    const val TEMPLATE = "$MARK%(.{playlist_index,snaptok_kind,snaptok_count,height})j"
+
+    fun passed(output: String): Boolean {
+        val items = output.lines().filter { it.startsWith(MARK) }.map { line ->
+            val item = runCatching { JSONObject(line.removePrefix(MARK)) }.getOrNull() ?: return false
+            "${item.optInt("playlist_index")} ${item.optString("snaptok_kind")} ${item.optInt("snaptok_count")} ${item.optInt("height")}"
+        }
+        // The source leaves out item 2 and prefers the smaller of the two videos.
+        return items == listOf("1 photo 3 0", "2 unavailable 3 0", "3 video 3 1080")
+    }
+}
 
 /** The APK supplies executables through Android's native library directory. */
 internal class NativeExtractor(private val context: Context) {
@@ -46,16 +63,16 @@ internal class NativeExtractor(private val context: Context) {
     /** Every video download uses SnapTok's plugins, so an engine that cannot run them must not be installed. */
     internal fun acceptsPlugins(payload: File = extractor): Boolean {
         prepare()
-        val sample = File.createTempFile("engine-check-", ".json", context.cacheDir)
-        try {
-            sample.writeText("""{"id":"check","title":"check","extractor":"generic","extractor_key":"Generic","formats":[
-                {"format_id":"check","url":"https://media.invalid/v.mp4","ext":"mp4","vcodec":"avc1","acodec":"aac"}]}""")
-            val options = nativeDownloadOptions(DownloadJob("check", "check"), context.cacheDir) +
-                listOf("--simulate", "--print", "format_id", "--load-info-json", sample.absolutePath)
-            return run(payload, options).trim() == "check"
-        } finally {
-            sample.delete()
+        val job = DownloadJob("check", "https://www.instagram.com/p/check/")
+        val options = nativeDownloadOptions(job, context.cacheDir) +
+            listOf("--simulate", "--print", PluginCheck.TEMPLATE, "--", PluginCheck.URL)
+        val output = try {
+            run(payload, options)
+        } catch (error: NativeExtractorException) {
+            // The made-up post contains a photo, which always ends the run with an error.
+            error.stdout
         }
+        return PluginCheck.passed(output)
     }
 
     fun version(): String = BundledExtractor.readVersion(extractor) ?: BundledExtractor.VERSION

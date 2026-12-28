@@ -1,5 +1,6 @@
 package app.snaptok.download
 
+import app.snaptok.core.VideoQuality
 import app.snaptok.data.DownloadJob
 import app.snaptok.data.VIDEO_CONTAINERS
 import org.junit.Assert.assertEquals
@@ -71,6 +72,15 @@ class NativeDownloadTest {
         assertFalse("-S" in best)
         val limited = nativeDownloadOptions(audio.copy(qualityHeight = 720), File("staging"))
         assertEquals("res:720", limited[limited.indexOf("-S") + 1])
+        assertFalse("--format-sort-force" in best || "--format-sort-force" in limited)
+    }
+
+    @Test fun videoOrderReplacesThePreferenceOfTheSource() {
+        for (height in listOf(0, 1080)) {
+            val options = nativeDownloadOptions(DownloadJob("fixture", "fixture", qualityHeight = height), File("staging"))
+            assertTrue("yt-dlp would compare the preference before -S", "--format-sort-force" in options)
+            assertEquals(VideoQuality.sort(height), options[options.indexOf("-S") + 1])
+        }
     }
 
     @Test fun finishedWebmIsChosenOverLeftoverStreams() {

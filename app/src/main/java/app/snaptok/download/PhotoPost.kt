@@ -233,9 +233,13 @@ class PhotoDownloader internal constructor(
         }
         val sourceId = "${source.title}:${post.id}"
         val outputs = mutableListOf<DownloadedVideo>()
-        slideshow?.let { outputs += DownloadedVideo(it, "Slideshow · ${post.title}", post.creator, post.caption, sourceId) }
+        // An Instagram album can follow an attempt that saved only some of its photos, so both name the files alike.
+        val instagram = source == PhotoSource.INSTAGRAM
+        val fileTitle = post.title.takeIf { instagram }
+        slideshow?.let { outputs += DownloadedVideo(it, "Slideshow · ${post.title}", post.creator, post.caption, sourceId, fileTitle = fileTitle) }
         if (job.photoMode != "slideshow") images.forEachIndexed { index, file ->
-            outputs += DownloadedVideo(file, "${index + 1}/${images.size} · ${post.title}", post.creator, post.caption, sourceId, photo = true)
+            outputs += DownloadedVideo(file, "${index + 1}/${images.size} · ${post.title}", post.creator, post.caption, sourceId, photo = true,
+                position = if (instagram) index + 1 else null, fileTitle = fileTitle)
         }
         progress(100)
         return outputs.first().copy(title = "${images.size} photos${if (slideshow != null) " · Slideshow" else ""} · ${post.title}", extraOutputs = outputs.drop(1))

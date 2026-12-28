@@ -122,6 +122,9 @@ class MediaPipelineTest {
         val shapes = listOf(format("land-600", "v.mp4", null, 1066, 600, "avc1"), format("portrait-720", "v.mp4", null, 720, 1280, "avc1"))
         val large = listOf(format("h264-2160", "v.mp4", null, 3840, 2160, "avc1"), format("h264-1440", "v.mp4", null, 2560, 1440, "avc1"))
         val silent = format("silent", "v.mp4", null, 1920, 1080, "avc1")
+        fun JSONObject.preferred(by: Int) = put("preference", by)
+        fun full(height: Int) = format("full-$height", "v.mp4", null, height * 16 / 9, height, "avc1", "aac")
+        fun picture(height: Int) = format("h264-$height", "v.mp4", null, height * 16 / 9, height, "avc1")
         class Case(val formats: List<JSONObject>, val height: Int, val auto: String, val mp4: String = auto)
         val cases = listOf(
             Case(hd, 2160, "h264-1080+aud-aac mp4"),
@@ -142,6 +145,15 @@ class MediaPipelineTest {
             Case(listOf(format("h265", "v.mp4", null, 1080, 1920, "h265", "aac"), format("h264", "v.mp4", null, 1080, 1920, "h264", "aac")), 0, "h264 mp4"),
             Case(listOf(silent, format("sound", "v.mp4", null, 854, 480, "avc1", "aac")), 0, "sound mp4"),
             Case(listOf(silent), 720, "silent mp4"),
+            // The source likes the smaller video better. That must not decide the resolution.
+            Case(listOf(full(720).preferred(10), full(1080)), 1080, "full-1080 mp4"),
+            Case(sounds + picture(720).preferred(5) + picture(1080), 1080, "h264-1080+aud-aac mp4"),
+            // A value below the default marks a watermarked or damaged format, which stays the last resort.
+            Case(listOf(full(720), full(1080).preferred(-2)), 0, "full-720 mp4"),
+            Case(listOf(full(720).preferred(-1), full(1080).preferred(-10)), 1080, "full-720 mp4"),
+            Case(sounds + picture(1080).preferred(-2) + format("vp9-1080", "v.webm", null, 1920, 1080, "vp9"), 0,
+                "vp9-1080+aud-opus webm", "vp9-1080+aud-aac mp4"),
+            Case(listOf(full(1080).preferred(-10), full(720).preferred(-100)), 0, "full-1080 mp4"),
         )
         // One engine start per container and height keeps this quick on the emulator.
         for (container in listOf("auto", "mp4")) for ((height, group) in cases.groupBy { it.height }) {
@@ -171,7 +183,7 @@ class MediaPipelineTest {
                 type?.let { put("media_type", it) }
                 video?.let { put("video_versions", JSONArray().put(JSONObject().put("url", "https://media.invalid/$it").put("width", 320).put("height", 240))) }
             }
-        fun download(vararg children: Any, limit: Long = 10_000_000, count: Int? = null): DownloadedVideo {
+        fun download(vararg children: Any, limit: Long = 10_000_000, count: Any? = children.size): DownloadedVideo {
             clearPreviousNativeOutput(root)
             source.writeText(JSONObject().put("pk", "99").put("media_type", 8).put("user", JSONObject().put("username", "fixture"))
                 .put("carousel_media", JSONArray(children.toList())).putOpt("carousel_media_count", count).toString())
@@ -183,7 +195,7 @@ class MediaPipelineTest {
                 errors = failure.message.orEmpty()
                 failure.stdout
             }
-            return collectCarousel(requireNotNull(readCarousel(root)), stdout, errors, limit,
+            return collectCarousel(readCarousel(root) ?: throw IOException(errors), stdout, errors, limit,
                 savePhoto = { item, _ -> File(root, "photo-${item.number}.jpg") },
                 verifyVideo = { file, details -> verifyNativeOutput(file, false, limit, details, "", job.container) })
         }
@@ -207,6 +219,19 @@ class MediaPipelineTest {
         val failed = download(video, media(3, 2, "not-there.mp4"), photo)
         assertEquals(listOf("video-001.mp4", "photo-3.jpg"), failed.files())
         assertTrue(failed.incomplete!!.message, failed.incomplete!!.message.startsWith("2 of 3 items were saved. Missing: item 2. "))
+
+        // Instagram may write the number as text. Two returned items do not make a complete post of three.
+        val shortened = download(video, media(3, 2, "sample-av.mp4"), count = "3")
+        assertEquals(listOf("video-001.mp4", "video-002.mp4"), shortened.files())
+        assertEquals("2 of 3 items were saved. Missing: item 3. Instagram did not provide this item.", shortened.incomplete?.message)
+        for (unusable in listOf(null, "many", "999999999999", 1)) {
+            val unknown = download(video, media(3, 2, "sample-av.mp4"), count = unusable)
+            assertEquals("$unusable", listOf("video-001.mp4", "video-002.mp4"), unknown.files())
+            assertTrue("$unusable", unknown.incomplete!!.message.startsWith("2 items were saved. Instagram did not say how many items"))
+        }
+        // This sentence sends the post to the photo embed.
+        val empty = assertThrows(IOException::class.java) { download(count = "3") }
+        assertTrue(empty.message, "Instagram did not return the items of this post" in empty.message.orEmpty())
 
         // Each video fits the limit, but not both together.
         val limited = download(video, media(3, 2, "sample-av.mp4"), limit = File(root, "sample-av.mp4").length() * 3 / 2)

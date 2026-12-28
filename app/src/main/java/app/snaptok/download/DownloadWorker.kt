@@ -16,6 +16,7 @@ import app.snaptok.data.JobStatus
 import app.snaptok.data.MediaOutput
 import app.snaptok.data.encodeOutputs
 import app.snaptok.data.outputs
+import app.snaptok.data.sameItem
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
@@ -143,7 +144,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                             dao.savedBySourceId(jobId, video.sourceId)
                         }
                         val duplicate = duplicateCandidates.firstOrNull {
-                            !it.requestKey.startsWith("export:") && it.itemIndex == job.itemIndex &&
+                            !it.requestKey.startsWith("export:") && sameItem(it.itemIndex, job.itemIndex) &&
                                 it.qualityHeight == job.qualityHeight && it.audioOnly == job.audioOnly &&
                                 it.destinationTreeUri == job.destinationTreeUri &&
                                 it.photoMode == job.photoMode && it.slideSeconds == job.slideSeconds && it.slideMusic == job.slideMusic &&

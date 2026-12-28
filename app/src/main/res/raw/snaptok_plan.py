@@ -1,19 +1,26 @@
 """Prepares each item before yt-dlp picks its formats.
 
-It leaves only the formats that suit the chosen container, because a format selector cannot match the sound to the
-video it picked. It also keeps all items of one post within a single size limit.
+It puts formats that the source marked down behind all others, whatever their resolution. It leaves only the formats
+that suit the chosen container, because a format selector cannot match the sound to the video it picked. It also keeps
+all items of one post within a single size limit.
 """
 import re
 from pathlib import Path
 
 from yt_dlp.postprocessor.common import PostProcessor
 
-STAGED_ITEM = re.compile(r'video-[0-9]{3,}\.(mp4|webm|mkv)')
+STAGED_ITEM = re.compile(r'video-[0-9]{3,}\.(mp4|webm|mkv|.+\.(srt|vtt))')
 WEB_CODECS = ('vp8', 'vp9', 'vp08', 'vp09', 'opus', 'vorbis')
 
 
 def _known(codec):
     return codec if codec and codec != 'none' else ''
+
+
+def _standing(fmt):
+    """Below -1, yt-dlp's default, a format is damaged, watermarked or a preview. Higher values are only a taste."""
+    preference = fmt.get('preference')
+    return min(-1, preference) if isinstance(preference, (int, float)) else -1
 
 
 def _is_web(fmt, key):
@@ -32,6 +39,9 @@ class SnapTokPlanPP(PostProcessor):
 
     def run(self, info):
         self._share_size_limit()
+        if info.get('formats'):
+            # The sort is stable, so formats of equal standing keep the order that yt-dlp gave them.
+            info['formats'] = sorted(info['formats'], key=_standing)
         if self._container != 'mkv':
             self._fit_container(info)
         return [], info
@@ -54,7 +64,8 @@ class SnapTokPlanPP(PostProcessor):
             return
 
         if self._container == 'mp4':
-            fitting = [f for f in videos if not _is_web(f, 'vcodec')]
+            # A damaged or watermarked MP4 is no replacement for a good video either.
+            fitting = [f for f in videos if not _is_web(f, 'vcodec') and _standing(f) == _standing(videos[-1])]
             # A silent MP4 is no replacement for a video that has sound.
             if fitting and (sounds or any(f.get('acodec') != 'none' for f in fitting)):
                 videos = fitting

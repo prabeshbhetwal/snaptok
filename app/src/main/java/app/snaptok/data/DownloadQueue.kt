@@ -40,13 +40,11 @@ class DownloadQueue(
         }
         validateOptions(options)
 
-        val key = dao.requestKeyFor(link.url, options)
+        val key = dao.requestKeyFor(link.url, options, ::isAvailable)
         val existing = dao.findRequest(key)
         if (existing != null) {
             if (existing.status == JobStatus.SAVED) {
-                val available = withContext(Dispatchers.IO) {
-                    existing.outputs().let { outputs -> outputs.isNotEmpty() && outputs.all { fileExists(it.uri) } }
-                }
+                val available = isAvailable(existing)
                 if (available && skipDuplicates()) return@withLock "Already saved"
                 if (available) {
                     // User disabled skipDuplicates: enqueue a distinct copy with a fresh requestKey suffix.
@@ -192,6 +190,10 @@ class DownloadQueue(
             }
             schedule(job.id)
         }
+    }
+
+    private suspend fun isAvailable(job: DownloadJob) = withContext(Dispatchers.IO) {
+        job.outputs().let { outputs -> outputs.isNotEmpty() && outputs.all { fileExists(it.uri) } }
     }
 
     private fun validateOptions(options: DownloadOptions) {

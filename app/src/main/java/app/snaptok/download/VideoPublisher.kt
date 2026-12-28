@@ -165,7 +165,7 @@ class GalleryPublisher(private val context: Context) : VideoPublisher {
         }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-            put(MediaStore.MediaColumns.TITLE, video.title)
+            put(MediaStore.MediaColumns.TITLE, video.fileTitle ?: video.title)
             put(MediaStore.MediaColumns.MIME_TYPE, video.mimeType)
             put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
