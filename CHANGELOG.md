@@ -7,11 +7,11 @@ Release notes in GitHub Releases and the in-app updater are generated from this 
 
 ### New
 - Instagram posts with several photos and videos are now saved whole, in their original order. You can still pick a single video.
-- An Instagram video download still waiting in the queue when you update saves the whole post, even if you had picked only its first item.
 - New "Best quality (MP4 or WebM)" format in Settings. New installs start with it. If you already use SnapTok, your format stays as it was: MP4, unless you changed it.
 
 ### Improved
 - Downloads now pick the highest resolution your quality limit and chosen format allow.
+- An Instagram video download still waiting in the queue when you update saves the whole post, even if you had picked only its first item.
 - If part of an Instagram post cannot be saved, SnapTok saves the rest and tells you which items are missing.
 - Your playlist setting now also applies to shared links, copied links, Floating Save, and pasted lists. You can also cancel while a playlist is being read.
 - Posts that mix photos and videos, or hold several videos, open as one album in the Library.
@@ -26,7 +26,7 @@ Release notes in GitHub Releases and the in-app updater are generated from this 
 - Retrying right after cancelling a download no longer mixes up the two attempts.
 - Pausing the Cookies Vault now also applies to downloads that are already waiting.
 - Sharing a second link while the first is still open no longer loses it.
-- The Floating Save button now shows the right symbol for saved, queued, and failed links, and no longer mistakes a comment for a Share button.
+- The Floating Save button now shows the right symbol for saved, queued, and failed links, and is much less likely to mistake a comment for a Share button.
 - Library dialogs stay open when you rotate the screen.
 
 ## [2.1.0] - 2026-12-12
