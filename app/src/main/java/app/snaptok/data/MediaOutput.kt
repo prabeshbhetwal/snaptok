@@ -22,6 +22,9 @@ data class MediaOutput(
     val place: ItemPlace? = null,
 )
 
+/** Subtitles can be saved and shared, but never opened as the media of an entry. */
+internal val MediaOutput.isMedia get() = listOf("image/", "video/", "audio/").any(mimeType::startsWith)
+
 internal fun fallbackMimeType(audioOnly: Boolean, container: String, audioFormat: String): String =
     if (audioOnly) {
         when (audioFormat.lowercase()) {

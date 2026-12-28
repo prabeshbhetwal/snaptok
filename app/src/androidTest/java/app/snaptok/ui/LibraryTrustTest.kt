@@ -190,6 +190,36 @@ class LibraryTrustTest {
         }
     }
 
+    @Test fun savedEntryLeftWithoutMediaIsNotPlayableButCanBeDeleted(): Unit = runBlocking {
+        val id = UUID.randomUUID().toString()
+        val title = "Subtitle only fixture"
+        val file = File(context.cacheDir, "subtitle-$id.srt").apply { writeText("1\n00:00:00,000 --> 00:00:01,000\nHello\n") }
+        var uri: String? = null
+        try {
+            uri = GalleryPublisher(context).publish(DownloadJob(id, "https://www.tiktok.com/@trusttest/video/999999999999999977"),
+                DownloadedVideo(file, "Fixture", subtitle = true))
+            container.dao.insert(DownloadJob(id, "https://www.tiktok.com/@trusttest/video/999999999999999977", title = title,
+                status = JobStatus.SAVED, requestKey = "trust-$id", mediaUri = null,
+                outputsJson = encodeOutputs(listOf(MediaOutput(uri, "application/x-subrip", "$title (SRT)")))))
+            launch { putExtra(EXTRA_DOWNLOAD_DETAILS_ID, id) }
+            assertShown(By.text("Download details"))
+            assertShown(By.text(title))
+            assertFalse(device.hasObject(By.desc("Play $title")))
+            find(By.desc("Video actions · $title")).click()
+            assertShown(By.text("Delete file…"))
+            assertFalse(device.hasObject(By.text("Trim / export audio")))
+            find(By.text("Delete file…")).click()
+            assertShown(By.text("Delete saved file?"))
+            find(By.text("Delete file")).click()
+            withTimeout(10_000) { while (container.dao.get(id) != null) delay(50) }
+            assertFalse("The subtitle was not deleted", opens(uri))
+        } finally {
+            deleteRow(id)
+            removePublished(uri)
+            file.delete()
+        }
+    }
+
     @Test fun failedResaveKeepsPhotosViewableAndOffersRetry(): Unit = runBlocking {
         assertEquals("1", device.executeShellCommand("getprop ro.kernel.qemu").trim())
         val id = UUID.randomUUID().toString()

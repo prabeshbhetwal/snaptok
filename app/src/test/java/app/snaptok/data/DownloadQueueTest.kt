@@ -205,6 +205,16 @@ class DownloadQueueTest {
         assertEquals(0, dao.get(id)!!.attempts)
         assertTrue(scheduler.replaced)
     }
+    @Test fun savedEntryLeftWithOnlySubtitlesCanBeQueuedAgain() = runBlocking {
+        queue.enqueue(URL)
+        val id = dao.incomplete().single().id
+        dao.saved(id, "Clip", "content://media/1")
+        val subtitle = encodeOutputs(listOf(MediaOutput("content://media/2", "application/x-subrip", "Clip (SRT)")))
+        dao.remainingOutputs(id, subtitle, null)
+        assertEquals("Saved file missing — downloading again", queue.enqueue(URL))
+        assertEquals(JobStatus.QUEUED, dao.get(id)!!.status)
+        assertEquals("The subtitle stays on record", subtitle, dao.get(id)!!.outputsJson)
+    }
     @Test fun capturesNetworkSizeAndMediaSelection() = runBlocking {
         queue.enqueue(URL,DownloadOptions(unmetered=true,charging=true,maxSizeMb=50,itemIndex=2,audioOnly=true))
         val job=dao.incomplete().single()

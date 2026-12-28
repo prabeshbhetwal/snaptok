@@ -233,8 +233,9 @@ class DownloadQueue(
         }
     }
 
+    /** An entry left with only subtitles, after its media was deleted, has nothing to open and can be downloaded again. */
     private suspend fun isAvailable(job: DownloadJob) = withContext(Dispatchers.IO) {
-        job.outputs().let { outputs -> outputs.isNotEmpty() && outputs.all { fileExists(it.uri) } }
+        job.outputs().let { outputs -> outputs.any { it.isMedia } && outputs.all { fileExists(it.uri) } }
     }
 
     private fun validateOptions(options: DownloadOptions) {

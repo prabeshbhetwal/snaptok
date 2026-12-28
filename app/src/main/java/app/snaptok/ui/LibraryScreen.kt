@@ -1119,7 +1119,7 @@ private fun MediaFirstGridCard(
                 onLongClick = onLongPress,
                 onClickLabel = when {
                     selectionMode -> if (selected) "Deselect ${job.title}" else "Select ${job.title}"
-                    saved -> "${if (album.isAlbum) album.openLabel else "Play"} ${job.title}"
+                    saved && job.mediaUri != null -> "${if (album.isAlbum) album.openLabel else "Play"} ${job.title}"
                     else -> "View ${job.title}"
                 },
             ),
@@ -1297,7 +1297,7 @@ private fun MediaFirstGridCard(
                         else media?.bytes?.let { add(Formatter.formatFileSize(context, it)) }
                     }
                     Text(
-                        metaParts.joinToString(" · ").ifBlank { if (saved) "Tap to open" else downloadStage(job) },
+                        metaParts.joinToString(" · ").ifBlank { if (saved && job.mediaUri != null) "Tap to open" else downloadStage(job) },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (job.status == JobStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
