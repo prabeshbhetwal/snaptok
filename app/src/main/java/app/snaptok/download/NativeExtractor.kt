@@ -12,7 +12,8 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 
-internal class NativeExtractorException(message: String) : IOException(message)
+/** [stdout] still holds the skip notices when a post was only partly downloaded. */
+internal class NativeExtractorException(message: String, val stdout: String = "") : IOException(message)
 
 /** The APK supplies executables through Android's native library directory. */
 internal class NativeExtractor(private val context: Context) {
@@ -255,7 +256,7 @@ internal class NativeExtractor(private val context: Context) {
             val result = process.waitFor()
             stdout.join()
             stderr.join()
-            if (result != 0) throw NativeExtractorException(stderr.failureText())
+            if (result != 0) throw NativeExtractorException(stderr.failureText(), stdout.text())
             return stdout.collect()
         } finally {
             // The native launcher terminates its process group, including FFmpeg and QuickJS.
@@ -312,6 +313,7 @@ internal class NativeExtractor(private val context: Context) {
             if (truncated) throw IOException("The download engine returned too much data.")
             return output.toString()
         }
+        fun text(): String = output.toString()
         fun failureText(): String = output.toString().ifBlank { "The download engine exited before returning media." }
         fun close() { runCatching { stream.close() } }
     }

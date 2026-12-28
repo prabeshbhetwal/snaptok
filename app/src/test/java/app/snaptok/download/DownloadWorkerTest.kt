@@ -210,6 +210,48 @@ class DownloadWorkerTest {
         assertEquals(2, saved.outputs().size)
         assertFalse(saved.outputs().any { it.uri == partial.uri })
     }
+    private fun incompleteEngine(cause: IOException) = object : DownloadEngine {
+        override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit) =
+            DownloadedVideo(File(directory, "one.jpg"), "Post", photo = true, sourceId = "Instagram:fixture",
+                extraOutputs = listOf(DownloadedVideo(File(directory, "three.mp4"), "3/3 · Post")),
+                incomplete = IncompletePost("2 of 3 items were saved. Missing: item 2.", cause))
+    }
+    private class CountingPublisher : VideoPublisher {
+        val published = mutableListOf<String>()
+        val removed = mutableListOf<String>()
+        override suspend fun publish(job: DownloadJob, video: DownloadedVideo) =
+            "content://media/external/file/${published.size + 1}".also { published += it }
+        override suspend fun remove(uri: String) { removed += uri }
+    }
+    @Test fun incompletePostKeepsItsItemsButIsNeverMarkedSaved() = runBlocking {
+        val gallery = CountingPublisher()
+        worker().execute(db.downloads(), incompleteEngine(PhotoPostException("Not provided")), gallery, false)
+        val partial = db.downloads().get(job.id)!!
+        assertEquals(JobStatus.FAILED, partial.status)
+        assertNull(partial.mediaUri)
+        assertEquals("2 of 3 items were saved. Missing: item 2.", partial.error)
+        assertEquals(gallery.published, partial.outputs().map { it.uri })
+        assertEquals(2, gallery.published.size)
+        assertTrue(gallery.removed.isEmpty())
+        assertEquals("Its files stay tracked", 0, db.downloads().removeFinished(job.id))
+    }
+    @Test fun incompletePostTriesAgainBeforeItSavesOnlySomeItems() = runBlocking {
+        val gallery = CountingPublisher()
+        val interrupted = incompleteEngine(IOException("Connection reset"))
+        repeat(2) {
+            assertEquals(ListenableWorker.Result.retry(), worker().execute(db.downloads(), interrupted, gallery, false))
+            assertEquals(JobStatus.RETRYING, db.downloads().get(job.id)!!.status)
+            assertTrue(gallery.published.isEmpty())
+        }
+        worker().execute(db.downloads(), interrupted, gallery, false)
+        assertEquals(JobStatus.FAILED, db.downloads().get(job.id)!!.status)
+        assertEquals(2, db.downloads().get(job.id)!!.outputs().size)
+
+        assertEquals(1, db.downloads().reset(job.id))
+        worker().execute(db.downloads(), photoEngine(), gallery, false)
+        assertEquals(JobStatus.SAVED, db.downloads().get(job.id)!!.status)
+        assertEquals("A later complete save replaces the partial files", gallery.published.take(2), gallery.removed)
+    }
     @Test fun receiptFailureNeverRollsBackReusedSavedAlias() = runBlocking {
         val fixture = File.createTempFile("saved-alias-", ".mp4", context.cacheDir).apply { writeText("fixture") }
         try {

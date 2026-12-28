@@ -112,6 +112,10 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 throw IOException("Download timed out", error)
             }
             currentCoroutineContext().ensureActive()
+            video.incomplete?.let { post ->
+                // Try again for the missing items first. Publish the rest only once no attempt is left.
+                if (FailurePolicy.shouldRetry(FailurePolicy.classify(post.cause, engine.isStale()), attempt - 1)) throw post.cause
+            }
             if (dao.saving(jobId) == 0) return Result.success()
             if (foreground) container.notifications.saving(jobId)
             // Finish publication or rollback even if WorkManager cancels during the copy.
@@ -131,7 +135,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                         }
                         val assets = listOf(video.copy(extraOutputs = emptyList())) + video.extraOutputs
                         val skipDupes = container.preferences.snapshot().skipDuplicates
-                        val duplicateCandidates = if (!skipDupes || video.sourceId.isBlank()) {
+                        val duplicateCandidates = if (!skipDupes || video.sourceId.isBlank() || video.incomplete != null) {
                             emptyList()
                         } else {
                             dao.savedBySourceId(jobId, video.sourceId)
@@ -166,6 +170,12 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                                     dao.outputs(jobId, encodeOutputs(published))
                                 }
                             }
+                        }
+                        video.incomplete?.let { post ->
+                            // The saved items stay tracked as partial files, so this post can never pass for Saved.
+                            dao.failed(jobId, JobStatus.FAILED, post.message)
+                            if (foreground) runCatching { container.notifications.failed(jobId, post.message) }
+                            return@withLock
                         }
                         val uri = outputs.first().uri
                         val sub = MediaNaming.subfolder(job, video)

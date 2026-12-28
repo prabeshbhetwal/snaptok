@@ -11,16 +11,18 @@ internal class MediaVerificationException(message: String, cause: Throwable? = n
 internal fun clearPreviousNativeOutput(directory: File) {
     val files = directory.listFiles() ?: throw IOException("Could not read the download folder")
     for (file in files) {
-        val suffix = file.name.substringAfter("video.", "")
-        val finishedMedia = file.name.startsWith("video.") && suffix.isNotEmpty() && '.' !in suffix && suffix !in resumableSuffixes
-        val sidecarSubtitle = file.name.startsWith("video.") && file.extension.lowercase() in subtitleSuffixes
+        val suffix = nativeOutputName.matchEntire(file.name)?.groupValues?.get(1) ?: continue
+        val finishedMedia = '.' !in suffix && suffix !in resumableSuffixes
+        val sidecarSubtitle = file.extension.lowercase() in subtitleSuffixes
         // Keep split streams and partial fragments for yt-dlp to resume.
-        if ((finishedMedia || sidecarSubtitle || file.name == "video.info.json") && file.isFile && !file.delete()) {
+        if ((finishedMedia || sidecarSubtitle || suffix == "info.json") && file.isFile && !file.delete()) {
             throw IOException("Could not clear a previous download attempt")
         }
     }
 }
 
+/** A single video, or one numbered item of a post. */
+private val nativeOutputName = Regex("video(?:-[0-9]{3,})?\\.(.+)")
 private val resumableSuffixes = setOf("part", "ytdl")
 private val subtitleSuffixes = setOf("srt", "vtt")
 

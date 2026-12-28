@@ -58,6 +58,110 @@ class MediaPipelineTest {
         assertEquals("with-sound", selected.getString("format_id"))
         verifyNativeOutput(File(root, "video.mp4"), false, 10_000_000, selected, stdout)
     }
+
+    @Test fun nativeDownloadKeepsVp9AndOpusInAPlayableWebm() = withVerificationFixtures { root ->
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val info = post("fixture", listOf(
+            format("mp4", "video-only.mp4", root, 320, 240, "avc1.42001E"),
+            format("m4a", "audio-only.m4a", root, audio = "mp4a.40.2"),
+            format("vp9", "video-only-vp9.webm", root, 640, 480, "vp9"),
+            format("opus", "audio-only-opus.webm", root, audio = "opus"),
+        ))
+        val metadata = File(root, "source.json").apply { writeText(info.toString()) }
+        val job = DownloadJob(UUID.randomUUID().toString(), "fixture")
+        val stdout = NativeExtractor(context).execute(
+            nativeDownloadOptions(job, root) + listOf("--enable-file-urls", "--load-info-json", metadata.absolutePath))
+        val selected = JSONObject(File(root, "video.info.json").readText())
+        assertEquals("vp9+opus", selected.getString("format_id"))
+        val output = resolveDownloadedMediaFile(root, job)
+        assertEquals("video.webm", output.name)
+        verifyNativeOutput(output, false, 10_000_000, selected, stdout)
+        MediaMetadataRetriever().use { media ->
+            media.setDataSource(output.absolutePath)
+            assertEquals("yes", media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO))
+            assertEquals("480", media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT))
+            requireNotNull(media.getFrameAtTime(0)).recycle()
+        }
+        val uri = Uri.parse(runBlocking { GalleryPublisher(context).publish(job, DownloadedVideo(output, "WebM fixture")) })
+        try {
+            assertEquals("video/webm", context.contentResolver.getType(uri))
+        } finally { context.contentResolver.delete(uri, null, null) }
+    }
+
+    @Test fun formatChoiceComparesResolutionThenContainerThenCodec() = withVerificationFixtures { root ->
+        val extractor = NativeExtractor(InstrumentationRegistry.getInstrumentation().targetContext)
+        fun youtube(vararg extra: JSONObject) = listOf(
+            format("m4a", "a.m4a", audio = "mp4a.40.2"), format("opus", "a.webm", audio = "opus"),
+            format("h264-1080", "v.mp4", null, 1920, 1080, "avc1.640028"),
+            format("vp9-1080", "v.webm", null, 1920, 1080, "vp9"),
+            format("av1-1080", "v.mp4", null, 1920, 1080, "av01.0.08M.08"),
+        ) + extra
+        val vp9 = format("vp9-2160", "v.webm", null, 3840, 2160, "vp9")
+        val av1Webm = format("av1-2160", "v.webm", null, 3840, 2160, "av01.0.12M.08")
+        val av1Mp4 = format("av1-2160", "v.mp4", null, 3840, 2160, "av01.0.12M.08")
+        val portrait = format("vp9-portrait", "v.webm", null, 2160, 3840, "vp9")
+        val cases = listOf(
+            Triple(youtube(vp9), 0, "vp9-2160+opus webm"),
+            Triple(youtube(vp9), 2160, "vp9-2160+opus webm"),
+            Triple(youtube(vp9), 1080, "h264-1080+m4a mp4"),
+            Triple(youtube(av1Webm), 0, "av1-2160+opus webm"),
+            Triple(youtube(vp9, av1Mp4), 2160, "av1-2160+m4a mp4"),
+            Triple(youtube(portrait), 2160, "vp9-portrait+opus webm"),
+            Triple(youtube(), 2160, "h264-1080+m4a mp4"),
+            Triple(listOf(format("h265", "v.mp4", null, 1080, 1920, "h265", "aac"), format("h264", "v.mp4", null, 1080, 1920, "h264", "aac")), 0, "h264 mp4"),
+        )
+        for ((formats, height, expected) in cases) {
+            val metadata = File(root, "source.json").apply { writeText(post("fixture", formats).toString()) }
+            val chosen = extractor.execute(nativeDownloadOptions(DownloadJob("fixture", "fixture", qualityHeight = height), root) +
+                listOf("--simulate", "--print", "%(format_id)s %(ext)s", "--load-info-json", metadata.absolutePath))
+            assertEquals("$expected at $height", expected, chosen.trim())
+        }
+    }
+
+    @Test fun nativeCarouselSavesEveryItemInOrderAndReportsAFailedOne() = withVerificationFixtures { root ->
+        val extractor = NativeExtractor(InstrumentationRegistry.getInstrumentation().targetContext)
+        val job = DownloadJob("fixture", "https://www.instagram.com/p/Fixture/")
+        val late = File(root, "late.mp4")
+        fun video(id: String, file: String) =
+            post(id, listOf(format("0", file, root, 320, 240, "avc1", "aac"))).put("duration", 2.0)
+        fun photo(id: String) = post(id, emptyList()).put("thumbnails", JSONArray()
+            .put(JSONObject().put("url", "https://scontent.cdninstagram.com/v/$id.jpg").put("width", 1080).put("height", 1350)))
+        val playlist = post("Fixture", emptyList()).put("_type", "playlist").put("entries", JSONArray()
+            .put(photo("one")).put(video("two", "sample-av.mp4")).put(video("three", late.name)).put(photo("four")))
+        val metadata = File(root, "source.json").apply { writeText(playlist.toString()) }
+        fun download(): DownloadedVideo {
+            clearPreviousNativeOutput(root)
+            val failure = assertThrows("Photos always end the native run with an error", NativeExtractorException::class.java) {
+                extractor.execute(nativeDownloadOptions(job, root) +
+                    listOf("--enable-file-urls", "--no-clean-info-json", "--load-info-json", metadata.absolutePath))
+            }
+            return collectCarousel(requireNotNull(readCarousel(root)), failure.stdout, failure.message.orEmpty(),
+                savePhoto = { File(root, "photo-${it.number}.jpg") },
+                verifyVideo = { file, details -> verifyNativeOutput(file, false, 10_000_000, details, "") })
+        }
+        fun DownloadedVideo.files() = (listOf(this) + extraOutputs).map { it.file.name }
+
+        val partial = download()
+        assertEquals(listOf("photo-1.jpg", "video-002.mp4", "photo-4.jpg"), partial.files())
+        val incomplete = requireNotNull(partial.incomplete)
+        assertTrue(incomplete.message, incomplete.message.startsWith("3 of 4 items were saved. Missing: item 3. "))
+
+        File(root, "sample-av.mp4").copyTo(late)
+        val complete = download()
+        assertEquals(listOf("photo-1.jpg", "video-002.mp4", "video-003.mp4", "photo-4.jpg"), complete.files())
+        assertNull(complete.incomplete)
+    }
+
+    private fun post(id: String, formats: List<JSONObject>) = JSONObject().put("id", id).put("title", "Fixture post")
+        .put("extractor", "generic").put("extractor_key", "Generic").put("formats", JSONArray(formats))
+
+    /** Without a [root] the format only takes part in the choice and is never downloaded. */
+    private fun format(id: String, file: String, root: File? = null, width: Int = 0, height: Int = 0,
+                       video: String = "none", audio: String = "none") = JSONObject()
+        .put("format_id", id).put("ext", file.substringAfterLast('.')).put("vcodec", video).put("acodec", audio)
+        .put("url", root?.let { File(it, file).toURI().toString() } ?: "https://media.invalid/$file")
+        .apply { if (height > 0) put("width", width).put("height", height) }
+
     @Test fun exportAudioAndTrimPreserveOriginal() = runBlocking {
         val instrument = InstrumentationRegistry.getInstrumentation(); val context = instrument.targetContext
         val input = File(context.cacheDir,"edit-source.mp4")
@@ -145,7 +249,7 @@ class MediaPipelineTest {
         val instrument = InstrumentationRegistry.getInstrumentation()
         val root = File(instrument.targetContext.cacheDir, "verify-output-${UUID.randomUUID()}").apply { check(mkdirs()) }
         try {
-            listOf("video-only.mp4", "audio-only.m4a", "sample-av.mp4").forEach { name ->
+            listOf("video-only.mp4", "audio-only.m4a", "sample-av.mp4", "video-only-vp9.webm", "audio-only-opus.webm").forEach { name ->
                 instrument.context.assets.open(name).use { input -> File(root, name).outputStream().use { input.copyTo(it) } }
             }
             block(root)

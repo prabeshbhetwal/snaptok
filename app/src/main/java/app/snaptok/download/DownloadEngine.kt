@@ -44,6 +44,8 @@ data class DownloadedVideo(
     val extraOutputs: List<DownloadedVideo> = emptyList(),
     val subtitle: Boolean = false,
     val verified: Boolean = false,
+    /** Set when the post has items that are not among these outputs. Such a download must never be marked Saved. */
+    val incomplete: IncompletePost? = null,
 ) {
     val mimeType: String
         get() = when {
@@ -111,7 +113,18 @@ class YtDlpEngine(
                 return@withDownloadPermit it
             }
             try {
-                downloadStandard(job, directory, progress)
+                downloadStandard(photoDownloader, job, directory, progress)
+            } catch (photos: PhotoOnlyPostException) {
+                withTimeout(PHOTO_TIMEOUT_MS) {
+                    val embedded = try {
+                        InstagramPhotoPost.load(job.url)
+                    } catch (_: IOException) {
+                        currentCoroutineContext().ensureActive()
+                        null
+                    }
+                    val post = embedded?.takeIf { it.images.size == photos.post.images.size } ?: photos.post
+                    photoDownloader.downloadAlbum(job, post, directory, PhotoSource.INSTAGRAM, progress)
+                }
             } catch (error: NativeExtractorException) {
                 currentCoroutineContext().ensureActive()
                 nativeTikTokPhotoAliasId(job, error.message)?.let { id ->
@@ -140,7 +153,12 @@ class YtDlpEngine(
         album?.let { downloader.downloadAlbum(job, it, directory, source, progress) }
     }
 
-    private suspend fun downloadStandard(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo =
+    private suspend fun downloadStandard(
+        photoDownloader: PhotoDownloader,
+        job: DownloadJob,
+        directory: File,
+        progress: (Int) -> Unit,
+    ): DownloadedVideo =
         withTimeout(60 * 60 * 1000L) {
             val vault = cookieVault
             val runWithCookie: suspend (File?) -> DownloadedVideo = { cookieFile ->
@@ -152,11 +170,28 @@ class YtDlpEngine(
                     check(directory.isDirectory || directory.mkdirs()) { "Could not create download folder" }
                     clearPreviousNativeOutput(directory)
                     val request = nativeDownloadOptions(job, directory, cookieFile) + listOf("--", job.url)
-                    val output = extractor.execute(request, progress)
+                    val maxBytes = job.maxSizeMb.toLong() * 1024 * 1024
+                    var failure: NativeExtractorException? = null
+                    val output = try {
+                        extractor.execute(request, progress)
+                    } catch (error: NativeExtractorException) {
+                        // A post with photos always ends in an error, even after all its videos were saved.
+                        if (!savesWholePost(job)) throw error
+                        failure = error
+                        error.stdout
+                    }
+                    if (savesWholePost(job)) readCarousel(directory)?.let { items ->
+                        return@runInterruptible collectCarousel(
+                            items, output, failure?.message.orEmpty(),
+                            savePhoto = { photoDownloader.downloadPhoto(it.photoUrls, directory, it.number, maxBytes, PhotoSource.INSTAGRAM) },
+                            verifyVideo = { file, metadata -> verifyNativeOutput(file, false, maxBytes, metadata, "") },
+                        )
+                    }
+                    failure?.let { throw it }
                     val file = resolveDownloadedMediaFile(directory, job)
                     val info = File(directory, "video.info.json")
                     val metadata = runCatching { JSONObject(info.readText()) }.getOrNull()
-                    verifyNativeOutput(file, job.audioOnly, job.maxSizeMb.toLong() * 1024 * 1024, metadata, output)
+                    verifyNativeOutput(file, job.audioOnly, maxBytes, metadata, output)
                     val title = metadata?.optString("title")?.takeUnless { it == "null" }?.take(160).orEmpty().ifBlank { "Video" }
                     val creator = metadata?.optString("uploader")?.takeUnless { it == "null" }.orEmpty().take(200)
                     val caption = metadata?.optString("description")?.takeUnless { it == "null" }.orEmpty().take(4000)
@@ -208,6 +243,7 @@ class YtDlpEngine(
     suspend fun inspect(url: String, playlistCap: Int = 50, useCookies: Boolean = false): AvailableQualities =
         inspectMutex.withLock {
             val isPlaylist = VideoLink.isPlaylistUrl(url)
+            val wholePost = InstagramPhotoPost.isSource(url)
             val boundedCap = playlistCap.coerceIn(1, 100)
             val runInspect: (File?) -> AvailableQualities = { cookieFile ->
                 PublicNetworkGuard.requirePublicUrl(url)
@@ -222,6 +258,8 @@ class YtDlpEngine(
                         add("--no-playlist")
                         addAll(listOf("--playlist-end", boundedCap.toString()))
                     }
+                    // Photos in a mixed post have no formats and would otherwise fail the whole check.
+                    if (wholePost) add("--ignore-no-formats-error")
                     addAll(listOf("--socket-timeout", "20", "--retries", "1"))
                     cookieFile?.let { addAll(listOf("--cookies", it.absolutePath)) }
                     addAll(listOf("--", url))
@@ -247,8 +285,10 @@ class YtDlpEngine(
                         isPlaylist = true,
                     )
                 } else {
-                    val video = entries?.optJSONObject(0) ?: info
+                    val posts = (0 until (entries?.length() ?: 0)).mapNotNull { entries?.optJSONObject(it) }
+                    val video = posts.firstOrNull { (it.optJSONArray("formats")?.length() ?: 0) > 0 } ?: posts.firstOrNull() ?: info
                     val formats = video.optJSONArray("formats")
+                    if (wholePost && (formats?.length() ?: 0) == 0) throw NativeExtractorException("No video formats found!")
                     val available = (0 until (formats?.length() ?: 0)).map { index ->
                         val format = formats!!.getJSONObject(index)
                         VideoQuality.format(
@@ -259,7 +299,8 @@ class YtDlpEngine(
                             format.optString("acodec").takeIf { it.isNotBlank() && it != "null" },
                         )
                     }
-                    val choices = if (entries == null) {
+                    // The items of an Instagram post are saved together, so there is nothing to pick.
+                    val choices = if (entries == null || wholePost) {
                         listOf(MediaChoice(1, video.optString("title", "Video"), url))
                     } else {
                         (0 until entries.length()).mapNotNull { i ->
@@ -382,8 +423,9 @@ private fun resolvePlaylistEntryUrl(parentUrl: String, entry: JSONObject): Strin
 internal fun resolveDownloadedMediaFile(directory: File, job: DownloadJob): File {
     val preferred = when {
         job.audioOnly && job.audioFormat == "m4a" -> File(directory, "video.m4a")
-        !job.audioOnly -> File(directory, "video.${if (job.container == "mkv") "mkv" else "mp4"}")
-        else -> null
+        job.audioOnly -> null
+        job.container == "mkv" -> File(directory, "video.mkv")
+        else -> File(directory, "video.webm").takeIf(File::isFile) ?: File(directory, "video.mp4")
     }
     if (preferred != null && preferred.isFile) return preferred
 
@@ -405,7 +447,10 @@ internal fun nativeDownloadOptions(job: DownloadJob, directory: File, cookieFile
         }
     }
     // SnapTok-enforced security and media contracts follow optional user flags so they cannot be overridden.
-    addAll(listOf("--no-playlist", "--match-filter", "!is_live", "--playlist-items", job.itemIndex.toString()))
+    val wholePost = savesWholePost(job)
+    addAll(listOf("--no-playlist", "--match-filter", "!is_live", "--playlist-items", if (wholePost) "1:" else job.itemIndex.toString()))
+    // Record the photos of a mixed post, and let one failed item leave the others intact.
+    if (wholePost) addAll(listOf("--ignore-no-formats-error", "--no-abort-on-error"))
     addAll(listOf("--no-mtime", "--newline", "--abort-on-unavailable-fragments", "--downloader", "native", "--max-filesize", "${job.maxSizeMb}M"))
     addAll(listOf("--write-info-json", "--no-write-playlist-metafiles"))
     if (job.audioOnly) {
@@ -415,8 +460,9 @@ internal fun nativeDownloadOptions(job: DownloadJob, directory: File, cookieFile
             addAll(listOf("-f", "bestaudio/best", "--extract-audio", "--audio-format", "m4a"))
         }
     } else {
-        val targetContainer = if (job.container == "mkv") "mkv" else "mp4"
-        addAll(listOf("-f", VideoQuality.selector(), "--merge-output-format", targetContainer, "--remux-video", targetContainer))
+        // MP4 is the default, but VP9 and Opus belong in WebM. Android documents no MP4 support for VP9.
+        val (merged, remuxed) = if (job.container == "mkv") "mkv" to "mkv" else "webm/mp4" to "webm>webm/mp4"
+        addAll(listOf("-f", VideoQuality.selector(job.qualityHeight), "--merge-output-format", merged, "--remux-video", remuxed))
     }
     if (job.embedMetadata) {
         add("--embed-metadata")
@@ -424,9 +470,14 @@ internal fun nativeDownloadOptions(job: DownloadJob, directory: File, cookieFile
     if (job.downloadSubtitles && !job.audioOnly) {
         addAll(listOf("--write-subs", "--write-auto-subs", "--sub-langs", "en.*,en", "--sub-format", "srt/vtt"))
     }
-    VideoQuality.sort(job.qualityHeight)?.let { addAll(listOf("-S", it)) }
+    when {
+        !job.audioOnly -> addAll(listOf("-S", VideoQuality.sort(job.qualityHeight)))
+        job.qualityHeight > 0 -> addAll(listOf("-S", "res:${job.qualityHeight}"))
+    }
     cookieFile?.let { addAll(listOf("--cookies", it.absolutePath)) }
-    addAll(listOf("-o", File(directory, "video.%(ext)s").absolutePath))
+    // A post with several items gets video-001, video-002 and so on. A single video keeps its plain name.
+    val stem = if (wholePost) "video%(playlist_index&-{:03d}|)s" else "video"
+    addAll(listOf("-o", File(directory, "$stem.%(ext)s").absolutePath))
 }
 
 private val providerError = Regex("ERROR: \\[([A-Za-z]+)\\] ([A-Za-z0-9_-]+): (.+)", RegexOption.IGNORE_CASE)

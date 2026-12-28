@@ -198,15 +198,7 @@ class PhotoDownloader internal constructor(
         var used = 0L
         val images = post.images.mapIndexed { index, candidates ->
             currentCoroutineContext().ensureActive()
-            val part = File(directory, "photo-${(index + 1).toString().padStart(3, '0')}.image")
-            val image = photoIo {
-                val extension = fetch(candidates, part, minOf(40L * 1024 * 1024, maximum - used), source) { verifyPhoto(it, index + 1) }
-                val typed = File(directory, "${part.nameWithoutExtension}.$extension")
-                try {
-                    if (!part.renameTo(typed)) throw IOException("Could not stage the downloaded image.")
-                    typed
-                } finally { part.delete() }
-            }
+            val image = photoIo { downloadPhoto(candidates, directory, index + 1, maximum - used, source) }
             used += image.length()
             progress(5 + ((index + 1) * 65 / post.images.size))
             image
@@ -246,6 +238,17 @@ class PhotoDownloader internal constructor(
         return outputs.first().copy(title = "${images.size} photos${if (slideshow != null) " · Slideshow" else ""} · ${post.title}", extraOutputs = outputs.drop(1))
     }
 
+    /** Blocking, so call it from an interruptible IO block. */
+    internal fun downloadPhoto(candidates: List<String>, directory: File, number: Int, limit: Long, source: PhotoSource): File {
+        val part = File(directory, "photo-${number.toString().padStart(3, '0')}.image")
+        val extension = fetch(candidates, part, minOf(40L * 1024 * 1024, limit), source) { verifyPhoto(it, number) }
+        val typed = File(directory, "${part.nameWithoutExtension}.$extension")
+        try {
+            if (!part.renameTo(typed)) throw IOException("Could not stage the downloaded image.")
+            return typed
+        } finally { part.delete() }
+    }
+
     private fun <T> fetch(urls: List<String>, file: File, limit: Long, source: PhotoSource, verify: (File) -> T): T {
         if (limit <= 0) throw PhotoPostException(PHOTO_SIZE_LIMIT)
         var failure: IOException? = null
@@ -283,7 +286,7 @@ class PhotoDownloader internal constructor(
     }
 
     private fun verifyPhoto(file: File, number: Int): String {
-        val failed = "Image $number did not pass validation. The album was not saved."
+        val failed = "Image $number did not pass validation."
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth.toLong() * bounds.outHeight > 80_000_000) {
