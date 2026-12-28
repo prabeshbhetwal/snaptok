@@ -4,8 +4,13 @@ on:
   pull_request:
     branches: [master]
     types: [opened, synchronize, reopened, ready_for_review]
+    paths-ignore: &docs-only
+      - '**.md'
+      - 'docs/**'
+      - 'ios/**'
   push:
     branches: [master]
+    paths-ignore: *docs-only
   workflow_dispatch:
 
 permissions:
@@ -16,11 +21,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  android:
-    # Owner requested local-only CI. A skipped job is not executed validation.
-    if: ${{ false }}
+  build:
+    name: Unit tests, lint and assembly
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 75
+    outputs:
+      native-key: ${{ steps.native-key.outputs.value }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -32,12 +38,115 @@ jobs:
           java-version: '17'
       - name: Install Android build tools
         run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+
+      # The APK needs CPython, FFmpeg and QuickJS built from source (docs/android-native-source.md).
+      # They are not in Git, so build them once and cache them until a build input changes.
+      - name: Name the native runtime cache
+        id: native-key
+        run: echo "value=native-${{ runner.os }}-${{ hashFiles('scripts/build-android-native-components.sh', 'scripts/build-android-python.sh', 'scripts/native/**') }}" >> "$GITHUB_OUTPUT"
+      - name: Restore native components
+        id: native
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: work/native-build
+          key: ${{ steps.native-key.outputs.value }}
+      - name: Set up the CPython build host
+        id: host-python
+        if: steps.native.outputs.cache-hit != 'true'
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14.10'
+      - name: Build native components
+        if: steps.native.outputs.cache-hit != 'true'
+        env:
+          SNAPTOK_BUILD_PYTHON: ${{ steps.host-python.outputs.python-path }}
+        run: |
+          sdkmanager 'ndk;27.3.13750724'
+          mkdir -p work/native-build/media work/native-build/python
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            bash scripts/build-android-native-components.sh "$ANDROID_HOME/ndk/27.3.13750724" "work/native-build/media/$abi" "$abi"
+            bash scripts/build-android-python.sh "$ANDROID_HOME" "work/native-build/python/$abi" "$abi"
+          done
+      - name: Save native components
+        if: steps.native.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: work/native-build
+          key: ${{ steps.native-key.outputs.value }}
+      - name: Assemble the native runtime
+        run: sh scripts/assemble-android-runtime.sh work/native-build/media work/native-build/python work/native-runtime
+
+      # build-local.sh keeps Gradle's home in work/gradle-home, which setup-java's cache does not cover.
+      - name: Cache Gradle
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            work/gradle-home/caches
+            work/gradle-home/wrapper
+            !work/gradle-home/caches/**/*.lock
+            !work/gradle-home/caches/**/gc.properties
+          key: gradle-build-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle.properties', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-build-${{ runner.os }}-
       - name: Unit tests, lint and Preview assembly
         run: |
           sh scripts/build-local.sh :app:testDebugUnitTest :app:lintPreview :app:assemblePreview :app:assembleDebugAndroidTest \
-            --no-daemon --no-parallel --max-workers=1 \
-            -Dorg.gradle.jvmargs='-Xmx1g -XX:+UseSerialGC' \
+            --no-daemon --no-parallel --max-workers=4 \
+            -Dorg.gradle.jvmargs='-Xmx4g -Dfile.encoding=UTF-8' \
             -Pkotlin.compiler.execution.strategy=in-process
+      - name: Locate build reports
+        if: always()
+        id: reports
+        run: |
+          if [ -f work/build-directory.txt ]; then
+            echo "path=$(cat work/build-directory.txt)" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Save reports
+        if: always() && steps.reports.outputs.path != ''
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: android-build-reports-${{ github.event.pull_request.head.sha || github.sha }}
+          path: |
+            ${{ steps.reports.outputs.path }}/reports/
+            ${{ steps.reports.outputs.path }}/test-results/
+          retention-days: 7
+          if-no-files-found: warn
+
+  emulator:
+    name: Offline emulator tests
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android build tools
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Restore native components
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: work/native-build
+          key: ${{ needs.build.outputs.native-key }}
+          fail-on-cache-miss: true
+      - name: Assemble the native runtime
+        run: sh scripts/assemble-android-runtime.sh work/native-build/media work/native-build/python work/native-runtime
+      - name: Cache Gradle
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            work/gradle-home/caches
+            work/gradle-home/wrapper
+            !work/gradle-home/caches/**/*.lock
+            !work/gradle-home/caches/**/gc.properties
+          key: gradle-emulator-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle.properties', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-emulator-${{ runner.os }}-
+            gradle-build-${{ runner.os }}-
       - name: Enable emulator acceleration
         run: |
           sudo tee /etc/udev/rules.d/99-kvm4all.rules <<'EOF'
@@ -68,10 +177,9 @@ jobs:
         if: always() && steps.reports.outputs.path != ''
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: android-reports-${{ github.event.pull_request.head.sha || github.sha }}
+          name: android-emulator-reports-${{ github.event.pull_request.head.sha || github.sha }}
           path: |
             ${{ steps.reports.outputs.path }}/reports/
-            ${{ steps.reports.outputs.path }}/test-results/
             ${{ steps.reports.outputs.path }}/outputs/androidTest-results/
           retention-days: 7
           if-no-files-found: warn
