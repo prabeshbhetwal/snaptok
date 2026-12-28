@@ -5,6 +5,9 @@ import android.os.Build
 import android.os.Process
 import app.snaptok.BuildConfig
 import app.snaptok.security.PublicNetworkGuard
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -24,17 +27,25 @@ internal class NativeExtractor(private val context: Context) {
     private val ffmpeg by lazy { File(nativeDirectory, "libffmpeg.so") }
     private var runtimeReady = false
     private var lastCaFingerprint: String? = null
+    private val healthChanges = MutableStateFlow(0)
+    val healthRevision = healthChanges.asStateFlow()
 
     fun execute(arguments: List<String>, progress: (Int) -> Unit = {}): String {
         prepare()
         return run(extractor, arguments, progress)
     }
 
-    fun update(): String {
-        prepare()
-        return EngineRelease(EngineSignature.upstream(context)).update(extractor) { staged ->
+    fun update(): String = try {
+        try {
+            prepare()
+        } catch (error: IOException) {
+            throw EnginePreparationException(error)
+        }
+        EngineRelease(EngineSignature.upstream(context)).update(extractor) { staged ->
             run(staged, listOf("--version"))
         }
+    } finally {
+        healthChanges.update { it + 1 }
     }
 
     fun version(): String = BundledExtractor.readVersion(extractor) ?: BundledExtractor.VERSION
@@ -50,6 +61,7 @@ internal class NativeExtractor(private val context: Context) {
             ensurePythonNetworkGuard()
             BundledExtractor.install(context, extractor)
             runtimeReady = true
+            healthChanges.update { it + 1 }
         }
         refreshSystemCaBundleIfNeeded()
     }
