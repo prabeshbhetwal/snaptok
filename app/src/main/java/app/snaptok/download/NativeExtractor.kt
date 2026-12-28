@@ -16,7 +16,7 @@ import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 
 /** [stdout] still holds the skip notices when a post was only partly downloaded. */
-internal class NativeExtractorException(message: String, val stdout: String = "") : IOException(message)
+internal open class NativeExtractorException(message: String, val stdout: String = "") : IOException(message)
 
 /** Runs a made-up post through both plugins. Only the marked lines count, so other output does not matter. */
 internal object PluginCheck {

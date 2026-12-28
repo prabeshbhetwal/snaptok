@@ -237,5 +237,6 @@ private fun missingVideo(item: CarouselItem, stdout: String, stderr: String, coo
     val errors = stderr.lineSequence()
         .filter { it.trimStart().startsWith("ERROR:", ignoreCase = true) && "No video formats found!" !in it }
         .joinToString("\n")
-    return NativeExtractorException(errors.ifBlank { "The download engine exited before returning media." })
+    val failure = NativeExtractorException(errors.ifBlank { "The download engine exited before returning media." })
+    return if (cookiesPaused) CookiesPausedException(failure) else failure
 }

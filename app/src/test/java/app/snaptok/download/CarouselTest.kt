@@ -159,6 +159,7 @@ class CarouselTest {
     @Test fun pausedCookiesExplainAWithheldItemButNotAFailedTransfer() {
         val reason = "Cookies Vault is paused"
         assertTrue(reason in collect("vw", cookiesPaused = true).incomplete!!.message)
+        assertTrue(reason in collect("vx", stderr = "ERROR: [Instagram] item2: You need to log in", cookiesPaused = true).incomplete!!.message)
         assertFalse(reason in collect("vw").incomplete!!.message)
         assertFalse(reason in collect("vx", stderr = "ERROR: HTTP Error 503: Service Unavailable", cookiesPaused = true).incomplete!!.message)
     }

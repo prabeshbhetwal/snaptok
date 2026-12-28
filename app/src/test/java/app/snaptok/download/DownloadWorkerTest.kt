@@ -177,6 +177,7 @@ class DownloadWorkerTest {
         assertEquals(JobStatus.FAILED, failed.status)
         assertEquals(listOf(uri), failed.outputs().map { it.uri })
         assertTrue(failed.error!!.contains("Delete partial files"))
+        assertEquals(failed.outputs(), failed.unfinishedOutputs())
         assertEquals(0, db.downloads().removeFinished(job.id))
         try {
             StorageManager(context, db.downloads(), failPublisher).delete(failed)
@@ -188,7 +189,7 @@ class DownloadWorkerTest {
         assertEquals(listOf(uri), removed)
         assertNull(db.downloads().get(job.id))
     }
-    @Test fun retryCleansTrackedPartialOutputBeforePublishingAgain() = runBlocking {
+    @Test fun retryRemovesTrackedPartialOutputOnlyAfterTheReplacementIsSaved() = runBlocking {
         val partial = MediaOutput("content://media/external/images/media/old", "image/jpeg", "Old partial")
         db.downloads().outputs(job.id, encodeOutputs(listOf(partial)))
         db.downloads().failed(job.id, JobStatus.FAILED, "Cleanup needed")
@@ -199,16 +200,20 @@ class DownloadWorkerTest {
         val removed = mutableListOf<String>()
         val retryPublisher = object : VideoPublisher {
             override suspend fun publish(job: DownloadJob, video: DownloadedVideo): String {
-                assertEquals(listOf(partial.uri), removed)
+                assertTrue("Existing files must outlive publication", removed.isEmpty())
                 return "content://media/external/images/media/${job.id}"
             }
-            override suspend fun remove(uri: String) { removed += uri }
+            override suspend fun remove(uri: String) {
+                assertEquals(JobStatus.SAVED, db.downloads().get(this@DownloadWorkerTest.job.id)!!.status)
+                removed += uri
+            }
         }
         worker().execute(db.downloads(), photoEngine(), retryPublisher, false)
         val saved = db.downloads().get(job.id)!!
         assertEquals(JobStatus.SAVED, saved.status)
         assertEquals(2, saved.outputs().size)
         assertFalse(saved.outputs().any { it.uri == partial.uri })
+        assertEquals(listOf(partial.uri), removed)
     }
     private fun incompleteEngine(cause: IOException) = object : DownloadEngine {
         override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit) =
@@ -231,6 +236,7 @@ class DownloadWorkerTest {
         assertNull(partial.mediaUri)
         assertEquals("2 of 3 items were saved. Missing: item 2.", partial.error)
         assertEquals(gallery.published, partial.outputs().map { it.uri })
+        assertEquals("Only these may be offered as partial files", partial.outputs(), partial.unfinishedOutputs())
         assertEquals(2, gallery.published.size)
         assertTrue(gallery.removed.isEmpty())
         assertEquals("Its files stay tracked", 0, db.downloads().removeFinished(job.id))
@@ -260,6 +266,7 @@ class DownloadWorkerTest {
         assertEquals(JobStatus.FAILED, failed.status)
         assertEquals(listOf("${job.id}-002", "${job.id}-004"), names)
         assertEquals(listOf(earlier.uri) + names.map { "content://fixture/$it" }, failed.outputs().map { it.uri })
+        assertEquals("The earlier file is not a partial one", listOf(false, true, true), failed.outputs().map { it.unfinished })
         assertTrue(gallery.removed.isEmpty())
 
         // A failure half-way takes back only the new file.
@@ -286,6 +293,7 @@ class DownloadWorkerTest {
         worker().execute(db.downloads(), photoEngine(), gallery, false)
         assertEquals(JobStatus.SAVED, db.downloads().get(job.id)!!.status)
         assertEquals("A later complete save replaces the partial files", gallery.published.take(2), gallery.removed)
+        assertTrue(db.downloads().get(job.id)!!.outputs().none { it.unfinished })
     }
     @Test fun receiptFailureNeverRollsBackReusedSavedAlias() = runBlocking {
         val fixture = File.createTempFile("saved-alias-", ".mp4", context.cacheDir).apply { writeText("fixture") }
@@ -568,7 +576,7 @@ class DownloadWorkerTest {
 
         assertEquals(listOf("saved-1"), dao.savedBySourceId(job.id, "TikTok:777").map { it.id })
         assertTrue(dao.savedBySourceId("saved-1", "TikTok:777").isEmpty())
-        assertEquals(setOf("saved-1", "saved-2"), dao.savedOutputRefsExcept(job.id).map { it.id }.toSet())
+        assertEquals(setOf("saved-1", "saved-2"), dao.outputRefsExcept(job.id).map { it.id }.toSet())
         assertEquals(setOf("saved-1", "saved-2"), dao.outputRefs().map { it.id }.toSet())
     }
 }

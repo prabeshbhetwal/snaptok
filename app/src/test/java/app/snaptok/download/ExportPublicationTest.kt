@@ -70,6 +70,14 @@ class ExportPublicationTest {
         assertEquals(listOf(exportedUri), removed); assertTrue(visible.isEmpty())
         assertNull(db.downloads().get(exported.id)); assertOriginalKept()
     }
+    @Test fun insertionFailureKeepsAFileTheExportDidNotCreate() = runBlocking {
+        val reusing = object : VideoPublisher by publisher {
+            override suspend fun publishFile(job: DownloadJob, video: DownloadedVideo) = PublishedFile(exportedUri, created = false)
+        }
+        try { reusing.publishExport(failingInsertDao(), exported, video); fail("Receipt failure must be reported") }
+        catch (_: IOException) { }
+        assertTrue(removed.isEmpty())
+    }
     @Test fun ignoredInsertionRollsBackNewOutput() = runBlocking {
         try { publisher.publishExport(failingInsertDao(ignore = true), exported, video); fail("Ignored receipt must be reported") }
         catch (_: IOException) { }

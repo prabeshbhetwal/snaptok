@@ -1,5 +1,6 @@
 package app.snaptok.core
 
+import app.snaptok.download.CookiesPausedException
 import app.snaptok.download.CustomArgsRejectedException
 import app.snaptok.download.PhotoHttpException
 import app.snaptok.download.PhotoSoundtrackException
@@ -73,18 +74,24 @@ object FailurePolicy {
             error is SecurityException -> DownloadFailure("Storage access was denied. Open SnapTok and retry.", false)
             "separate audio track" in text ->
                 DownloadFailure("This video’s audio and video tracks could not be combined with sound. Try another format or open the original post.", false)
-            429 in httpStatuses || "rate-limit" in text || "rate limit" in text || "too many requests" in text ->
+            // One source reports "rate-limit reached or login required" for both; with cookies paused, sign-in is the part to fix.
+            // That applies to its own line only, so a separate rate limit still counts.
+            429 in httpStatuses || "too many requests" in text || text.lineSequence().any { line ->
+                ("rate-limit" in line || "rate limit" in line) && !(error is CookiesPausedException && "or login required" in line)
+            } ->
                 DownloadFailure("The source is limiting requests. Wait a while before retrying, or open the original post.", false)
+            error is CookiesPausedException && (signInRequired(text, httpStatuses) || privateMedia(text) || itemsWithheld(text)) ->
+                DownloadFailure("This post requires login or is not publicly accessible. Cookies Vault is paused, so this download ran without your sign-in cookies. Turn on Use cookies with downloads, then retry.", false)
+            itemsWithheld(text) ->
+                DownloadFailure("Instagram did not return the items of this post. Try again later, or open the original post to check it.", true)
             "captcha" in text || 403 in httpStatuses ->
                 DownloadFailure("The source blocked this request. Open the original post to check access, then try again later.", false)
             "requested format" in text || "unsupported url" in text || error is IllegalArgumentException ->
                 DownloadFailure("This post has no supported video or photo album. Live streams and inaccessible posts are not supported.", false)
-            "protected" in text || "sign in" in text || "login" in text || "authentication" in text ||
-                "confirm your age" in text || "age-restricted" in text || "not a bot" in text ||
-                "cookies are no longer valid" in text || "members-only" in text || 401 in httpStatuses ->
+            signInRequired(text, httpStatuses) ->
                 DownloadFailure("This post requires login or is not publicly accessible. Open the original post to check it.", false)
             "no video" in text -> DownloadFailure("This post does not contain a downloadable video.", false)
-            "video is private" in text || "private video" in text || "private account" in text || "log in" in text ->
+            privateMedia(text) ->
                 DownloadFailure(UNAVAILABLE_POST, false)
             httpStatuses.any { it in temporaryHttpStatuses } ->
                 DownloadFailure("The source is temporarily unavailable. Try again later.", true)
@@ -98,6 +105,16 @@ object FailurePolicy {
     }
     fun shouldRetry(failure: DownloadFailure, previousAttempts: Int) =
         failure.retryable && previousAttempts < MAX_ATTEMPTS - 1
+
+    private fun signInRequired(text: String, httpStatuses: Set<Int>) =
+        "protected" in text || "sign in" in text || "login" in text || "authentication" in text ||
+            "confirm your age" in text || "age-restricted" in text || "not a bot" in text ||
+            "cookies are no longer valid" in text || "members-only" in text || 401 in httpStatuses
+
+    private fun privateMedia(text: String) =
+        "video is private" in text || "private video" in text || "private account" in text || "log in" in text
+
+    private fun itemsWithheld(text: String) = "did not return the items of this post" in text
 
     private fun storageFailure(error: Throwable, text: String) = error is FileNotFoundException || "no space left" in text || "enospc" in text
 

@@ -96,8 +96,8 @@ interface DownloadDao {
     @Query("SELECT * FROM downloads") suspend fun all(): List<DownloadJob>
     @Query("SELECT * FROM downloads WHERE status = 'Saved' AND id != :excludeId AND sourceId = :sourceId")
     suspend fun savedBySourceId(excludeId: String, sourceId: String): List<DownloadJob>
-    @Query("SELECT id, status, mediaUri, outputsJson, requestKey, audioOnly, title, container, audioFormat FROM downloads WHERE status = 'Saved' AND id != :excludeId")
-    suspend fun savedOutputRefsExcept(excludeId: String): List<JobOutputProjection>
+    @Query("SELECT id, status, mediaUri, outputsJson, requestKey, audioOnly, title, container, audioFormat FROM downloads WHERE id != :excludeId AND (mediaUri IS NOT NULL OR outputsJson != '[]')")
+    suspend fun outputRefsExcept(excludeId: String): List<JobOutputProjection>
     @Query("SELECT id, status, mediaUri, outputsJson, requestKey, audioOnly, title, container, audioFormat FROM downloads WHERE mediaUri IS NOT NULL OR outputsJson != '[]'")
     suspend fun outputRefs(): List<JobOutputProjection>
     @Query("UPDATE downloads SET favourite = :value WHERE id = :id") suspend fun favourite(id: String, value: Boolean)
