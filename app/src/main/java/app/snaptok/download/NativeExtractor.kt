@@ -32,15 +32,8 @@ internal class NativeExtractor(private val context: Context) {
 
     fun update(): String {
         prepare()
-        val staged = File.createTempFile("yt-dlp-update-", ".zip", extractor.parentFile)
-        try {
-            val installed = version()
-            val candidate = EngineRelease().downloadIfNewer(installed, staged) ?: return installed
-            if (run(staged, listOf("--version")).trim() != candidate) throw IOException("The verified engine could not start.")
-            Files.move(staged.toPath(), extractor.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-            return candidate
-        } finally {
-            staged.delete()
+        return EngineRelease(EngineSignature.upstream(context)).update(extractor) { staged ->
+            run(staged, listOf("--version"))
         }
     }
 
