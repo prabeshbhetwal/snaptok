@@ -200,7 +200,7 @@ class LiveSourceTest {
             if (job.status !in finished) return@withLock false
             val uris = job.outputs().map { it.uri }.toSet()
             val aliased = container.dao.all().any { other -> other.id != id && other.outputs().any { it.uri in uris } }
-            if (uris.isNotEmpty() && !aliased) StorageManager(context, container.dao).delete(job)
+            if (uris.isNotEmpty() && !aliased) StorageManager(context, container.dao, container.queue).delete(job)
             else container.dao.removeFinished(id)
             container.dao.get(id) == null
         }

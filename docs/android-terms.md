@@ -53,7 +53,7 @@ SnapTok keeps account cookies only if you import or paste a cookies.txt file you
 
 SnapTok does not watch your clipboard in the background. It reads it when you tap **Paste link** or **Save copied link**, use the Quick Settings tile or app shortcut, or tap the Floating Save button while current-post capture is off. During current-post capture it may look at new clipboard text for a few seconds to check whether it is a link.
 
-**Copy safe diagnostics** puts a report on your clipboard. It removes sign-in details and file paths that it recognises, but the report can still contain private information. Check it before you share it.
+**Copy redacted diagnostics** puts a report on your clipboard. It removes sign-in details and file paths that it recognises, but the report can still contain private information. Check it before you share it.
 
 ### Floating Save and Accessibility
 
