@@ -22,6 +22,7 @@ import app.snaptok.download.DownloadedVideo
 import app.snaptok.download.GalleryPublisher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Test
@@ -67,6 +68,38 @@ class LibraryTrustTest {
     private fun outputs(files: List<File>) =
         encodeOutputs(files.map { MediaOutput(Uri.fromFile(it).toString(), "image/jpeg", it.name) })
 
+    /** Deletion only works on files the app published, so tests that confirm one need a real gallery file. */
+    private suspend fun publishPhoto(id: String): String {
+        val file = photo("publish-$id.jpg")
+        return try {
+            GalleryPublisher(context).publish(DownloadJob(id, "https://www.tiktok.com/@trusttest/photo/999999999999999980"),
+                DownloadedVideo(file, "Fixture", photo = true))
+        } finally {
+            file.delete()
+        }
+    }
+
+    private fun published(uri: String) = encodeOutputs(listOf(MediaOutput(uri, "image/jpeg", "Fixture")))
+
+    private fun opens(uri: String) =
+        runCatching { context.contentResolver.openFileDescriptor(Uri.parse(uri), "r")?.use { true } }.getOrNull() == true
+
+    private fun removePublished(uri: String?) {
+        if (uri != null) runCatching { context.contentResolver.delete(Uri.parse(uri), null, null) }
+    }
+
+    private fun dismissNotice(text: String) {
+        assertShown(By.text(text))
+        find(By.text("OK")).click()
+        assertTrue(device.wait(Until.gone(By.text(text)), 10_000))
+    }
+
+    private fun startSelecting() {
+        find(By.desc("Select items")).click()
+        // The selection bar replaces the header, so wait for it before looking up items to tap.
+        assertShown(By.text("0 selected"))
+    }
+
     private fun deleteRow(id: String) =
         container.database.openHelper.writableDatabase.execSQL("DELETE FROM downloads WHERE id = ?", arrayOf(id))
 
@@ -85,8 +118,7 @@ class LibraryTrustTest {
                 mediaUri = Uri.fromFile(file).toString(), outputsJson = outputs(listOf(file))))
             launch { putExtra("showLibrary", true) }
             assertShown(By.text(title))
-            find(By.desc("Select items")).click()
-            assertShown(By.text("0 selected"))
+            startSelecting()
             val actions = listOf("Move selected to collection", "Favourite selected", "Share selected", "Delete selected")
             actions.forEach { assertTrue("$it is enabled with nothing selected", disabled(By.desc(it))) }
 
@@ -196,7 +228,7 @@ class LibraryTrustTest {
             launch { putExtra("showLibrary", true) }
             find(By.desc("Show library filters")).click()
             find(By.text("Favourites")).click()
-            find(By.desc("Select items")).click()
+            startSelecting()
             find(By.text("Favourite fixture")).click()
             assertShown(By.text("1 selected"))
             find(By.desc("Delete selected")).click()
@@ -204,10 +236,12 @@ class LibraryTrustTest {
 
             container.dao.favourite(saved, false)
             assertTrue("The prompt outlived its target", device.wait(Until.gone(By.text("Delete 1 selected item?")), 10_000))
+            dismissNotice("The downloads to delete changed, so nothing was deleted. Check them and try again.")
             assertShown(By.text("0 selected"))
             assertTrue(disabled(By.desc("Delete selected")))
             assertNotNull(container.dao.get(saved))
             find(By.text("Done")).click()
+            assertShown(By.desc("Select items"))
 
             find(By.textStartsWith("Needs attention (")).click()
             // Both lists show this item, so wait until the queue has replaced the Library.
@@ -215,8 +249,9 @@ class LibraryTrustTest {
             find(By.text("Attention fixture")).longClick()
             assertShown(By.desc("Selected"))
             device.pressBack()
-            assertShown(By.text("Library"))
+            assertTrue(device.wait(Until.gone(By.text("Back to Library")), 10_000))
             assertShown(By.desc("Select items"))
+            assertFalse(device.hasObject(By.desc("Selected")))
         } finally {
             deleteRow(saved)
             deleteRow(failed)
@@ -229,28 +264,27 @@ class LibraryTrustTest {
         val previous = container.preferences.snapshot()
         val saved = UUID.randomUUID().toString()
         val finishing = UUID.randomUUID().toString()
-        val file = photo("finishing-$finishing.jpg")
-        val video = File(context.cacheDir, "prompt-$saved.mp4")
-        var uri: String? = null
+        var savedUri: String? = null
+        var finishedUri: String? = null
         try {
             container.preferences.update { it.copy(grid = true) }
-            instrumentation.context.assets.open("sample.mp4").use { input -> video.outputStream().use { input.copyTo(it) } }
-            val job = DownloadJob(saved, "https://www.tiktok.com/@trusttest/video/999999999999999997",
-                title = "Prompt fixture", status = JobStatus.SAVED, requestKey = "trust-$saved")
-            uri = GalleryPublisher(context).publish(job, DownloadedVideo(video, job.title))
-            container.dao.insert(job.copy(mediaUri = uri))
+            val confirmed = publishPhoto(saved).also { savedUri = it }
+            val finished = publishPhoto(finishing).also { finishedUri = it }
+            container.dao.insert(DownloadJob(saved, "https://www.tiktok.com/@trusttest/photo/999999999999999997",
+                title = "Prompt fixture", status = JobStatus.SAVED, requestKey = "trust-$saved",
+                mediaUri = confirmed, outputsJson = published(confirmed)))
             container.dao.insert(DownloadJob(finishing, "https://www.tiktok.com/@trusttest/photo/999999999999999998",
                 title = "Finishing fixture", status = JobStatus.SAVING, charging = true, requestKey = "trust-$finishing"))
             launch { putExtra("showLibrary", true) }
-            find(By.desc("Select items")).click()
+            startSelecting()
             find(By.text("Prompt fixture")).click()
+            assertShown(By.text("1 selected"))
             find(By.text("Finishing fixture")).click()
             assertShown(By.text("2 selected"))
             find(By.desc("Delete selected")).click()
             assertShown(By.text("Delete 1 selected item?"))
 
-            assertEquals(1, container.dao.savedOutputs(finishing, "Finishing fixture", Uri.fromFile(file).toString(),
-                outputs(listOf(file)), "Gallery"))
+            assertEquals(1, container.dao.savedOutputs(finishing, "Finishing fixture", finished, published(finished), "Gallery"))
             rotate(landscape = true)
             assertShown(By.text("Delete 1 selected item?"))
             rotate(landscape = false)
@@ -258,16 +292,16 @@ class LibraryTrustTest {
             find(By.text("Delete 1")).click()
             withTimeout(10_000) { while (container.dao.get(saved) != null) delay(50) }
             assertShown(By.desc("Select items"))
+            assertFalse("The confirmed file was not deleted", opens(confirmed))
             assertEquals(JobStatus.SAVED, container.dao.get(finishing)?.status)
-            assertTrue(file.isFile)
+            assertTrue("A file that was not confirmed was deleted", opens(finished))
         } finally {
             device.setOrientationNatural()
             device.unfreezeRotation()
             deleteRow(saved)
             deleteRow(finishing)
-            uri?.let { runCatching { context.contentResolver.delete(Uri.parse(it), null, null) } }
-            file.delete()
-            video.delete()
+            removePublished(savedUri)
+            removePublished(finishedUri)
             container.preferences.update { previous }
         }
     }
@@ -296,6 +330,7 @@ class LibraryTrustTest {
             launch { putExtra("showLibrary", true) }
             assertShown(By.text("Kept grid fixture"))
             device.swipe(550, 1450, 550, 900, 80)
+            device.waitForIdle()
 
             find(By.text("Delete partial files…")).click()
             assertShown(By.text("Delete partial files?"))
@@ -319,7 +354,7 @@ class LibraryTrustTest {
     @Test fun singleDeletePromptOnlyCoversWhatItShowed(): Unit = runBlocking {
         val previous = container.preferences.snapshot()
         val id = UUID.randomUUID().toString()
-        val files = listOf(photo("single-$id-1.jpg"), photo("single-$id-2.jpg"))
+        val uris = mutableListOf<String>()
         val prompt = By.text("Delete saved file?")
         fun openPrompt() {
             find(By.desc("Photo album actions · Single fixture")).click()
@@ -327,18 +362,22 @@ class LibraryTrustTest {
             assertShown(prompt)
         }
         try {
+            repeat(2) { uris += publishPhoto("$id-$it") }
             container.preferences.update { it.copy(grid = false) }
             container.dao.insert(DownloadJob(id, "https://www.tiktok.com/@trusttest/photo/999999999999999983",
                 title = "Single fixture", status = JobStatus.SAVED, requestKey = "trust-$id",
                 createdAt = System.currentTimeMillis() + 1_000,
-                mediaUri = Uri.fromFile(files[0]).toString(), outputsJson = outputs(files.take(1))))
+                mediaUri = uris[0], outputsJson = published(uris[0])))
             launch { putExtra("showLibrary", true) }
             openPrompt()
             rotate(landscape = true)
             assertShown(prompt)
-            container.dao.outputs(id, outputs(files.drop(1)))
+            container.dao.outputs(id, published(uris[1]))
             assertTrue("The prompt outlived its files", device.wait(Until.gone(prompt), 10_000))
+            val promptChanged = "The downloads to delete changed, so nothing was deleted. Check them and try again."
+            assertShown(By.text(promptChanged))
             rotate(landscape = false)
+            dismissNotice(promptChanged)
             assertShown(By.text("Single fixture"))
             assertFalse(device.hasObject(prompt))
 
@@ -351,14 +390,26 @@ class LibraryTrustTest {
             } finally {
                 container.publication.unlock()
             }
-            assertShown(By.text("This download changed, so nothing was deleted. Check it and try again."))
+            // The delete takes the lock before this does, so the lock is free again only once it has finished.
+            container.publication.withLock { }
             assertEquals(JobStatus.FAILED, container.dao.get(id)?.status)
-            assertTrue(files.all { it.isFile })
+            assertEquals(published(uris[1]), container.dao.get(id)?.outputsJson)
+            assertTrue("A file was deleted after its download changed", uris.all(::opens))
+            // Checked on its own; the notice stays until it is dismissed.
+            dismissNotice("This download changed, so nothing was deleted. Check it and try again.")
+
+            // Without a change the same confirmation does delete, so the checks above are not vacuous.
+            find(By.desc("Photo album actions · Single fixture")).click()
+            find(By.text("Delete existing files…")).click()
+            find(By.text("Delete file")).click()
+            withTimeout(10_000) { while (container.dao.get(id) != null) delay(50) }
+            assertFalse(opens(uris[1]))
+            assertTrue(opens(uris[0]))
         } finally {
             device.setOrientationNatural()
             device.unfreezeRotation()
             deleteRow(id)
-            files.forEach { it.delete() }
+            uris.forEach(::removePublished)
             container.preferences.update { previous }
         }
     }

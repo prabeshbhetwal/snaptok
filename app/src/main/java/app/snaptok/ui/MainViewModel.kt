@@ -84,6 +84,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var openingPlayback: Job? = null
     val storage = MutableStateFlow<StorageSummary?>(null)
     var deleteRequest by mutableStateOf<DeleteRequest?>(null)
+    /** Says that a confirmed delete left something alone. It stays until dismissed; a snackbar can be replaced or lost to rotation. */
+    var deleteNotice by mutableStateOf<String?>(null)
     val exporting = MutableStateFlow(false)
     val exportProgress = MutableStateFlow<Int?>(null)
     val recentCompletedJobId = MutableStateFlow<String?>(null)
@@ -163,7 +165,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 SavedMediaCache.evict(job.mediaUri)
             }
             refreshStorage()
-            message(bulkDeleteMessage(outcome.deleted, outcome.changed, outcome.errors.size, outcome.keptFiles))
+            val result = bulkDeleteMessage(outcome.deleted, outcome.changed, outcome.errors.size, outcome.keptFiles)
+            if (outcome.changed > 0) deleteNotice = result else message(result)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -234,7 +237,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: CancellationException) {
             throw e
         } catch (_: DownloadChangedException) {
-            message("This download changed, so nothing was deleted. Check it and try again.")
+            deleteNotice = "This download changed, so nothing was deleted. Check it and try again."
         } catch (_: Exception) {
             message("Could not delete the file. Check folder access, or delete it in Files.")
         }

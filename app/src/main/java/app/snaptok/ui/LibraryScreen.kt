@@ -354,7 +354,7 @@ fun LibraryScreen(
         LaunchedEffect(request, unchanged) {
             if (!unchanged) {
                 closeDeletePrompt()
-                model.notify("The downloads to delete changed. Check them and try again.")
+                model.deleteNotice = "The downloads to delete changed, so nothing was deleted. Check them and try again."
             }
         }
         if (unchanged && request.bulk) {
