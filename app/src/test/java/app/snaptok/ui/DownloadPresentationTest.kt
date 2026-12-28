@@ -113,6 +113,23 @@ class DownloadPresentationTest {
         assertEquals(DownloadRecoveryAction.RETRY, downloadRecovery(other, true).action)
     }
 
+    @Test fun originalsKeptAfterAFailedRepairAreNeverPartialFiles() {
+        val originals = encodeOutputs(listOf(MediaOutput("content://media/1", "image/jpeg", "One"), MediaOutput("content://media/2", "image/jpeg", "Two")))
+        val repair = job.copy(status = JobStatus.FAILED, title = "Three photos", outputsJson = originals)
+        val rows = listOf(
+            repair.copy(error = "The download failed and some new files could not be removed. Your earlier files were kept. Restore folder access, then retry."),
+            repair.copy(error = "Could not save the video. Check free storage, then retry."),
+            // Recorded by versions that removed earlier files before publishing.
+            repair.copy(error = "The download failed and some published files could not be removed. Restore folder access, then choose Delete partial files."),
+        )
+        rows.forEach { row ->
+            val recovery = downloadRecovery(row, true)
+            assertEquals(row.error, DownloadRecoveryAction.RETRY, recovery.action)
+            assertFalse(row.error, leftIncompleteFiles(row))
+            assertFalse(row.error, recovery.message!!.contains("partial files"))
+        }
+    }
+
     @Test fun bulkDeleteReportsWhatWasKept() {
         assertEquals("1 item deleted.", bulkDeleteMessage(deleted = 1, changed = 0, failed = 0, keptFiles = 0))
         assertEquals("2 items deleted. 1 changed after you were asked, so it was kept.", bulkDeleteMessage(deleted = 2, changed = 1, failed = 0, keptFiles = 0))

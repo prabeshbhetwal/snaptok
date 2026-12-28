@@ -282,10 +282,13 @@ class LibraryTrustTest {
             device.executeShellCommand("dumpsys battery set status 3")
             container.preferences.update { it.copy(grid = true) }
             container.dao.insert(DownloadJob(kept, "https://www.tiktok.com/@trusttest/photo/999999999999999981",
-                title = "Kept grid fixture", status = JobStatus.CANCELLED, charging = true, requestKey = "trust-$kept",
+                title = "Kept grid fixture", status = JobStatus.FAILED,
+                error = "The download failed and some new files could not be removed. Your earlier files were kept. Restore folder access, then retry.",
+                charging = true, requestKey = "trust-$kept",
                 createdAt = soon, outputsJson = outputs(files.take(1))))
             container.dao.insert(DownloadJob(incomplete, "https://www.tiktok.com/@trusttest/photo/999999999999999982",
-                title = "Partial grid fixture", status = JobStatus.FAILED, charging = true, requestKey = "trust-$incomplete",
+                // Never saved, so it still has the default title.
+                status = JobStatus.FAILED, charging = true, requestKey = "trust-$incomplete",
                 createdAt = soon, outputsJson = outputs(files.drop(1)),
                 error = "The download failed and some published files could not be removed. Restore folder access, then choose Delete partial files."))
             launch { putExtra("showLibrary", true) }

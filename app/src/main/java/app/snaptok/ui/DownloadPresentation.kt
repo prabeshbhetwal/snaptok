@@ -246,10 +246,15 @@ internal fun canRetryDownload(job: DownloadJob): Boolean =
     (job.status == JobStatus.FAILED || job.status == JobStatus.CANCELLED) &&
         !job.requestKey.startsWith("export:") && !job.requestKey.startsWith("import:") && job.url != "snaptok:import"
 
-/** Only a failed clean-up or export is known to leave incomplete files; others may be good files from an earlier save. */
+private fun cleanUpFailed(job: DownloadJob) =
+    job.error.orEmpty().startsWith("The download failed and some published files could not be removed.")
+
+/** Only saving a download replaces its default title, so a row with its own title may still hold files from that save. */
+private fun wasSavedBefore(job: DownloadJob) = job.title != "Video"
+
+/** Only a failed first clean-up or export is known to leave incomplete files; others may be good files from an earlier save. */
 internal fun leftIncompleteFiles(job: DownloadJob): Boolean =
-    !canRetryDownload(job) ||
-        job.error.orEmpty().startsWith("The download failed and some published files could not be removed.")
+    !canRetryDownload(job) || (cleanUpFailed(job) && !wasSavedBefore(job))
 
 /** A copy of a failed or cancelled job holding only its media that can still be opened, or null if there is none. */
 internal fun keptFiles(job: DownloadJob, isReadable: (String) -> Boolean): DownloadJob? {
@@ -280,8 +285,12 @@ internal fun downloadRecovery(
     }
     // The queue only changes a download's options once it has no files, so a plain retry is the one that always works here.
     if (hasPublishedOutputs) {
-        val action = if (leftIncompleteFiles(job)) DownloadRecoveryAction.DELETE_PARTIAL else DownloadRecoveryAction.RETRY
-        return DownloadRecovery(action, message)
+        if (leftIncompleteFiles(job)) return DownloadRecovery(DownloadRecoveryAction.DELETE_PARTIAL, message)
+        // The recorded advice to delete partial files does not fit files that may come from an earlier save.
+        val advice = if (cleanUpFailed(job)) {
+            "The download failed and some files could not be removed. They may be from an earlier save. Restore folder access, then retry."
+        } else message
+        return DownloadRecovery(DownloadRecoveryAction.RETRY, advice)
     }
     if (job.status == JobStatus.CANCELLED) return DownloadRecovery(DownloadRecoveryAction.RETRY, message)
 

@@ -118,6 +118,34 @@ class StorageManagerTest {
         assertEquals(emptyList<DownloadJob>(), db.downloads().all())
     }
 
+    @Test fun sameFileUnderAnotherAddressIsKept(): Unit = runBlocking {
+        val pairs = listOf(
+            "content://media/external/images/media/7" to "content://media/external_primary/images/media/7",
+            "content://documents/tree/root/document/root%2Fphoto.jpg" to "content://documents/tree/root%2Fsub/document/root%2Fphoto.jpg",
+        )
+        for ((address, otherAddress) in pairs) {
+            val confirmed = job.copy(status = JobStatus.SAVED, mediaUri = address)
+            db.downloads().insert(confirmed)
+            db.downloads().insert(job.copy(id = "other", requestKey = "other", status = JobStatus.SAVED, mediaUri = otherAddress))
+            assertEquals(1, storage.delete(confirmed))
+            assertEquals(emptyList<String>(), removed)
+            assertNull(db.downloads().get(job.id))
+            assertEquals(1, db.downloads().removeFinished("other"))
+        }
+    }
+
+    @Test fun keptOriginalsAreDeletedOnlyWhereNoOtherEntryUsesThem(): Unit = runBlocking {
+        val failed = job.copy(status = JobStatus.FAILED, title = "Album", outputsJson = photos("shared", "survivor"),
+            error = "The download failed and some new files could not be removed. Your earlier files were kept. Restore folder access, then retry.")
+        val other = job.copy(id = "other", requestKey = "other", status = JobStatus.SAVED, outputsJson = photos("shared"))
+        db.downloads().insert(failed)
+        db.downloads().insert(other)
+        assertEquals(1, storage.delete(failed))
+        assertEquals(listOf("content://fixture/survivor"), removed)
+        assertNull(db.downloads().get(job.id))
+        assertEquals(other, db.downloads().get("other"))
+    }
+
     @Test fun unchangedDownloadsAreDeletedWithTheirFiles(): Unit = runBlocking {
         val saved = job.copy(status = JobStatus.SAVED, mediaUri = "content://fixture/one", outputsJson = photos("one", "two"))
         db.downloads().insert(saved)

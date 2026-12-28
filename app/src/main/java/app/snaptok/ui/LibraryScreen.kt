@@ -361,7 +361,7 @@ fun LibraryScreen(
             val count = request.targets.size
             ConfirmDialog(
                 "Delete $count selected ${if (count == 1) "item" else "items"}?",
-                "This deletes the saved files for the selected downloads from their folders and removes their Library entries. A file that another Library entry uses is kept. It cannot be undone here.",
+                "This deletes the files of the selected downloads from their folders, including any kept from an earlier save, and removes their Library entries. A file that another Library entry uses is kept. It cannot be undone here.",
                 "Delete $count",
                 ::closeDeletePrompt,
             ) {
@@ -377,7 +377,7 @@ fun LibraryScreen(
             ConfirmDialog(
                 if (partial) "Delete partial files?" else if (unsaved) "Delete existing files?" else if (count > 1) "Delete $count saved files?" else "Delete saved file?",
                 if (partial) "This deletes $count files published before the download failed, and removes the incomplete history entry. A file that another Library entry uses is kept. It cannot be undone here."
-                else if (unsaved) "This deletes the files kept from an earlier save of this post, and removes its Library entry. A file that another Library entry uses is kept. It cannot be undone here."
+                else if (unsaved) "This deletes every file still listed for this post, including any kept from an earlier save, and removes its Library entry. A file that another Library entry uses is kept. It cannot be undone here."
                 else if (count > 1) "This deletes all $count saved files belonging to this post from their folders, and removes this Library entry. A file that another Library entry uses is kept. It cannot be undone here."
                 else "This deletes the file from its folder and removes this Library entry. If another Library entry uses the file, the file is kept. It cannot be undone here.",
                 if (count > 1) "Delete files" else "Delete file",

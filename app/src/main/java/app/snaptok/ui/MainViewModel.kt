@@ -622,7 +622,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun removeHistory(id: String) = viewModelScope.launch {
         try {
             if (container.dao.removeFinished(id) > 0) message("Removed from history. Saved file kept.")
-            else message("Could not remove this entry. Delete its partial files first, or wait for the download to finish.")
+            else message("Could not remove this entry. Delete its files first, or wait for the download to finish.")
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
