@@ -57,7 +57,7 @@ object MediaNaming {
             return "SnapTok-${job.id}.$ext"
         }
         val tag = shortTag(job.id)
-        val title = sanitizeSegment(video.title.ifBlank { job.title }, maxLength = 72).ifBlank { "Media" }
+        val title = sanitizeSegment((video.fileTitle ?: video.title).ifBlank { job.title }, maxLength = 72).ifBlank { "Media" }
         val creator = sanitizeSegment(video.creator.ifBlank { job.creator }, maxLength = 36)
         val platform = sanitizeSegment(platformFolder(job.url), maxLength = 24).ifBlank { "Web" }
         val date = dateFormat.format(Instant.ofEpochMilli(job.createdAt).atZone(ZoneId.systemDefault()))

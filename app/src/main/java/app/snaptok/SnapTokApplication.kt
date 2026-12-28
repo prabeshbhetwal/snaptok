@@ -8,6 +8,7 @@ import androidx.room.Room
 import app.snaptok.core.Entitlements
 import app.snaptok.core.FullAccessEntitlements
 import app.snaptok.data.AndroidDownloadScheduler
+import app.snaptok.data.DOWNLOAD_DATABASE
 import app.snaptok.data.DownloadDatabase
 import app.snaptok.data.DownloadPreferences
 import app.snaptok.data.DownloadQueue
@@ -50,7 +51,7 @@ class SnapTokApplication : Application() {
 class AppContainer(context: Context) {
     val publication = kotlinx.coroutines.sync.Mutex()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    val database = Room.databaseBuilder(context, DownloadDatabase::class.java, "downloads.db")
+    val database = Room.databaseBuilder(context, DownloadDatabase::class.java, DOWNLOAD_DATABASE)
         .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
         .build()
     val dao = database.downloads()

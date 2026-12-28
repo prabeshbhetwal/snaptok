@@ -1091,8 +1091,7 @@ private fun MediaFirstGridCard(
     val context = LocalContext.current
     val semantics = LocalSnapTokSemanticColors.current
     val outputs = remember(job.outputsJson, job.mediaUri) { job.outputs() }
-    val photoCount = remember(outputs) { outputs.count { it.mimeType.startsWith("image/") } }
-    val album = photoCount > 0
+    val album = remember(outputs) { AlbumMedia(outputs) }
     val saved = job.status == JobStatus.SAVED
     val ended = job.status == JobStatus.FAILED || job.status == JobStatus.CANCELLED
     val active = activeDownload(job)
@@ -1120,7 +1119,7 @@ private fun MediaFirstGridCard(
                 onLongClick = onLongPress,
                 onClickLabel = when {
                     selectionMode -> if (selected) "Deselect ${job.title}" else "Select ${job.title}"
-                    saved -> "${if (album) "Open photos" else "Play"} ${job.title}"
+                    saved && job.mediaUri != null -> "${if (album.isAlbum) album.openLabel else "Play"} ${job.title}"
                     else -> "View ${job.title}"
                 },
             ),
@@ -1142,7 +1141,7 @@ private fun MediaFirstGridCard(
                 } else {
                     Icon(
                         when {
-                            album -> SnapIcons.PhotoLibrary
+                            album.isAlbum -> SnapIcons.PhotoLibrary
                             job.audioOnly -> SnapIcons.MusicNote
                             else -> SnapIcons.VideoFile
                         },
@@ -1240,8 +1239,8 @@ private fun MediaFirstGridCard(
                 // Bottom-right duration / photo-count / audio / active status pill
                 val overlayBadge = when {
                     !saved -> capsuleSubtitle(job)
-                    photoCount > 1 -> "$photoCount photos"
-                    album || media?.photo == true -> "Photo"
+                    album.isAlbum -> album.countLabel
+                    media?.photo == true -> "Photo"
                     job.audioOnly -> {
                         val secs = (media?.durationMs ?: 0L) / 1000L
                         if (secs > 0L) "Audio · ${formatDurationClock(secs)}" else "Audio"
@@ -1298,7 +1297,7 @@ private fun MediaFirstGridCard(
                         else media?.bytes?.let { add(Formatter.formatFileSize(context, it)) }
                     }
                     Text(
-                        metaParts.joinToString(" · ").ifBlank { if (saved) "Tap to open" else downloadStage(job) },
+                        metaParts.joinToString(" · ").ifBlank { if (saved && job.mediaUri != null) "Tap to open" else downloadStage(job) },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (job.status == JobStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -1307,7 +1306,7 @@ private fun MediaFirstGridCard(
                 }
                 if (!selectionMode) {
                     Box {
-                        val actionLabel = if (album) "Photo album actions" else if (saved) "Video actions" else "Download actions"
+                        val actionLabel = if (album.isAlbum) album.actionsLabel else if (saved) "Video actions" else "Download actions"
                         IconButton(onClick = { menu = true }, modifier = Modifier.size(SnapTokLayout.TouchTarget)) {
                             Icon(SnapIcons.MoreVert, "$actionLabel · ${job.title}", Modifier.size(18.dp))
                         }
@@ -1315,7 +1314,7 @@ private fun MediaFirstGridCard(
                             expanded = menu,
                             onDismiss = { menu = false },
                             job = job,
-                            album = album,
+                            album = album.isAlbum,
                             saved = saved,
                             active = active,
                             ended = ended,
@@ -1384,7 +1383,7 @@ private fun LibraryCard(
     val context = LocalContext.current
     val semantics = LocalSnapTokSemanticColors.current
     val outputs = job.outputs()
-    val album = outputs.any { it.mimeType.startsWith("image/") }
+    val album = AlbumMedia(outputs)
     val saved = job.status == JobStatus.SAVED
     val ended = job.status == JobStatus.FAILED || job.status == JobStatus.CANCELLED
     val active = activeDownload(job)
@@ -1403,7 +1402,7 @@ private fun LibraryCard(
         keptFiles != null -> ({ playKept(keptFiles) })
         else -> null
     }
-    val opensPhotos = if (saved) album else keptFiles?.outputs().orEmpty().any { it.mimeType.startsWith("image/") }
+    val opened = if (saved) album else AlbumMedia(keptFiles?.outputs().orEmpty())
     var menu by remember { mutableStateOf(false) }
 
     val borderWidth = if (selected || highlighted) 2.dp else SnapTokLayout.CardBorder
@@ -1474,7 +1473,7 @@ private fun LibraryCard(
                     }
                 }
             }
-            if (saved) job.mediaUri?.let { uri -> SavedVideoDetails(uri) }
+            if (saved) job.mediaUri?.let { uri -> SavedVideoDetails(uri, album.countLabel.takeIf { album.isAlbum && album.hasVideos }) }
             Text(
                 job.title,
                 modifier = if (isDetail) Modifier.semantics { heading() } else Modifier,
@@ -1504,11 +1503,11 @@ private fun LibraryCard(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .titaniumPressScale(reduceMotion = settings.reduceMotion)
-                                    .semanticsLabel("${if (opensPhotos) "Open photos" else "Play"} ${job.title}"),
+                                    .semanticsLabel("${if (opened.isAlbum) opened.openLabel else "Play"} ${job.title}"),
                             ) {
-                                Icon(if (opensPhotos) SnapIcons.FolderOpen else SnapIcons.PlayArrow, null, Modifier.size(18.dp))
+                                Icon(if (opened.isAlbum) SnapIcons.FolderOpen else SnapIcons.PlayArrow, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(if (opensPhotos) "Open" else "Play", Modifier.clearAndSetSemantics {})
+                                Text(if (opened.isAlbum) "Open" else "Play", Modifier.clearAndSetSemantics {})
                             }
                         }
                         if (saved && isDetail && outputs.isNotEmpty()) {
@@ -1542,13 +1541,13 @@ private fun LibraryCard(
                         }
                     }
                     Box {
-                        val actionLabel = if (album) "Photo album actions" else if (saved) "Video actions" else "Download actions"
+                        val actionLabel = if (album.isAlbum) album.actionsLabel else if (saved) "Video actions" else "Download actions"
                         IconButton(onClick = { menu = true }) { Icon(SnapIcons.MoreVert, "$actionLabel · ${job.title}") }
                         JobOverflowMenu(
                             expanded = menu,
                             onDismiss = { menu = false },
                             job = job,
-                            album = album,
+                            album = album.isAlbum,
                             saved = saved,
                             active = active,
                             ended = ended,

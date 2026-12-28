@@ -364,7 +364,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 last = container.queue.enqueue(link.url, options)
                 count++
                 if (links.size == 1 && chosen.size == 1 && last == "Already saved") {
-                    val existing = container.dao.findRequest(downloadRequestKey(link.url, options))
+                    val existing = container.dao.findRequest(container.dao.requestKeyFor(link.url, options))
                     accepted(text)
                     eventChannel.emit(UiEvent.Message("Already saved$note", existing?.id))
                     return@launch

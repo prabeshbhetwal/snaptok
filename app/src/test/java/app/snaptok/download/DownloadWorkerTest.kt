@@ -46,8 +46,8 @@ class DownloadWorkerTest {
     }
     private fun photoEngine() = object : DownloadEngine {
         override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit) =
-            DownloadedVideo(File(directory, "one.jpg"), "Album", photo = true,
-                extraOutputs = listOf(DownloadedVideo(File(directory, "two.jpg"), "Photo 2", photo = true)))
+            DownloadedVideo(File(directory, "one.jpg"), "Album", photo = true, place = ItemPlace("TikTok:1234567890", "", 1, 2),
+                extraOutputs = listOf(DownloadedVideo(File(directory, "two.jpg"), "Photo 2", photo = true, place = ItemPlace("TikTok:1234567890", "", 2, 2))))
     }
     @Test fun successRequiresPublisherReceipt() = runBlocking {
         worker().execute(db.downloads(), engine(), publisher, false)
@@ -190,7 +190,7 @@ class DownloadWorkerTest {
         assertNull(db.downloads().get(job.id))
     }
     @Test fun retryRemovesTrackedPartialOutputOnlyAfterTheReplacementIsSaved() = runBlocking {
-        val partial = MediaOutput("content://media/external/images/media/old", "image/jpeg", "Old partial")
+        val partial = MediaOutput("content://media/external/images/media/old", "image/jpeg", "Old partial", place = ItemPlace("TikTok:1234567890", "", 1, 2))
         db.downloads().outputs(job.id, encodeOutputs(listOf(partial)))
         db.downloads().failed(job.id, JobStatus.FAILED, "Cleanup needed")
         assertEquals(1, db.downloads().reset(job.id))
@@ -214,6 +214,94 @@ class DownloadWorkerTest {
         assertEquals(2, saved.outputs().size)
         assertFalse(saved.outputs().any { it.uri == partial.uri })
         assertEquals(listOf(partial.uri), removed)
+    }
+    private fun incompleteEngine(cause: IOException) = object : DownloadEngine {
+        override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit) =
+            DownloadedVideo(File(directory, "one.jpg"), "Post", photo = true, sourceId = "Instagram:fixture",
+                extraOutputs = listOf(DownloadedVideo(File(directory, "three.mp4"), "3/3 · Post", place = ItemPlace("Instagram:fixture", "Instagram:three", 3, 3))),
+                incomplete = IncompletePost("2 of 3 items were saved. Missing: item 2.", cause), place = ItemPlace("Instagram:fixture", "Instagram:one", 1, 3))
+    }
+    /** The same post as [incompleteEngine], with its second item. */
+    private fun completeEngine() = object : DownloadEngine {
+        override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo {
+            val partial = incompleteEngine(IOException()).download(job, directory, progress)
+            val second = DownloadedVideo(File(directory, "two.jpg"), "2/3 · Post", photo = true, place = ItemPlace("Instagram:fixture", "Instagram:two", 2, 3))
+            return partial.copy(extraOutputs = listOf(second) + partial.extraOutputs, incomplete = null)
+        }
+    }
+    private class CountingPublisher : VideoPublisher {
+        val published = mutableListOf<String>()
+        val removed = mutableListOf<String>()
+        override suspend fun publish(job: DownloadJob, video: DownloadedVideo) =
+            "content://media/external/file/${published.size + 1}".also { published += it }
+        override suspend fun remove(uri: String) { removed += uri }
+    }
+    @Test fun incompletePostKeepsItsItemsButIsNeverMarkedSaved() = runBlocking {
+        val gallery = CountingPublisher()
+        worker().execute(db.downloads(), incompleteEngine(PhotoPostException("Not provided")), gallery, false)
+        val partial = db.downloads().get(job.id)!!
+        assertEquals(JobStatus.FAILED, partial.status)
+        assertNull(partial.mediaUri)
+        assertEquals("2 of 3 items were saved. Missing: item 2.", partial.error)
+        assertEquals(gallery.published, partial.outputs().map { it.uri })
+        assertEquals("Only these may be offered as partial files", partial.outputs(), partial.unfinishedOutputs())
+        assertEquals(2, gallery.published.size)
+        assertTrue(gallery.removed.isEmpty())
+        assertEquals("Its files stay tracked", 0, db.downloads().removeFinished(job.id))
+    }
+    @Test fun incompleteResaveKeepsTheEarlierFilesAndNamesItemsByTheirPlace() = runBlocking {
+        val earlier = MediaOutput("content://media/external/video/media/old", "video/mp4", "Earlier save")
+        db.downloads().outputs(job.id, encodeOutputs(listOf(earlier)))
+        val names = mutableListOf<String>()
+        val gallery = object : VideoPublisher {
+            var failAt = 0
+            val removed = mutableListOf<String>()
+            override suspend fun publish(job: DownloadJob, video: DownloadedVideo): String {
+                names += job.id
+                if (names.size == failAt) throw PhotoPostException("Not saved")
+                return "content://fixture/${job.id}"
+            }
+            override suspend fun remove(uri: String) { removed += uri }
+        }
+        val partial = object : DownloadEngine {
+            override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit) =
+                DownloadedVideo(File(directory, "two.mp4"), "Post", position = 2,
+                    extraOutputs = listOf(DownloadedVideo(File(directory, "four.jpg"), "4/4 · Post", photo = true, position = 4)),
+                    incomplete = IncompletePost("2 of 4 items were saved.", PhotoPostException("Not provided")))
+        }
+        worker().execute(db.downloads(), partial, gallery, false)
+        val failed = db.downloads().get(job.id)!!
+        assertEquals(JobStatus.FAILED, failed.status)
+        assertEquals(listOf("${job.id}-002", "${job.id}-004"), names)
+        assertEquals(listOf(earlier.uri) + names.map { "content://fixture/$it" }, failed.outputs().map { it.uri })
+        assertEquals("The earlier file is not a partial one", listOf(false, true, true), failed.outputs().map { it.unfinished })
+        assertTrue(gallery.removed.isEmpty())
+
+        // A failure half-way takes back only the new file.
+        db.downloads().outputs(job.id, encodeOutputs(listOf(earlier)))
+        db.downloads().reset(job.id)
+        gallery.failAt = names.size + 2
+        worker().execute(db.downloads(), partial, gallery, false)
+        assertEquals(listOf("content://fixture/${job.id}-002"), gallery.removed)
+        assertEquals(listOf(earlier), db.downloads().get(job.id)!!.outputs())
+    }
+    @Test fun incompletePostTriesAgainBeforeItSavesOnlySomeItems() = runBlocking {
+        val gallery = CountingPublisher()
+        val interrupted = incompleteEngine(IOException("Connection reset"))
+        repeat(2) {
+            assertEquals(ListenableWorker.Result.retry(), worker().execute(db.downloads(), interrupted, gallery, false))
+            assertEquals(JobStatus.RETRYING, db.downloads().get(job.id)!!.status)
+            assertTrue(gallery.published.isEmpty())
+        }
+        worker().execute(db.downloads(), interrupted, gallery, false)
+        assertEquals(JobStatus.FAILED, db.downloads().get(job.id)!!.status)
+        assertEquals(2, db.downloads().get(job.id)!!.outputs().size)
+
+        assertEquals(1, db.downloads().reset(job.id))
+        worker().execute(db.downloads(), completeEngine(), gallery, false)
+        assertEquals(JobStatus.SAVED, db.downloads().get(job.id)!!.status)
+        assertEquals("A later complete save replaces the partial files", gallery.published.take(2), gallery.removed)
+        assertTrue(db.downloads().get(job.id)!!.outputs().none { it.unfinished })
     }
     @Test fun receiptFailureNeverRollsBackReusedSavedAlias() = runBlocking {
         val fixture = File.createTempFile("saved-alias-", ".mp4", context.cacheDir).apply { writeText("fixture") }
@@ -241,6 +329,79 @@ class DownloadWorkerTest {
             assertEquals(JobStatus.SAVED, db.downloads().get(prior.id)!!.status)
             assertTrue(fixture.exists())
         } finally { fixture.delete() }
+    }
+
+    @Test fun firstItemAloneReusesTheFileThatAnOlderVersionSaved() = runBlocking {
+        val fixture = File.createTempFile("first-item-", ".mp4", context.cacheDir).apply { writeText("first item") }
+        try {
+            val source = "Instagram:ChildItem12"
+            val older = MediaOutput(android.net.Uri.fromFile(fixture).toString(), "video/mp4", "First item")
+            val dao = db.downloads()
+            dao.insert(job.copy(id = "older", requestKey = "older", status = JobStatus.SAVED, itemIndex = 1,
+                mediaUri = older.uri, sourceId = source, outputsJson = encodeOutputs(listOf(older))))
+            dao.insert(job.copy(id = "picked", requestKey = "picked", itemIndex = FIRST_ITEM_ONLY))
+            dao.insert(job.copy(id = "second", requestKey = "second", itemIndex = 2))
+            val item = object : DownloadEngine {
+                override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit) =
+                    DownloadedVideo(fixture, "First item", sourceId = source)
+            }
+            val gallery = CountingPublisher()
+            suspend fun run(id: String) = TestListenableWorkerBuilder<DownloadWorker>(context, inputData = workDataOf("jobId" to id))
+                .build().execute(dao, item, gallery, false)
+            run("picked")
+            assertEquals(JobStatus.SAVED, dao.get("picked")!!.status)
+            assertEquals(listOf(older.uri), dao.get("picked")!!.outputs().map { it.uri })
+            assertTrue(gallery.published.isEmpty())
+            run("second")
+            assertEquals("Another item is never the same save", 1, gallery.published.size)
+        } finally { fixture.delete() }
+    }
+
+    @Test fun everyAttemptPublishesAnItemUnderTheSameName() = runBlocking {
+        val dao = db.downloads()
+        val names = mutableListOf<String>()
+        val gallery = object : VideoPublisher {
+            override suspend fun publish(job: DownloadJob, video: DownloadedVideo): String {
+                names += MediaNaming.fileName(job, video)
+                return "content://fixture/${names.size}"
+            }
+            override suspend fun remove(uri: String) = Unit
+        }
+        // Startup cleanup owns the app's staging folder and does not know these jobs.
+        val staging = File(context.cacheDir, "test-staging-names")
+        for ((id, caption) in listOf("aaaaaa" to "A caption", "bbbbbb" to "")) {
+            dao.insert(job.copy(id = id, requestKey = id, filenameTemplate = MediaNaming.TEMPLATE_CREATOR_TITLE))
+            fun source(firstIsReadable: Boolean) = object : DownloadEngine {
+                override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo {
+                    directory.deleteRecursively()
+                    check(directory.mkdirs())
+                    for (number in 1..3) {
+                        val readable = number != 1 || firstIsReadable
+                        // The source gives a video another title than the post.
+                        File(directory, "video-00$number.info.json").writeText(org.json.JSONObject()
+                            .put("title", if (readable) "Video by fixture" else "Post by fixture").put("playlist_title", "Post by fixture")
+                            .put("uploader", "Fixture").put("description", caption).put("playlist_id", id)
+                            .put("snaptok_kind", if (readable) "video" else "unavailable").put("snaptok_count", 3).toString())
+                        if (readable) File(directory, "video-00$number.mp4").writeText("video")
+                    }
+                    return collectCarousel(requireNotNull(readCarousel(directory)), "", "", 1_000, { _, _ -> error("No photos") }, { _, _ -> })
+                }
+            }
+            suspend fun attempt(engine: DownloadEngine, expected: String): List<String> {
+                names.clear()
+                TestListenableWorkerBuilder<DownloadWorker>(context, inputData = workDataOf("jobId" to id)).build()
+                    .execute(dao, engine, gallery, false, stagingDirectory = staging)
+                assertEquals(expected, dao.get(id)!!.status)
+                return names.toList()
+            }
+            val partial = attempt(source(firstIsReadable = false), JobStatus.FAILED)
+            assertEquals("2 of 3 items were saved. Missing: item 1. Instagram did not provide this item.", dao.get(id)!!.error)
+            assertEquals(1, dao.reset(id))
+            val complete = attempt(source(firstIsReadable = true), JobStatus.SAVED)
+            val title = caption.ifBlank { "Post by fixture" }
+            assertEquals((1..3).map { "Fixture - $title-$id-00$it.mp4" }, complete)
+            assertEquals(complete.drop(1), partial)
+        }
     }
 
     @Test fun shortOrChangedSavedAlbumIsNotReusedForANewAlias() = runBlocking {

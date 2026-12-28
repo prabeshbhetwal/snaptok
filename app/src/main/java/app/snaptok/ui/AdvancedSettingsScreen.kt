@@ -210,7 +210,7 @@ internal fun AdvancedSettingsScreen(
                         }
                     }
                 }
-                SettingsDetail("Applies to new downloads. Large videos may temporarily use extra storage while saving.")
+                SettingsDetail("Applies to new downloads. A post with several photos or videos shares one limit. Large videos may temporarily use extra storage while saving.")
             }
         }
 
@@ -245,11 +245,12 @@ internal fun AdvancedSettingsScreen(
             SettingsGroup {
                 ChoiceRow(
                     title = "Video format",
-                    choices = listOf("mp4" to "MP4 (Universal)", "mkv" to "MKV (Preserves tracks)"),
+                    choices = listOf("auto" to "Best quality (MP4 or WebM)", "mp4" to "MP4 (Universal)", "mkv" to "MKV (Preserves tracks)"),
                     selected = settings.options.container,
                 ) { container ->
                     model.changeSettings { it.copy(options = it.options.copy(container = container)) }
                 }
+                SettingsDetail("MP4 plays almost everywhere, but some sources offer their highest quality only as WebM.")
                 ChoiceRow(
                     title = "Audio-only format",
                     choices = listOf("m4a" to "M4A (Compatible)", "original" to "Original quality"),

@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import app.snaptok.data.DownloadJob
+import app.snaptok.data.ItemPlace
+import app.snaptok.security.PublicNetworkGuard
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONException
@@ -12,6 +14,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
@@ -34,7 +37,9 @@ internal class PhotoSoundtrackTimeoutException(cause: SocketTimeoutException) :
     init { initCause(cause) }
 }
 
-data class PhotoPost(val id: String, val title: String, val creator: String, val caption: String, val images: List<List<String>>, val soundtrackUrls: List<String> = emptyList())
+/** [itemIds] holds the source id of each image, if the source gives its images ids of their own. */
+data class PhotoPost(val id: String, val title: String, val creator: String, val caption: String, val images: List<List<String>>,
+    val soundtrackUrls: List<String> = emptyList(), val itemIds: List<String> = emptyList())
 
 private class PhotoPostNotIdentified(message: String) : PhotoPostException(message)
 private class IncompletePhotoAlbum(val imageCount: Int, index: Int) :
@@ -124,9 +129,10 @@ object PhotoMetadata {
 /** Public post metadata only. No account, cookies, third-party API or profile scraping. */
 class PhotoDownloader internal constructor(
     private val context: Context,
+    private val resolver: (String) -> Array<InetAddress>,
     private val openConnection: (URL) -> HttpURLConnection
 ) {
-    constructor(context: Context) : this(context, { it.openConnection() as HttpURLConnection })
+    constructor(context: Context) : this(context, InetAddress::getAllByName, { it.openConnection() as HttpURLConnection })
 
     suspend fun downloadIfPhoto(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo? =
         downloadTikTokPost(job, directory, null, progress)
@@ -198,15 +204,7 @@ class PhotoDownloader internal constructor(
         var used = 0L
         val images = post.images.mapIndexed { index, candidates ->
             currentCoroutineContext().ensureActive()
-            val part = File(directory, "photo-${(index + 1).toString().padStart(3, '0')}.image")
-            val image = photoIo {
-                val extension = fetch(candidates, part, minOf(40L * 1024 * 1024, maximum - used), source) { verifyPhoto(it, index + 1) }
-                val typed = File(directory, "${part.nameWithoutExtension}.$extension")
-                try {
-                    if (!part.renameTo(typed)) throw IOException("Could not stage the downloaded image.")
-                    typed
-                } finally { part.delete() }
-            }
+            val image = photoIo { downloadPhoto(candidates, directory, index + 1, maximum - used, source) }
             used += image.length()
             progress(5 + ((index + 1) * 65 / post.images.size))
             image
@@ -238,12 +236,30 @@ class PhotoDownloader internal constructor(
         }
         val sourceId = "${source.title}:${post.id}"
         val outputs = mutableListOf<DownloadedVideo>()
-        slideshow?.let { outputs += DownloadedVideo(it, "Slideshow · ${post.title}", post.creator, post.caption, sourceId) }
+        // An Instagram album can follow an attempt that saved only some of its photos, so both name the files alike.
+        val instagram = source == PhotoSource.INSTAGRAM
+        val fileTitle = post.title.takeIf { instagram }
+        slideshow?.let { outputs += DownloadedVideo(it, "Slideshow · ${post.title}", post.creator, post.caption, sourceId, fileTitle = fileTitle,
+            // Made from exactly these photos. One made from others may show a photo that is gone.
+            place = ItemPlace(sourceId, if (post.itemIds.size == images.size) "slideshow:${post.itemIds.joinToString(",")}" else "", 0, images.size)) }
         if (job.photoMode != "slideshow") images.forEachIndexed { index, file ->
-            outputs += DownloadedVideo(file, "${index + 1}/${images.size} · ${post.title}", post.creator, post.caption, sourceId, photo = true)
+            outputs += DownloadedVideo(file, "${index + 1}/${images.size} · ${post.title}", post.creator, post.caption, sourceId, photo = true,
+                position = if (instagram) index + 1 else null, fileTitle = fileTitle,
+                place = ItemPlace(sourceId, post.itemIds.getOrElse(index) { "" }, index + 1, images.size))
         }
         progress(100)
         return outputs.first().copy(title = "${images.size} photos${if (slideshow != null) " · Slideshow" else ""} · ${post.title}", extraOutputs = outputs.drop(1))
+    }
+
+    /** Blocking, so call it from an interruptible IO block. */
+    internal fun downloadPhoto(candidates: List<String>, directory: File, number: Int, limit: Long, source: PhotoSource): File {
+        val part = File(directory, "photo-${number.toString().padStart(3, '0')}.image")
+        val extension = fetch(candidates, part, minOf(40L * 1024 * 1024, limit), source) { verifyPhoto(it, number) }
+        val typed = File(directory, "${part.nameWithoutExtension}.$extension")
+        try {
+            if (!part.renameTo(typed)) throw IOException("Could not stage the downloaded image.")
+            return typed
+        } finally { part.delete() }
     }
 
     private fun <T> fetch(urls: List<String>, file: File, limit: Long, source: PhotoSource, verify: (File) -> T): T {
@@ -283,7 +299,7 @@ class PhotoDownloader internal constructor(
     }
 
     private fun verifyPhoto(file: File, number: Int): String {
-        val failed = "Image $number did not pass validation. The album was not saved."
+        val failed = "Image $number did not pass validation."
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth.toLong() * bounds.outHeight > 80_000_000) {
@@ -328,6 +344,8 @@ class PhotoDownloader internal constructor(
             if (!valid) throw PhotoPostException("The source redirected outside its supported media hosts.")
             // A validated canonical post location identifies the post without another GET to its landing page.
             if (hop > 0) onRedirect(uri)?.let { return it }
+            // A supported host name can still resolve to a local address, on every hop.
+            PublicNetworkGuard.requirePublicHost(host, resolver)
             val c = openConnection(URL(value))
             c.connectTimeout = 15000; c.readTimeout = 20000; c.instanceFollowRedirects = false
             val userAgent = if (source == PhotoSource.INSTAGRAM) "Mozilla/5.0" else PHOTO_BROWSER_USER_AGENT

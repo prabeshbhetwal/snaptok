@@ -332,6 +332,27 @@ class StorageManagerTest {
         assertNull(db.downloads().get(job.id))
     }
 
+    @Test fun subtitleLeftByAnInterruptedDeleteNeverBecomesTheFileToPlay(): Unit = runBlocking {
+        val video = MediaOutput("content://fixture/video", "video/mp4", "Clip")
+        val subtitle = MediaOutput("content://fixture/subtitle", "application/x-subrip", "Clip (SRT)")
+        val saved = job.copy(status = JobStatus.SAVED, mediaUri = video.uri, outputsJson = encodeOutputs(listOf(video, subtitle)))
+        db.downloads().insert(saved)
+        var denied = true
+        val interrupted = storage { if (denied && it == subtitle.uri) throw SecurityException("Folder access revoked") }
+        try {
+            interrupted.delete(saved)
+            fail("Deletion must report denied access")
+        } catch (_: SecurityException) { }
+        val left = db.downloads().get(job.id)!!
+        assertEquals(saved.copy(mediaUri = null, outputsJson = encodeOutputs(listOf(subtitle))), left)
+        assertEquals("The entry still lists what is left", listOf(subtitle), left.outputs())
+
+        denied = false
+        assertEquals(0, interrupted.delete(left))
+        assertEquals(listOf(video.uri, subtitle.uri), removed)
+        assertNull(db.downloads().get(job.id))
+    }
+
     @Test fun unchangedDownloadsAreDeletedWithTheirFiles(): Unit = runBlocking {
         val saved = job.copy(status = JobStatus.SAVED, mediaUri = "content://fixture/one", outputsJson = photos("one", "two"))
         db.downloads().insert(saved)

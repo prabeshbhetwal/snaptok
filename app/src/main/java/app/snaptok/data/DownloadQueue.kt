@@ -71,16 +71,17 @@ class DownloadQueue(
         }
         validateOptions(options)
 
-        val key = downloadRequestKey(link.url, options)
-        return withEntry({ dao.findRequest(key) }) { existing -> enqueue(link.url, options, key, existing) }
+        var key = ""
+        return withEntry({
+            key = dao.requestKeyFor(link.url, options, ::isAvailable)
+            dao.findRequest(key)
+        }) { existing -> enqueue(link.url, options, key, existing) }
     }
 
     private suspend fun enqueue(url: String, options: DownloadOptions, key: String, existing: DownloadJob?): String {
         if (existing != null) {
             if (existing.status == JobStatus.SAVED) {
-                val available = withContext(Dispatchers.IO) {
-                    existing.outputs().let { outputs -> outputs.isNotEmpty() && outputs.all { fileExists(it.uri) } }
-                }
+                val available = isAvailable(existing)
                 if (available && skipDuplicates()) return "Already saved"
                 if (available) {
                     // User disabled skipDuplicates: enqueue a distinct copy with a fresh requestKey suffix.
@@ -194,7 +195,8 @@ class DownloadQueue(
         val key = if (options.destinationTreeUri == job.destinationTreeUri && options.slideMusic == job.slideMusic) {
             job.requestKey
         } else {
-            downloadRequestKey(job.url, options)
+            // The same rule as for a new request, which must find this entry again.
+            dao.requestKeyFor(job.url, options, ::isAvailable)
         }
         val existing = dao.findRequest(key)
         require(existing == null || existing.id == id) { "This download already has an entry with those options. Check Library." }
@@ -232,8 +234,13 @@ class DownloadQueue(
         }
     }
 
+    /** An entry left with only subtitles, after its media was deleted, has nothing to open and can be downloaded again. */
+    private suspend fun isAvailable(job: DownloadJob) = withContext(Dispatchers.IO) {
+        job.outputs().let { outputs -> outputs.any { it.isMedia } && outputs.all { fileExists(it.uri) } }
+    }
+
     private fun validateOptions(options: DownloadOptions) {
-        require(options.itemIndex in 1..100 && options.maxSizeMb in 10..4096) { "Invalid download options" }
+        require(options.itemIndex in FIRST_ITEM_ONLY..100 && options.maxSizeMb in 10..4096) { "Invalid download options" }
         require(options.photoMode in listOf("images", "slideshow", "both") && options.slideSeconds in 2..10) {
             "Invalid photo-post options"
         }

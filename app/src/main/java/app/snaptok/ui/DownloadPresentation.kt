@@ -132,6 +132,10 @@ internal fun capsuleSubtitle(job: DownloadJob): String = when {
     else -> downloadStage(job)
 }
 
+/** What the card of a finished or running download offers. An entry left with only subtitles has nothing to play. */
+internal fun capsuleAction(job: DownloadJob): String =
+    if (job.status == JobStatus.SAVED && job.mediaUri != null) "Play" else "Details"
+
 internal fun jobMediaType(job: DownloadJob): String = when {
     job.outputs().any { it.mimeType.startsWith("image/") } -> "Photos"
     job.audioOnly -> "Audio"

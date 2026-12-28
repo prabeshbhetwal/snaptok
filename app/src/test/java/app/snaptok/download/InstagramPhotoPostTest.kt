@@ -21,6 +21,7 @@ class InstagramPhotoPostTest {
         assertEquals("Fixture creator", post.creator)
         assertEquals(listOf(FIRST, SECOND), post.images.map { it.single() })
         assertTrue(post.soundtrackUrls.isEmpty())
+        assertEquals("The download engine gives the same items these ids", listOf("Instagram:HW80N", "Instagram:HW80O"), post.itemIds)
     }
 
     @Test fun completeExplicitCountDoesNotNeedASecondRequest() = runBlocking {
@@ -40,6 +41,21 @@ class InstagramPhotoPostTest {
         assertNull(InstagramPhotoPost.load(POST) { url -> fixture(reversed = url.endsWith("captioned/")) })
         val coverOnly = """<meta property="og:image" content="$FIRST">"""
         assertNull(InstagramPhotoPost.load(POST) { coverOnly })
+    }
+
+    @Test fun embedConfirmsTheNumberOfItemsOfAPostWithVideos() = runBlocking {
+        val requests = mutableListOf<String>()
+        assertEquals(2, InstagramPhotoPost.countItems(POST) { url -> requests += url; fixture(count = 2, video = true) })
+        assertEquals(listOf("${POST}embed/"), requests)
+        requests.clear()
+        assertEquals(2, InstagramPhotoPost.countItems(POST) { url -> requests += url; fixture(video = true) })
+        assertEquals("Without a count, two pages must agree", listOf("${POST}embed/", "${POST}embed/captioned/"), requests)
+
+        for (html in listOf(fixture(count = 3), fixture(paged = true), fixture(code = "WrongCode"), fixture(duplicate = true), "")) {
+            assertNull(InstagramPhotoPost.countItems(POST) { html })
+        }
+        assertNull(InstagramPhotoPost.countItems(POST) { url -> fixture(video = true, reversed = url.endsWith("captioned/")) })
+        assertNull(InstagramPhotoPost.countItems(POST) { url -> if (url.endsWith("captioned/")) null else fixture(video = true) })
     }
 
     @Test fun mediaHostScopeIsLimitedToInstagramContent() {

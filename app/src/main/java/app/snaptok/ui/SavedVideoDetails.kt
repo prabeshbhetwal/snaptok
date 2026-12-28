@@ -123,8 +123,9 @@ internal fun readSavedMedia(context: Context, uri: Uri): SavedMediaDetails {
     }
 }
 
+/** [album] describes an album with videos in place of the length and size of its first file. */
 @Composable
-internal fun SavedVideoDetails(uri: String) {
+internal fun SavedVideoDetails(uri: String, album: String? = null) {
     val context = LocalContext.current
     val semantics = LocalSnapTokSemanticColors.current
     val state = rememberSavedMedia(uri)
@@ -157,6 +158,8 @@ internal fun SavedVideoDetails(uri: String) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        } else if (album != null) {
+            Text("Saved · $album", style = MaterialTheme.typography.labelLarge)
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(if (media.width > 0) "Saved · ${media.width} × ${media.height}" else "Saved audio", style = MaterialTheme.typography.labelLarge)

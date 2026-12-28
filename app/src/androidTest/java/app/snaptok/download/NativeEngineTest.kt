@@ -18,6 +18,7 @@ class NativeEngineTest {
         assertEquals(extractor.version(), version)
         assertTrue(BundledExtractor.isVersion(version))
         assertTrue(version >= BundledExtractor.VERSION)
+        assertTrue("The engine must run SnapTok's plugins", extractor.acceptsPlugins())
     }
 
     @Test fun verifiesAnUpstreamEngineReleaseWithThePackagedKey() {
