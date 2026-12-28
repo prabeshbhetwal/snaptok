@@ -125,23 +125,56 @@ class CurrentPostServiceTest {
         assertEquals(listOf("", "Copy link"), clicks)
         assertNotNull(shadowOf(service).nextStartedActivity)
     }
-    @Test fun aShareIconInsideAnUnlabelledButtonIsLeftToTheUser() {
-        assertNeverPressed(box(80) { true }.apply {
-            shadowOf(this).addChild(node().apply { contentDescription = "Share video" })
-            shadowOf(this).addChild(node("25.1K"))
-        })
-    }
-    @Test fun aButtonAroundAShareIconAndItsCountIsPressed() {
-        val sheet = tree(node("Copy link", action = { service.tree = tree(); true }))
-        val button = box(80) { service.tree = sheet; true }.apply {
-            contentDescription = "Share video"
-            shadowOf(this).addChild(node().apply { contentDescription = "Share video" })
-            shadowOf(this).addChild(node("25.1K"))
+    private fun icon(description: String = "Share video", type: String = "android.widget.ImageView") =
+        node().apply { contentDescription = description; className = type }
+    /** An unlabelled clickable parent the size of one button. */
+    private fun button(vararg children: AccessibilityNodeInfo, width: Int = 80, action: () -> Boolean = { true }) =
+        box(80, action).apply {
+            @Suppress("DEPRECATION") setBoundsInScreen(android.graphics.Rect(0, 0, width, 80))
+            children.forEach { shadowOf(this).addChild(it) }
         }
-        service.tree = tree(button)
+    private fun assertShareThenCopy(share: (AccessibilityNodeInfo) -> AccessibilityNodeInfo) {
+        clicks.clear()
+        val sheet = tree(node("Copy link", action = { service.tree = tree(); true }))
+        service.tree = share(sheet)
         CurrentPostAccessibilityService.startCapture(); advance(1200)
         assertEquals(listOf("", "Copy link"), clicks)
         assertNotNull(shadowOf(service).nextStartedActivity)
+        CurrentPostAccessibilityService.stopCapture()
+    }
+    @Test fun aShareIconInsideAnUnlabelledButtonIsPressed() {
+        assertShareThenCopy { sheet -> tree(button(icon()) { service.tree = sheet; true }) }
+    }
+    @Test fun aButtonAroundAShareIconAndItsCountIsPressed() {
+        assertShareThenCopy { sheet -> tree(button(icon(), node("25.1K")) { service.tree = sheet; true }) }
+    }
+    @Test fun aFullWidthRowAroundAShareIconIsNeverPressed() {
+        assertNeverPressed(button(icon(), width = 400))
+        assertNeverPressed(button(icon(), node("25.1K"), width = 400))
+    }
+    @Test fun aSmallButtonIsOnlyPressedForAnIconOnItsOwn() {
+        // Visible text, even in a small bubble, and text that is only described.
+        assertNeverPressed(button(node("Share")))
+        assertNeverPressed(button(icon("Share", type = "android.widget.TextView")))
+        // An icon beside text, another label, a second icon or another button.
+        assertNeverPressed(button(icon("Share"), node("Share")))
+        assertNeverPressed(button(icon(), node("Someone")))
+        assertNeverPressed(button(icon(), icon()))
+        assertNeverPressed(button(icon(), node(action = { true })))
+    }
+    @Test fun aShareButtonBesideACommentThatSaysShareIsPressed() {
+        // The button carries its own label.
+        assertShareThenCopy { sheet ->
+            tree(commentRow("Share"), node(action = { service.tree = sheet; true }).apply { contentDescription = "Share video" })
+        }
+        // Only its icon does.
+        assertShareThenCopy { sheet -> tree(commentRow("Share"), button(icon()) { service.tree = sheet; true }) }
+    }
+    @Test fun twoShareButtonsStayAmbiguous() {
+        service.tree = tree(button(icon()), node(action = { true }).apply { contentDescription = "Share video" })
+        CurrentPostAccessibilityService.startCapture(); advance(1000)
+        assertTrue(clicks.isEmpty())
+        assertEquals(CaptureFailureReason.AMBIGUOUS_CONTROLS, CurrentPostCapture.lastDiagnostic.value?.reason)
     }
     @Test fun aPasswordParentIsNeverPressed() {
         val label = node("Share")

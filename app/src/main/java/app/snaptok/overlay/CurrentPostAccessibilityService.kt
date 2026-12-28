@@ -402,7 +402,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
 
     /**
      * One visible, enabled, non-password action only. No guessed coordinates or scrolling. The clickable control must
-     * carry the label itself, or name it on its action. [copyRows] also accepts the one row [isCopyRow] describes.
+     * carry the label itself, name it on its action, or have a shape that [wrapsControl] accepts.
      */
     private fun uniqueControl(
         root: AccessibilityNodeInfo,
@@ -449,7 +449,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                             val usable = canClick(target) && !target.isPassword && target.isEnabled && target.isVisibleToUser &&
                                 target.packageName?.toString() == rootPkg
                             val labelled = matches(target.text) || matches(target.contentDescription) ||
-                                (copyRows && isCopyRow(target, matches))
+                                wrapsControl(target, copyRows, matches)
                             if (usable && !labelled) unclear = true
                             if (usable && labelled &&
                                 found.none { sameControlNode(it.node, target) && it.actionId == AccessibilityNodeInfo.ACTION_CLICK }
@@ -481,18 +481,22 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * True for an unlabelled Copy link row: about the size of one button, holding the label both as text and as
-     * the description of its icon, and nothing else that is labelled or clickable.
+     * True for an unlabelled clickable parent that is still clearly the control. Visible text alone never counts,
+     * because a comment can say "Share". Nothing else inside may be labelled or clickable. Two shapes are accepted:
+     * a parent the size of one button around one described icon, with or without a bare count; and, for
+     * [copyRows], a row holding the label both as text and as the description of its icon.
      */
-    private fun isCopyRow(target: AccessibilityNodeInfo, matches: (CharSequence?) -> Boolean): Boolean {
+    private fun wrapsControl(target: AccessibilityNodeInfo, copyRows: Boolean, matches: (CharSequence?) -> Boolean): Boolean {
         val bounds = Rect().also { target.getBoundsInScreen(it) }
-        if (bounds.isEmpty || bounds.height() > MAX_BUTTON_HEIGHT_DP * resources.displayMetrics.density) return false
+        val limit = MAX_BUTTON_SIZE_DP * resources.displayMetrics.density
+        if (bounds.isEmpty || bounds.height() > limit) return false
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         @Suppress("DEPRECATION")
         queue.add(AccessibilityNodeInfo.obtain(target))
         var visited = 0
-        var hasText = false
-        var hasIcon = false
+        var texts = 0
+        var icons = 0
+        var counts = 0
         try {
             while (queue.isNotEmpty()) {
                 if (visited == MAX_BUTTON_NODES) return false
@@ -501,20 +505,30 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                 visited++
                 try {
                     if (!isTarget && !node.isVisibleToUser) continue
-                    if (node.isPassword) return false
+                    if (node.isPassword || (!isTarget && canClick(node))) return false
                     val labels = listOf(node.text, node.contentDescription).filterNot { it.isNullOrBlank() }
-                    if (labels.any { !matches(it) } || (!isTarget && labels.isEmpty() && canClick(node))) return false
-                    if (matches(node.text)) hasText = true else if (matches(node.contentDescription)) hasIcon = true
+                    when {
+                        labels.isEmpty() -> Unit
+                        isTarget -> return false
+                        labels.all(CurrentPostRules::isCount) -> counts++
+                        !labels.all(matches) -> return false
+                        node.text.isNullOrBlank() && !isTextView(node) -> icons++
+                        else -> texts++
+                    }
                     for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
                 } finally {
                     recycle(node)
                 }
             }
-            return hasText && hasIcon
+            val iconButton = icons == 1 && texts == 0 && counts <= 1 && bounds.width() <= limit
+            return iconButton || (copyRows && icons > 0 && texts > 0 && counts == 0)
         } finally {
             queue.forEach(::recycle)
         }
     }
+
+    private fun isTextView(node: AccessibilityNodeInfo) =
+        node.className?.let { it.endsWith("TextView") || it.endsWith("EditText") } == true
 
     private fun sameControlNode(a: AccessibilityNodeInfo, b: AccessibilityNodeInfo): Boolean {
         if (a == b) return true
@@ -548,7 +562,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
     }
 
     companion object {
-        private const val MAX_BUTTON_HEIGHT_DP = 120
+        private const val MAX_BUTTON_SIZE_DP = 120
         private const val MAX_BUTTON_NODES = 24
         private var instance: CurrentPostAccessibilityService? = null
         internal val connected = MutableStateFlow(false)
