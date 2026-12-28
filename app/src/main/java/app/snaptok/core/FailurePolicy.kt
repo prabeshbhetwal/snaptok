@@ -74,10 +74,12 @@ object FailurePolicy {
             error is SecurityException -> DownloadFailure("Storage access was denied. Open SnapTok and retry.", false)
             "separate audio track" in text ->
                 DownloadFailure("This video’s audio and video tracks could not be combined with sound. Try another format or open the original post.", false)
+            // One source reports "rate-limit reached or login required" for both; with cookies paused, sign-in is the part to fix.
+            429 in httpStatuses || "too many requests" in text ||
+                (("rate-limit" in text || "rate limit" in text) && !(error is CookiesPausedException && "or login required" in text)) ->
+                DownloadFailure("The source is limiting requests. Wait a while before retrying, or open the original post.", false)
             error is CookiesPausedException && (signInRequired(text, httpStatuses) || privateMedia(text)) ->
                 DownloadFailure("This post requires login or is not publicly accessible. Cookies Vault is paused, so this download ran without your sign-in cookies. Turn on Use cookies with downloads, then retry.", false)
-            429 in httpStatuses || "rate-limit" in text || "rate limit" in text || "too many requests" in text ->
-                DownloadFailure("The source is limiting requests. Wait a while before retrying, or open the original post.", false)
             "captcha" in text || 403 in httpStatuses ->
                 DownloadFailure("The source blocked this request. Open the original post to check access, then try again later.", false)
             "requested format" in text || "unsupported url" in text || error is IllegalArgumentException ->

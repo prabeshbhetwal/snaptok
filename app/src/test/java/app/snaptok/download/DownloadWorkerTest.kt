@@ -425,7 +425,7 @@ class DownloadWorkerTest {
 
         assertEquals(listOf("saved-1"), dao.savedBySourceId(job.id, "TikTok:777").map { it.id })
         assertTrue(dao.savedBySourceId("saved-1", "TikTok:777").isEmpty())
-        assertEquals(setOf("saved-1", "saved-2"), dao.savedOutputRefsExcept(job.id).map { it.id }.toSet())
+        assertEquals(setOf("saved-1", "saved-2"), dao.outputRefsExcept(job.id).map { it.id }.toSet())
         assertEquals(setOf("saved-1", "saved-2"), dao.outputRefs().map { it.id }.toSet())
     }
 }

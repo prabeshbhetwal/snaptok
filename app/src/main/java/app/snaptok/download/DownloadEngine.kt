@@ -14,11 +14,13 @@ import app.snaptok.security.PublicNetworkGuard
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.io.File
@@ -31,22 +33,27 @@ internal class CookiesPausedException(cause: NativeExtractorException) : NativeE
     init { initCause(cause) }
 }
 
-/** Applies the Cookies Vault switch when the job runs. The options stored with the job are not changed. */
-internal suspend fun <T> withJobCookies(
-    job: DownloadJob,
+/**
+ * The only route from the Cookies Vault to the extractor, for downloads and inspection. [cookiesEnabled] is the
+ * live switch, checked again under the vault lock as the cookies are read, so waiting work honours a pause.
+ * An extractor that already has its cookies when the user pauses may finish. Stored job options are not changed.
+ */
+internal suspend fun <T> withCookies(
+    url: String,
+    requested: Boolean,
     vault: CookieVault?,
     cacheDir: File,
     cookiesEnabled: () -> Boolean,
     extract: suspend (File?) -> T,
-): T = when {
-    !job.useCookies -> extract(null)
-    !cookiesEnabled() -> try {
-        extract(null)
+): T {
+    if (!requested) return extract(null)
+    var paused = !cookiesEnabled()
+    return try {
+        if (paused || vault == null || !vault.hasCookies()) extract(null)
+        else vault.useScopedTempFile(cacheDir, url, { cookiesEnabled().also { paused = !it } }, extract)
     } catch (error: NativeExtractorException) {
-        throw CookiesPausedException(error)
+        throw if (paused) CookiesPausedException(error) else error
     }
-    vault != null && vault.hasCookies() -> vault.useScopedTempFile(cacheDir, job.url, extract)
-    else -> extract(null)
 }
 
 /** Native extraction stays behind this boundary so the provider can be replaced. */
@@ -219,7 +226,7 @@ class YtDlpEngine(
                 }
             }
 
-            withJobCookies(job, cookieVault, context.cacheDir, cookiesEnabled, runWithCookie)
+            withCookies(job.url, job.useCookies, cookieVault, context.cacheDir, cookiesEnabled, runWithCookie)
         }
 
     suspend fun inspect(url: String, playlistCap: Int = 50, useCookies: Boolean = false): AvailableQualities =
@@ -297,13 +304,8 @@ class YtDlpEngine(
             }
 
             withTimeout(90_000L) {
-                val vault = cookieVault
-                if (useCookies && vault != null && vault.hasCookies()) {
-                    vault.useScopedTempFile(context.cacheDir, url) { cookieFile ->
-                        runInterruptible(Dispatchers.IO) { runInspect(cookieFile) }
-                    }
-                } else {
-                    runInterruptible(Dispatchers.IO) { runInspect(null) }
+                withCookies(url, useCookies, cookieVault, context.cacheDir, cookiesEnabled) { cookieFile ->
+                    runInterruptible(Dispatchers.IO) { runInspect(cookieFile) }
                 }
             }
         }
@@ -325,7 +327,7 @@ class YtDlpEngine(
     }
 }
 
-private class ConcurrencyGate(private val maxPermits: () -> Int) {
+internal class ConcurrencyGate(private val maxPermits: () -> Int) {
     private val lock = Mutex()
     private var active = 0
     private var exclusive = false
@@ -346,10 +348,7 @@ private class ConcurrencyGate(private val maxPermits: () -> Int) {
         return try {
             block()
         } finally {
-            lock.withLock {
-                active--
-                wakeAll()
-            }
+            release { active-- }
         }
     }
 
@@ -368,16 +367,15 @@ private class ConcurrencyGate(private val maxPermits: () -> Int) {
         return try {
             block()
         } finally {
-            lock.withLock {
-                exclusive = false
-                wakeAll()
-            }
+            release { exclusive = false }
         }
     }
 
-    private fun wakeAll() {
-        while (waiters.isNotEmpty()) {
-            waiters.removeFirst().complete(Unit)
+    /** A cancelled download must still give its permit back when the lock is busy. */
+    private suspend fun release(change: () -> Unit) = withContext(NonCancellable) {
+        lock.withLock {
+            change()
+            while (waiters.isNotEmpty()) waiters.removeFirst().complete(Unit)
         }
     }
 }

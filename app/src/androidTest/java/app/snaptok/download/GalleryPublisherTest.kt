@@ -41,8 +41,10 @@ class GalleryPublisherTest {
         })!!
         try {
             val video = DownloadedVideo(file, "SnapTok publication test")
-            uri = Uri.parse(publisher.publish(job, video))
-            assertEquals(uri.toString(), publisher.publish(job, video))
+            val published = publisher.publishFile(job, video)
+            assertTrue(published.created)
+            uri = Uri.parse(published.uri)
+            assertEquals(PublishedFile(uri.toString(), created = false), publisher.publishFile(job, video))
             val query = Bundle().apply {
                 putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaStore.Video.Media.DISPLAY_NAME} = ?")
                 putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf("SnapTok-${job.id}.mp4"))

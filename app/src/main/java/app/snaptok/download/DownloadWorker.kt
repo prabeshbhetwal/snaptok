@@ -52,12 +52,12 @@ private const val MAX_REPLACEMENT_NAMES = 20
  * Publishes under the job's stable name. A file kept from an earlier save may still hold that name,
  * so its replacement takes the next stable one, which a restarted attempt will find again.
  */
-private suspend fun VideoPublisher.publishBeside(job: DownloadJob, suffix: String, asset: DownloadedVideo, replacing: Boolean): String {
+private suspend fun VideoPublisher.publishBeside(job: DownloadJob, suffix: String, asset: DownloadedVideo, replacing: Boolean): PublishedFile {
     var revision = 0
     while (true) {
         val id = if (revision == 0) job.id else "${job.id}-r$revision"
         try {
-            return publish(job.copy(id = id + suffix), asset)
+            return publishFile(job.copy(id = id + suffix), asset)
         } catch (conflict: DestinationConflictException) {
             if (!replacing || ++revision > MAX_REPLACEMENT_NAMES) throw conflict
         }
@@ -173,7 +173,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             withContext(NonCancellable) {
                 container.publication.withLock {
                     dao.metadata(jobId, video.creator, video.caption, video.sourceId)
-                    val sharedFiles = dao.savedOutputRefsExcept(jobId)
+                    // Another entry may need these files whatever its status, including a failed or queued repair.
+                    val sharedFiles = dao.outputRefsExcept(jobId)
                         .flatMap { it.outputs().map { output -> savedFileKey(output.uri) } }
                         .toSet()
                     // Files from an earlier save stay in place and on record until their replacements are Saved.
@@ -210,10 +211,10 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                         }
                         val saved = duplicate?.outputs() ?: assets.mapIndexed { index, asset ->
                             val suffix = if (assets.size == 1 && !asset.photo) "" else "-${(index + 1).toString().padStart(3, '0')}"
-                            val uri = publisher.publishBeside(job, suffix, asset, replacing = previous.isNotEmpty())
+                            val (uri, created) = publisher.publishBeside(job, suffix, asset, replacing = previous.isNotEmpty())
                             MediaOutput(uri, asset.mimeType, asset.title).also { output ->
                                 val file = savedFileKey(output.uri)
-                                if (file !in sharedFiles && file !in previousFiles) {
+                                if (created && file !in sharedFiles && file !in previousFiles) {
                                     published += output
                                     dao.outputs(jobId, encodeOutputs(previous + published))
                                 }

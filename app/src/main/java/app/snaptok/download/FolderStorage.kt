@@ -8,6 +8,9 @@ import androidx.core.net.toUri
 import app.snaptok.data.DownloadJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.DataInputStream
+import java.io.EOFException
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
@@ -16,6 +19,20 @@ open class DestinationUnavailableException(message: String) : IOException(messag
 
 /** The destination already holds a different file under the name this download would use. */
 class DestinationConflictException(message: String) : DestinationUnavailableException(message)
+
+/** True when [input] holds nothing beyond the start of [file], as an interrupted copy of it would. */
+internal fun isInterruptedCopy(input: InputStream, file: File): Boolean =
+    DataInputStream(file.inputStream().buffered()).use { source ->
+        val copied = ByteArray(64 * 1024)
+        val original = ByteArray(copied.size)
+        var count = input.read(copied)
+        while (count >= 0) {
+            try { source.readFully(original, 0, count) } catch (_: EOFException) { return false }
+            for (index in 0 until count) if (copied[index] != original[index]) return false
+            count = input.read(copied)
+        }
+        true
+    }
 
 /** SAF access is confined to the folder the user explicitly selected. */
 class FolderStorage(private val context: Context) {
@@ -41,7 +58,7 @@ class FolderStorage(private val context: Context) {
         }
     }
 
-    suspend fun publish(job: DownloadJob, video: DownloadedVideo): String = withContext(Dispatchers.IO) {
+    suspend fun publish(job: DownloadJob, video: DownloadedVideo): PublishedFile = withContext(Dispatchers.IO) {
         val tree = requireNotNull(job.destinationTreeUri).toUri()
         try {
             labelAndValidate(tree)
@@ -55,15 +72,24 @@ class FolderStorage(private val context: Context) {
             }
 
             val finalName = MediaNaming.fileName(job, video)
-            val partialName = ".SnapTok-${job.id}.partial.${video.extension}"
             val expectedHash = video.file.inputStream().use(::hash)
             val existing = children(tree, parentDocId)
             existing.firstOrNull { it.name == finalName }?.let {
                 val actual = resolver.openInputStream(it.uri)?.use(::hash)
-                if (actual != null && actual.contentEquals(expectedHash)) return@withContext it.uri.toString()
+                if (actual != null && actual.contentEquals(expectedHash)) return@withContext PublishedFile(it.uri.toString(), created = false)
                 throw DestinationConflictException("A conflicting file already exists in the selected folder. Choose another folder and download again.")
             }
-            existing.filter { it.name == partialName }.forEach { DocumentsContract.deleteDocument(resolver, it.uri) }
+            // The name alone does not prove a partial file is ours. Remove it only if the new file contains all of it.
+            val partialStem = ".SnapTok-${job.id}.partial"
+            val interrupted = existing.filter { child ->
+                child.name.startsWith(partialStem) && child.mimeType != DocumentsContract.Document.MIME_TYPE_DIR &&
+                    runCatching { resolver.openInputStream(child.uri)?.use { isInterruptedCopy(it, video.file) } }.getOrNull() == true
+            }
+            interrupted.forEach { DocumentsContract.deleteDocument(resolver, it.uri) }
+            val taken = (existing - interrupted.toSet()).map { it.name }.toSet()
+            val partialName = generateSequence(0) { it + 1 }
+                .map { if (it == 0) "$partialStem.${video.extension}" else "$partialStem-$it.${video.extension}" }
+                .first { it !in taken }
             val partial = DocumentsContract.createDocument(resolver, parentUri, video.mimeType, partialName) ?: unavailable()
             try {
                 val flags = resolver.query(partial, arrayOf(DocumentsContract.Document.COLUMN_FLAGS), null, null, null)?.use {
@@ -78,7 +104,7 @@ class FolderStorage(private val context: Context) {
                     throw IOException("Saved file did not pass verification")
                 }
                 val complete = DocumentsContract.renameDocument(resolver, partial, finalName) ?: unavailable()
-                complete.toString()
+                PublishedFile(complete.toString(), created = true)
             } catch (error: Exception) {
                 runCatching { DocumentsContract.deleteDocument(resolver, partial) }
                 throw error

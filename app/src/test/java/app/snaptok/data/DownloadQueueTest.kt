@@ -3,6 +3,12 @@ package app.snaptok.data
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.*
 import org.junit.Assert.*
@@ -224,6 +230,56 @@ class DownloadQueueTest {
             assertTrue(error.message!!.contains("blocked"))
         }
         assertTrue(dao.incomplete().isEmpty())
+    }
+
+    @Test fun callerCancelledBetweenTheDatabaseAndWorkManagerStillSchedules() = runBlocking {
+        lateinit var caller: Job
+        val scheduled = mutableListOf<String>()
+        val stored = dao
+        val cancelling = object : DownloadDao by stored {
+            override suspend fun insert(job: DownloadJob) = stored.insert(job).also { caller.cancel() }
+            override suspend fun reset(id: String) = stored.reset(id).also { caller.cancel() }
+            override suspend fun missing(id: String) = stored.missing(id).also { caller.cancel() }
+            override suspend fun resetWithRecoveryOptions(id: String, tree: String?, label: String, limit: Int, music: Boolean, key: String) =
+                stored.resetWithRecoveryOptions(id, tree, label, limit, music, key).also { caller.cancel() }
+        }
+        // The real scheduler switches dispatcher, which stops a cancelled caller.
+        val work = object : DownloadScheduler {
+            override suspend fun schedule(id: String, replace: Boolean) { currentCoroutineContext().ensureActive(); scheduled += id }
+            override suspend fun cancel(id: String) = Unit
+        }
+        val local = DownloadQueue(cancelling, work, fileExists = { false })
+        suspend fun cancelledCallerSchedules(action: suspend () -> Unit) {
+            scheduled.clear()
+            coroutineScope {
+                caller = launch(start = CoroutineStart.LAZY) { action() }
+                caller.join()
+            }
+            val job = stored.incomplete().single()
+            assertEquals(JobStatus.QUEUED, job.status)
+            assertEquals(listOf(job.id), scheduled)
+        }
+        cancelledCallerSchedules { local.enqueue(URL) }
+        val id = stored.incomplete().single().id
+        stored.failed(id, JobStatus.FAILED, "Fixture")
+        cancelledCallerSchedules { local.retry(id) }
+        stored.failed(id, JobStatus.FAILED, "Fixture")
+        cancelledCallerSchedules { local.enqueue(URL) }
+        stored.failed(id, JobStatus.FAILED, "Fixture")
+        cancelledCallerSchedules { local.retryWithSizeLimit(id, 2048) }
+        stored.saved(id, "Saved", "content://media/1")
+        cancelledCallerSchedules { local.enqueue(URL) }
+    }
+
+    @Test fun requeueingAnOlderEntryKeepsItsOnlyFileRecord() = runBlocking {
+        val uri = "content://media/external/video/media/7"
+        dao.insert(DownloadJob("legacy", URL, status = JobStatus.SAVED, title = "Legacy", mediaUri = uri))
+        assertEquals("[]", dao.get("legacy")!!.outputsJson)
+        val unavailable = DownloadQueue(dao, scheduler, fileExists = { false })
+        assertEquals("Saved file missing — downloading again", unavailable.enqueue(URL))
+        val queued = dao.get("legacy")!!
+        assertEquals(JobStatus.QUEUED, queued.status)
+        assertEquals(listOf(MediaOutput(uri, "video/mp4", "Legacy")), queued.outputs())
     }
 
     private class FakeScheduler : DownloadScheduler {

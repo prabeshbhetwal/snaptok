@@ -32,7 +32,7 @@ class JobCookiesTest {
     }
 
     private fun cookiesPassed(job: DownloadJob, enabled: Boolean): Boolean = runBlocking {
-        withJobCookies(job, vault, cache, { enabled }) { file ->
+        withCookies(job.url, job.useCookies, vault, cache, { enabled }) { file ->
             file != null && "test-token" in nativeDownloadOptions(job, cache, file).let { options ->
                 File(options[options.indexOf("--cookies") + 1]).readText()
             }
@@ -49,6 +49,30 @@ class JobCookiesTest {
         assertEquals(1, reads)
     }
 
+    @Test fun pausingWhileWaitingForTheVaultIsHonouredBeforeItIsRead() = runBlocking {
+        var checks = 0
+        try {
+            withCookies<Unit>(job.url, true, vault, cache, { checks++ == 0 }) { file ->
+                assertNull(file)
+                throw NativeExtractorException("ERROR: [youtube] abc: Sign in to confirm your age.")
+            }
+            throw AssertionError("Expected the extractor failure")
+        } catch (error: CookiesPausedException) {
+            assertEquals(2, checks)
+            assertEquals(0, reads)
+        }
+    }
+
+    @Test fun pausedMessageNeverReplacesAnExplicitRateLimit() {
+        for (stderr in listOf(
+            "ERROR: [youtube] abc: HTTP Error 429: Too Many Requests. Sign in to continue.",
+            "ERROR: [youtube] abc: The current session has been rate-limited. Log in or try again later; login may help.",
+        )) {
+            val result = failure(job, enabled = false, stderr)
+            assertTrue(result.message, result.message.startsWith("The source is limiting requests."))
+        }
+    }
+
     @Test fun turningCookiesOnDoesNotAddThemToAJobQueuedWithout() {
         assertFalse(cookiesPassed(job.copy(useCookies = false), enabled = true))
         assertEquals(0, reads)
@@ -56,7 +80,7 @@ class JobCookiesTest {
 
     private fun failure(job: DownloadJob, enabled: Boolean, stderr: String) = runBlocking {
         try {
-            withJobCookies<Unit>(job, vault, cache, { enabled }) { throw NativeExtractorException(stderr) }
+            withCookies<Unit>(job.url, job.useCookies, vault, cache, { enabled }) { throw NativeExtractorException(stderr) }
             throw AssertionError("Expected the extractor failure")
         } catch (error: NativeExtractorException) {
             assertEquals(stderr, error.message)

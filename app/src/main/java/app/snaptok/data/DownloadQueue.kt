@@ -7,6 +7,7 @@ import app.snaptok.download.DownloadWorker
 import app.snaptok.download.MediaNaming
 import app.snaptok.security.CustomArgsPolicy
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -53,19 +54,20 @@ class DownloadQueue(
                     // User disabled skipDuplicates: enqueue a distinct copy with a fresh requestKey suffix.
                     val copyId = UUID.randomUUID().toString()
                     val copyJob = newJob(copyId, link.url, options, "$key|copy=$copyId")
-                    dao.insert(copyJob)
-                    schedule(copyJob.id)
+                    insertAndSchedule(copyJob)
                     return@withLock "Queued — you can keep scrolling"
                 }
                 dao.requestOptions(existing.id, options.unmetered, options.charging, options.maxSizeMb)
-                attempts.supersede(existing.id) { dao.missing(existing.id) }
-                schedule(existing.id, replace = true)
+                requeue(existing.id) {
+                    // Older entries hold their file only in mediaUri, which missing() clears.
+                    dao.outputs(existing.id, encodeOutputs(existing.outputs()))
+                    dao.missing(existing.id)
+                }
                 return@withLock "Saved file missing — downloading again"
             }
             if (existing.status in listOf(JobStatus.FAILED, JobStatus.CANCELLED)) {
                 dao.requestOptions(existing.id, options.unmetered, options.charging, options.maxSizeMb)
-                attempts.supersede(existing.id) { dao.reset(existing.id) }
-                schedule(existing.id, replace = true)
+                requeue(existing.id) { dao.reset(existing.id) }
                 return@withLock "Queued again"
             }
             schedule(existing.id)
@@ -73,8 +75,7 @@ class DownloadQueue(
         }
 
         val job = newJob(UUID.randomUUID().toString(), link.url, options, key)
-        dao.insert(job)
-        schedule(job.id)
+        insertAndSchedule(job)
         "Queued — you can keep scrolling"
     }
 
@@ -106,7 +107,8 @@ class DownloadQueue(
     suspend fun retry(id: String) = lock.withLock {
         val job = dao.get(id) ?: return@withLock
         requireDirectDownload(job)
-        if (attempts.supersede(id) { dao.reset(id) } > 0) schedule(id, replace = true)
+        requeue(id) { dao.reset(id) }
+        Unit
     }
 
     suspend fun retryWithFolder(id: String, tree: String?, label: String): String = recover(id) { options ->
@@ -161,11 +163,10 @@ class DownloadQueue(
         }
         val existing = dao.findRequest(key)
         require(existing == null || existing.id == id) { "This download already has an entry with those options. Check Library." }
-        val requeued = attempts.supersede(id) {
+        val requeued = requeue(id) {
             dao.resetWithRecoveryOptions(id, options.destinationTreeUri, options.destinationLabel, options.maxSizeMb, options.slideMusic, key)
         }
         require(requeued == 1) { "This download is no longer eligible for recovery." }
-        schedule(id, replace = true)
         "Queued again"
     }
 
@@ -239,6 +240,16 @@ class DownloadQueue(
     private fun requireDirectDownload(job: DownloadJob) {
         require(!job.requestKey.startsWith("export:")) { "Export again from the original file." }
         require(!job.requestKey.startsWith("import:")) { "Imported files cannot be re-downloaded." }
+    }
+
+    /** A caller that goes away between the two steps must not leave a Queued row without work. */
+    private suspend fun requeue(id: String, reset: suspend () -> Int): Int = withContext(NonCancellable) {
+        attempts.supersede(id, reset).also { changed -> if (changed > 0) schedule(id, replace = true) }
+    }
+
+    private suspend fun insertAndSchedule(job: DownloadJob) = withContext(NonCancellable) {
+        dao.insert(job)
+        schedule(job.id)
     }
 
     private suspend fun schedule(id: String, replace: Boolean = false) = scheduler.schedule(id, replace)

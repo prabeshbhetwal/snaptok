@@ -42,7 +42,11 @@ class ReplaceSavedFilesTest {
         val removed = mutableListOf<String>()
         var beforePublish: suspend (Int) -> Unit = {}
         var beforeRemove: suspend (String) -> Unit = {}
+        /** Names that already hold identical content, as the publishers detect by comparing bytes. */
+        val identical = mutableMapOf<String, String>()
         private var published = 0
+        override suspend fun publishFile(job: DownloadJob, video: DownloadedVideo): PublishedFile =
+            identical["SnapTok-${job.id}"]?.let { PublishedFile(it, created = false) } ?: super.publishFile(job, video)
         override suspend fun publish(job: DownloadJob, video: DownloadedVideo): String {
             val name = "SnapTok-${job.id}"
             if (name in files.values) throw DestinationConflictException("A conflicting file already exists")
@@ -74,8 +78,8 @@ class ReplaceSavedFilesTest {
         dao.insert(DownloadJob(ID, URL, status = status, outputsJson = encodeOutputs(old)))
         assertEquals(1, dao.reset(ID))
     }
-    private suspend fun save(using: DownloadDao = dao) =
-        TestListenableWorkerBuilder<DownloadWorker>(context, inputData = workDataOf("jobId" to ID)).build()
+    private suspend fun save(using: DownloadDao = dao, id: String = ID) =
+        TestListenableWorkerBuilder<DownloadWorker>(context, inputData = workDataOf("jobId" to id)).build()
             .execute(using, album, gallery, false)
     private suspend fun assertOldFilesKept(recorded: List<MediaOutput>) {
         val job = dao.get(ID)!!
@@ -220,6 +224,62 @@ class ReplaceSavedFilesTest {
             .execute(dao, single, reusing, false)
         assertEquals(JobStatus.SAVED, dao.get(ID)!!.status)
         assertEquals(listOf(old[0].uri), dao.get(ID)!!.outputs().map { it.uri })
+    }
+
+    @Test fun filesSharedByTwoQueuedRepairsSurviveTheFirstSaveAndTheSecondFailure() = runBlocking {
+        val recorded = savedAlbumWithAMissingFile()
+        dao.insert(DownloadJob("other", URL, status = JobStatus.SAVED, mediaUri = old[0].uri,
+            outputsJson = encodeOutputs(recorded), requestKey = "other"))
+        assertEquals(1, dao.missing("other"))
+
+        save()
+        assertEquals(JobStatus.SAVED, dao.get(ID)!!.status)
+        assertTrue("The other repair still needs the originals", gallery.files.keys.containsAll(old.map { it.uri }))
+
+        var seen = 0
+        gallery.beforePublish = { if (++seen == 2) throw IOException("No space left on device") }
+        save(id = "other")
+        assertEquals(JobStatus.FAILED, dao.get("other")!!.status)
+        assertEquals(recorded, dao.get("other")!!.outputs())
+        assertTrue(gallery.files.keys.containsAll(old.map { it.uri } + dao.get(ID)!!.outputs().map { it.uri }))
+
+        gallery.beforePublish = {}
+        assertEquals(1, dao.reset("other"))
+        save(id = "other")
+        assertEquals(JobStatus.SAVED, dao.get("other")!!.status)
+        assertTrue("The last entry to need them replaces them", old.none { it.uri in gallery.files })
+    }
+
+    @Test fun filesOnRecordForAnotherEntryAreKeptWhateverItsStatus() = runBlocking {
+        for (status in listOf(JobStatus.QUEUED, JobStatus.DOWNLOADING, JobStatus.SAVING, JobStatus.RETRYING,
+            JobStatus.SAVED, JobStatus.FAILED, JobStatus.CANCELLED)) {
+            dao.insert(DownloadJob("other-$status", URL, status = status, outputsJson = encodeOutputs(old), requestKey = "other-$status"))
+            dao.insert(DownloadJob("job-$status", URL, outputsJson = encodeOutputs(old), requestKey = "job-$status"))
+            save(id = "job-$status")
+            assertEquals(JobStatus.SAVED, dao.get("job-$status")!!.status)
+            assertTrue(status, gallery.removed.isEmpty())
+            dao.outputs("other-$status", "[]")
+        }
+    }
+
+    @Test fun rollbackKeepsAnIdenticalFileThisJobDidNotCreate() = runBlocking {
+        gallery.files.clear()
+        val found = "content://media/external_primary/images/media/50"
+        gallery.files[found] = "SnapTok-$ID-001"
+        gallery.identical["SnapTok-$ID-001"] = found
+        dao.insert(DownloadJob(ID, URL))
+        gallery.beforePublish = { if (it == 2) throw IOException("No space left on device") }
+        save()
+        assertEquals(JobStatus.FAILED, dao.get(ID)!!.status)
+        assertEquals("Only the file created here is rolled back", listOf(found), gallery.files.keys.toList())
+        assertEquals(1, gallery.removed.size)
+        assertTrue(dao.get(ID)!!.outputs().isEmpty())
+
+        gallery.beforePublish = {}
+        assertEquals(1, dao.reset(ID))
+        save()
+        assertEquals(JobStatus.SAVED, dao.get(ID)!!.status)
+        assertEquals(found, dao.get(ID)!!.mediaUri)
     }
 
     private companion object {
