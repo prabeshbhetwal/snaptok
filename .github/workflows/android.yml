@@ -88,6 +88,13 @@ jobs:
             !work/gradle-home/caches/**/gc.properties
           key: gradle-build-${{ runner.os }}-${{ hashFiles('**/*.gradle.kts', 'gradle.properties', 'gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: gradle-build-${{ runner.os }}-
+      # Robolectric downloads its Android jars into ~/.m2 while the tests run, outside Gradle's cache.
+      - name: Cache Robolectric
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-${{ hashFiles('app/build.gradle.kts') }}
+          restore-keys: robolectric-${{ runner.os }}-
       - name: Unit tests, lint and Preview assembly
         run: |
           sh scripts/build-local.sh :app:testDebugUnitTest :app:lintPreview :app:assemblePreview :app:assembleDebugAndroidTest \
