@@ -18,11 +18,13 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
+import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
 import app.snaptok.SnapTokApplication
+import app.snaptok.data.DownloadJob
 import app.snaptok.data.DownloadOptions
 import app.snaptok.data.DownloadQueue
 import app.snaptok.data.DownloadScheduler
@@ -30,6 +32,7 @@ import app.snaptok.data.JobStatus
 import app.snaptok.data.LinkSubmission
 import app.snaptok.data.PlaylistItems
 import app.snaptok.data.SaveOutcome
+import app.snaptok.data.downloadRequestKey
 import app.snaptok.data.linkSubmissionFactory
 import app.snaptok.overlay.CaptureFailureReason
 import app.snaptok.overlay.CurrentPostCapture
@@ -493,15 +496,49 @@ class ShareLifecycleTest {
     }
 
     /** Opens the screen as a new process would, with [status] in the database for the link handed over before. */
-    private fun restoreWithJob(status: String, file: File? = null): ShareActivity {
+    private fun restoreWithJob(status: String, file: File? = null) = restoreAfter(VIDEO) {
+        execSQL("UPDATE downloads SET status = ?, mediaUri = ?", arrayOf(status, file?.let { Uri.fromFile(it).toString() }))
+    }
+
+    private fun restoreAfter(link: String, change: SupportSQLiteDatabase.() -> Unit): ShareActivity {
         hold = CompletableDeferred()
-        val first = open(share(VIDEO))
+        val first = open(share(link))
         await("the job") { scheduleCalls == 1 }
         val state = Bundle()
         first.saveInstanceState(state).pause().stop().destroy()
-        container.database.openHelper.writableDatabase.execSQL("UPDATE downloads SET status = ?, mediaUri = ?",
-            arrayOf(status, file?.let { Uri.fromFile(it).toString() }))
-        return open(share(VIDEO), state).get()
+        container.database.openHelper.writableDatabase.change()
+        return open(share(link), state).get()
+    }
+
+    /** SnapTok 2.1.0 saved one item of a post under the plain key, so the whole post is stored under its own. */
+    private fun restoreWholePost(olderFile: File, change: SupportSQLiteDatabase.() -> Unit): ShareActivity {
+        val options = container.preferences.optionsFor(POST)
+        runBlocking {
+            container.dao.insert(DownloadJob("older", POST, status = JobStatus.SAVED, title = "First item",
+                mediaUri = Uri.fromFile(olderFile).toString(), requestKey = downloadRequestKey(POST, options),
+                sourceId = "Instagram:ChildItem12", container = options.container))
+        }
+        return restoreAfter(POST) {
+            assertEquals(2, jobs().size)
+            change()
+        }
+    }
+
+    @Test fun aWholePostIsFoundUnderItsOwnKey() {
+        val restored = restoreWholePost(File(application.cacheDir, "deleted.mp4")) {
+            execSQL("UPDATE downloads SET status = 'Downloading' WHERE id != 'older'")
+        }
+        await("the queue check") { restored.isFinishing }
+        assertEquals("Already in your Library", ShadowToast.getTextOfLatestToast())
+        assertEquals(1, scheduleCalls)
+    }
+
+    @Test fun anOlderSingleItemDoesNotConfirmTheWholePost() {
+        val file = File(application.cacheDir, "first-item.mp4").apply { writeText("video") }
+        val restored = restoreWholePost(file) { execSQL("DELETE FROM downloads WHERE id != 'older'") }
+        await("the queue check") { restored.pendingShares.single().error != null }
+        assertEquals(ShareActivity.UNCONFIRMED, restored.pendingShares.single().error)
+        assertFalse(restored.isFinishing)
     }
 
     @Test fun aStoredJobThatMayNotBeScheduledIsLeftUnconfirmed() {
@@ -563,6 +600,7 @@ class ShareLifecycleTest {
 
     private companion object {
         const val VIDEO = "https://www.tiktok.com/@author/video/1234567890"
+        const val POST = "https://www.instagram.com/p/Fixture1234/"
         const val PLAYLIST = "https://www.youtube.com/playlist?list=PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf"
     }
 }

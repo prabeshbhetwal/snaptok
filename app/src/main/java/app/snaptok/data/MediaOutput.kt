@@ -3,8 +3,27 @@ package app.snaptok.data
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** [unfinished] marks a file published by an attempt that has not been Saved, unlike one kept from an earlier save. */
-data class MediaOutput(val uri: String, val mimeType: String, val label: String, val unfinished: Boolean = false)
+/**
+ * Which item of which post a file holds. [post] is a source id and [id] the source's own id of the item, blank if it
+ * gave none. [position] counts from 1, or is 0 for a slideshow of the whole post. [of] includes items that were missing.
+ */
+data class ItemPlace(val post: String, val id: String, val position: Int, val of: Int)
+
+/**
+ * [unfinished] marks a file published by an attempt that has not been Saved, unlike one from an earlier save.
+ * [kept] marks a file from an earlier save that nothing in the latest one replaces, so it may be the only copy.
+ */
+data class MediaOutput(
+    val uri: String,
+    val mimeType: String,
+    val label: String,
+    val unfinished: Boolean = false,
+    val kept: Boolean = false,
+    val place: ItemPlace? = null,
+)
+
+/** Subtitles can be saved and shared, but never opened as the media of an entry. */
+internal val MediaOutput.isMedia get() = listOf("image/", "video/", "audio/").any(mimeType::startsWith)
 
 internal fun fallbackMimeType(audioOnly: Boolean, container: String, audioFormat: String): String =
     if (audioOnly) {
@@ -38,7 +57,11 @@ internal fun parseMediaOutputs(
         val json = JSONArray(outputsJson)
         (0 until json.length()).map { index ->
             json.getJSONObject(index).let {
-                MediaOutput(it.getString("uri"), it.getString("mimeType"), it.getString("label"), it.optBoolean("unfinished"))
+                val place = it.optJSONObject("place")?.let { place ->
+                    ItemPlace(place.optString("post"), place.optString("id"), place.optInt("position"), place.optInt("of"))
+                }
+                MediaOutput(it.getString("uri"), it.getString("mimeType"), it.getString("label"),
+                    it.optBoolean("unfinished"), it.optBoolean("kept"), place)
             }
         }
     }.getOrDefault(emptyList())
@@ -77,6 +100,11 @@ fun DownloadJob.unfinishedOutputs(): List<MediaOutput> = when {
 fun encodeOutputs(values: List<MediaOutput>): String = JSONArray().apply {
     values.forEach {
         val json = JSONObject().put("uri", it.uri).put("mimeType", it.mimeType).put("label", it.label)
-        put(if (it.unfinished) json.put("unfinished", true) else json)
+        if (it.unfinished) json.put("unfinished", true)
+        if (it.kept) json.put("kept", true)
+        it.place?.let { place ->
+            json.put("place", JSONObject().put("post", place.post).put("id", place.id).put("position", place.position).put("of", place.of))
+        }
+        put(json)
     }
 }.toString()

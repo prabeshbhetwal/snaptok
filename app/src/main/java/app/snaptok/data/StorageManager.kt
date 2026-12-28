@@ -120,7 +120,7 @@ class StorageManager(
             remaining.removeAll { savedFileKey(it.uri) == key }
             // The entry must never list or open a deleted file, even if the next one cannot be deleted.
             val primary = current.mediaUri?.takeIf { savedFileKey(it) !in removed }
-                ?: (remaining.firstOrNull { output -> listOf("image/", "video/", "audio/").any(output.mimeType::startsWith) } ?: remaining.firstOrNull())?.uri
+                ?: remaining.firstOrNull { it.isMedia }?.uri
             dao.remainingOutputs(current.id, encodeOutputs(remaining), primary)
         }
         // An unsaved entry can only be removed once it lists no files, including any kept for other entries.

@@ -3,11 +3,14 @@ package app.snaptok.download
 import android.content.Context
 import app.snaptok.core.AvailableQualities
 import app.snaptok.core.DownloadDiagnostics
+import app.snaptok.core.FailurePolicy
 import app.snaptok.core.MediaChoice
 import app.snaptok.core.VideoLink
 import app.snaptok.core.VideoQuality
 import app.snaptok.core.hostMatches
 import app.snaptok.data.DownloadJob
+import app.snaptok.data.FIRST_ITEM_ONLY
+import app.snaptok.data.ItemPlace
 import app.snaptok.security.CookieVault
 import app.snaptok.security.CustomArgsPolicy
 import app.snaptok.security.PublicNetworkGuard
@@ -17,11 +20,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.URI
@@ -29,7 +34,7 @@ import java.net.URI
 class CustomArgsRejectedException(message: String) : IOException(message)
 
 /** Extraction failed for a job that asked for cookies while the Cookies Vault was paused. */
-internal class CookiesPausedException(cause: NativeExtractorException) : NativeExtractorException(cause.message.orEmpty()) {
+internal class CookiesPausedException(cause: NativeExtractorException) : NativeExtractorException(cause.message.orEmpty(), cause.stdout) {
     init { initCause(cause) }
 }
 
@@ -56,6 +61,10 @@ internal suspend fun <T> withCookies(
     }
 }
 
+/** Whether [withCookies] left out the cookies that [job] asked for because the vault is paused. */
+internal fun ranWithCookiesPaused(job: DownloadJob, cookieFile: File?, cookiesEnabled: () -> Boolean) =
+    job.useCookies && cookieFile == null && !cookiesEnabled()
+
 /** Native extraction stays behind this boundary so the provider can be replaced. */
 interface DownloadEngine {
     suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo
@@ -74,6 +83,14 @@ data class DownloadedVideo(
     val extraOutputs: List<DownloadedVideo> = emptyList(),
     val subtitle: Boolean = false,
     val verified: Boolean = false,
+    /** The place in the source post. It names the published file, so an item keeps its name when others are missing. */
+    val position: Int? = null,
+    /** Replaces [title] in the file name when the title would change between attempts, such as "2 of 3 items". */
+    val fileTitle: String? = null,
+    /** Set when the post has items that are not among these outputs. Such a download must never be marked Saved. */
+    val incomplete: IncompletePost? = null,
+    /** Decides which earlier file this one replaces. Without it, none is. */
+    val place: ItemPlace? = null,
 ) {
     val mimeType: String
         get() = when {
@@ -143,7 +160,18 @@ class YtDlpEngine(
                 return@withDownloadPermit it
             }
             try {
-                downloadStandard(job, directory, progress)
+                downloadStandard(photoDownloader, job, directory, progress)
+            } catch (photos: PhotoOnlyPostException) {
+                withTimeout(PHOTO_TIMEOUT_MS) {
+                    val embedded = try {
+                        InstagramPhotoPost.load(job.url)
+                    } catch (_: IOException) {
+                        currentCoroutineContext().ensureActive()
+                        null
+                    }
+                    val album = photos.album(embedded) ?: return@withTimeout photoIo { photos.savePartly() }
+                    photoDownloader.downloadAlbum(job, album, directory, PhotoSource.INSTAGRAM, progress)
+                }
             } catch (error: NativeExtractorException) {
                 currentCoroutineContext().ensureActive()
                 nativeTikTokPhotoAliasId(job, error.message)?.let { id ->
@@ -152,7 +180,12 @@ class YtDlpEngine(
                     } ?: throw error
                 }
                 val source = nativeAlbumFallback(job, error.message) ?: throw error
-                downloadSocialAlbum(photoDownloader, source, job, directory, progress) ?: throw error
+                withTimeout(PHOTO_TIMEOUT_MS) {
+                    albumInsteadOf(error, { loadAlbum(source, job.url) }) { album, whole ->
+                        // As in every other partial save, only the photos themselves are kept.
+                        photoDownloader.downloadAlbum(if (whole) job else job.copy(photoMode = "images"), album, directory, source, progress)
+                    }
+                }
             }
         }
 
@@ -163,16 +196,22 @@ class YtDlpEngine(
         directory: File,
         progress: (Int) -> Unit,
     ): DownloadedVideo? = withTimeout(PHOTO_TIMEOUT_MS) {
-        val album = when (source) {
-            PhotoSource.X -> XPhotoPost.load(job.url)
-            PhotoSource.INSTAGRAM -> InstagramPhotoPost.load(job.url)
-            PhotoSource.YOUTUBE -> YouTubePhotoPost.load(job.url)
-            PhotoSource.TIKTOK -> error("TikTok albums use the dedicated photo route")
-        }
-        album?.let { downloader.downloadAlbum(job, it, directory, source, progress) }
+        loadAlbum(source, job.url)?.let { downloader.downloadAlbum(job, it, directory, source, progress) }
     }
 
-    private suspend fun downloadStandard(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo =
+    private suspend fun loadAlbum(source: PhotoSource, url: String): PhotoPost? = when (source) {
+        PhotoSource.X -> XPhotoPost.load(url)
+        PhotoSource.INSTAGRAM -> InstagramPhotoPost.load(url)
+        PhotoSource.YOUTUBE -> YouTubePhotoPost.load(url)
+        PhotoSource.TIKTOK -> error("TikTok albums use the dedicated photo route")
+    }
+
+    private suspend fun downloadStandard(
+        photoDownloader: PhotoDownloader,
+        job: DownloadJob,
+        directory: File,
+        progress: (Int) -> Unit,
+    ): DownloadedVideo =
         withTimeout(60 * 60 * 1000L) {
             val runWithCookie: suspend (File?) -> DownloadedVideo = { cookieFile ->
                 runInterruptible(Dispatchers.IO) {
@@ -182,12 +221,32 @@ class YtDlpEngine(
                     check(freeBytes > 16 * 1024 * 1024) { "No space left for staging" }
                     check(directory.isDirectory || directory.mkdirs()) { "Could not create download folder" }
                     clearPreviousNativeOutput(directory)
+                    val cookiesPaused = ranWithCookiesPaused(job, cookieFile, cookiesEnabled)
                     val request = nativeDownloadOptions(job, directory, cookieFile) + listOf("--", job.url)
-                    val output = extractor.execute(request, progress)
+                    val maxBytes = job.maxSizeMb.toLong() * 1024 * 1024
+                    var failure: NativeExtractorException? = null
+                    val output = try {
+                        extractor.execute(request, progress)
+                    } catch (error: NativeExtractorException) {
+                        // A post with photos always ends in an error, even after all its videos were saved.
+                        if (!savesWholePost(job)) throw error
+                        failure = error
+                        error.stdout
+                    }
+                    if (savesWholePost(job)) readCarousel(directory)?.let { post ->
+                        return@runInterruptible collectCarousel(
+                            post, output, failure?.message.orEmpty(), maxBytes,
+                            savePhoto = { item, limit -> photoDownloader.downloadPhoto(item.photoUrls, directory, item.number, limit, PhotoSource.INSTAGRAM) },
+                            verifyVideo = { file, metadata -> verifyNativeOutput(file, false, maxBytes, metadata, "", job.container) },
+                            cookiesPaused = cookiesPaused,
+                            confirmTotal = { runBlocking { InstagramPhotoPost.countItems(job.url) } },
+                        )
+                    }
+                    failure?.let { throw it }
                     val file = resolveDownloadedMediaFile(directory, job)
-                    val info = File(directory, "video.info.json")
+                    val info = File(directory, "${stagedName(directory)}.info.json")
                     val metadata = runCatching { JSONObject(info.readText()) }.getOrNull()
-                    verifyNativeOutput(file, job.audioOnly, job.maxSizeMb.toLong() * 1024 * 1024, metadata, output)
+                    verifyNativeOutput(file, job.audioOnly, maxBytes, metadata, output, job.container)
                     val title = metadata?.optString("title")?.takeUnless { it == "null" }?.take(160).orEmpty().ifBlank { "Video" }
                     val creator = metadata?.optString("uploader")?.takeUnless { it == "null" }.orEmpty().take(200)
                     val caption = metadata?.optString("description")?.takeUnless { it == "null" }.orEmpty().take(4000)
@@ -209,6 +268,7 @@ class YtDlpEngine(
                                     caption = caption,
                                     sourceId = sourceId,
                                     subtitle = true,
+                                    place = subtitlePlace(ItemPlace(sourceId, sourceId, 1, 1), subFile),
                                 )
                             }
                     } else {
@@ -223,6 +283,7 @@ class YtDlpEngine(
                         audioOnly = job.audioOnly,
                         extraOutputs = subtitles,
                         verified = true,
+                        place = ItemPlace(sourceId, sourceId, 1, 1),
                     )
                 }
             }
@@ -233,6 +294,7 @@ class YtDlpEngine(
     suspend fun inspect(url: String, playlistCap: Int = 50, useCookies: Boolean = false): AvailableQualities =
         inspectMutex.withLock {
             val isPlaylist = VideoLink.isPlaylistUrl(url)
+            val wholePost = InstagramPhotoPost.isSource(url)
             val boundedCap = playlistCap.coerceIn(1, 100)
             val runInspect: (File?) -> AvailableQualities = { cookieFile ->
                 PublicNetworkGuard.requirePublicUrl(url)
@@ -247,6 +309,8 @@ class YtDlpEngine(
                         add("--no-playlist")
                         addAll(listOf("--playlist-end", boundedCap.toString()))
                     }
+                    // Photos in a mixed post have no formats and would otherwise fail the whole check.
+                    if (wholePost) add("--ignore-no-formats-error")
                     addAll(listOf("--socket-timeout", "20", "--retries", "1"))
                     cookieFile?.let { addAll(listOf("--cookies", it.absolutePath)) }
                     addAll(listOf("--", url))
@@ -273,8 +337,10 @@ class YtDlpEngine(
                         capReached = entries.length() >= boundedCap,
                     )
                 } else {
-                    val video = entries?.optJSONObject(0) ?: info
+                    val posts = (0 until (entries?.length() ?: 0)).mapNotNull { entries?.optJSONObject(it) }
+                    val video = posts.firstOrNull { (it.optJSONArray("formats")?.length() ?: 0) > 0 } ?: posts.firstOrNull() ?: info
                     val formats = video.optJSONArray("formats")
+                    if (wholePost && (formats?.length() ?: 0) == 0) throw NativeExtractorException("No video formats found!")
                     val available = (0 until (formats?.length() ?: 0)).map { index ->
                         val format = formats!!.getJSONObject(index)
                         VideoQuality.format(
@@ -287,6 +353,8 @@ class YtDlpEngine(
                     }
                     val choices = if (entries == null) {
                         listOf(MediaChoice(1, video.optString("title", "Video"), url))
+                    } else if (wholePost) {
+                        wholePostChoices(entries, url)
                     } else {
                         (0 until entries.length()).mapNotNull { i ->
                             entries.optJSONObject(i)?.let {
@@ -396,6 +464,17 @@ internal class ConcurrencyGate(private val maxPermits: () -> Int) {
     }
 }
 
+/** An Instagram post is saved whole unless one of its videos is picked. Photos on their own cannot be picked. */
+internal fun wholePostChoices(entries: JSONArray, url: String): List<MediaChoice> {
+    val videos = (0 until entries.length()).mapNotNull { index ->
+        val entry = entries.optJSONObject(index)?.takeIf { (it.optJSONArray("formats")?.length() ?: 0) > 0 } ?: return@mapNotNull null
+        val position = index + 1
+        MediaChoice(if (position == 1) FIRST_ITEM_ONLY else position, entry.optString("title", "Video"), url, position)
+    }
+    val whole = MediaChoice(1, "Whole post", url, position = null)
+    return if (entries.length() > 1) listOf(whole) + videos else listOf(whole)
+}
+
 private fun resolvePlaylistEntryUrl(parentUrl: String, entry: JSONObject): String {
     val direct = entry.optString("webpage_url").takeUnless { it.isBlank() || it == "null" }
         ?: entry.optString("url").takeUnless { it.isBlank() || it == "null" }
@@ -411,19 +490,22 @@ private fun resolvePlaylistEntryUrl(parentUrl: String, entry: JSONObject): Strin
 }
 
 internal fun resolveDownloadedMediaFile(directory: File, job: DownloadJob): File {
+    val name = stagedName(directory)
     val preferred = when {
-        job.audioOnly && job.audioFormat == "m4a" -> File(directory, "video.m4a")
-        !job.audioOnly -> File(directory, "video.${if (job.container == "mkv") "mkv" else "mp4"}")
-        else -> null
+        job.audioOnly && job.audioFormat == "m4a" -> File(directory, "$name.m4a")
+        job.audioOnly -> null
+        job.container == "auto" -> File(directory, "$name.webm").takeIf(File::isFile) ?: File(directory, "$name.mp4")
+        else -> File(directory, "$name.${job.container}")
     }
     if (preferred != null && preferred.isFile) return preferred
 
     val ignoredExtensions = setOf("json", "part", "ytdl", "srt", "vtt", "jpg", "jpeg", "png", "webp", "txt")
     return directory.listFiles().orEmpty()
-        .filter { it.isFile && it.name.startsWith("video.") && it.extension.lowercase() !in ignoredExtensions }
+        // A second dot marks a stream that was never merged, such as video.f137.mp4.
+        .filter { it.isFile && it.nameWithoutExtension == name && it.extension.lowercase() !in ignoredExtensions }
         .maxByOrNull { it.length() }
         ?: preferred
-        ?: File(directory, if (job.audioOnly) "video.m4a" else "video.mp4")
+        ?: File(directory, if (job.audioOnly) "$name.m4a" else "$name.mp4")
 }
 
 internal fun nativeDownloadOptions(job: DownloadJob, directory: File, cookieFile: File? = null): List<String> = buildList {
@@ -436,7 +518,10 @@ internal fun nativeDownloadOptions(job: DownloadJob, directory: File, cookieFile
         }
     }
     // SnapTok-enforced security and media contracts follow optional user flags so they cannot be overridden.
-    addAll(listOf("--no-playlist", "--match-filter", "!is_live", "--playlist-items", job.itemIndex.toString()))
+    val wholePost = savesWholePost(job)
+    addAll(listOf("--no-playlist", "--match-filter", "!is_live", "--playlist-items", if (wholePost) "1:" else maxOf(1, job.itemIndex).toString()))
+    // Record the photos of a mixed post, and let one failed item leave the others intact.
+    if (wholePost) addAll(listOf("--ignore-no-formats-error", "--no-abort-on-error"))
     addAll(listOf("--no-mtime", "--newline", "--abort-on-unavailable-fragments", "--downloader", "native", "--max-filesize", "${job.maxSizeMb}M"))
     addAll(listOf("--write-info-json", "--no-write-playlist-metafiles"))
     if (job.audioOnly) {
@@ -446,18 +531,30 @@ internal fun nativeDownloadOptions(job: DownloadJob, directory: File, cookieFile
             addAll(listOf("-f", "bestaudio/best", "--extract-audio", "--audio-format", "m4a"))
         }
     } else {
-        val targetContainer = if (job.container == "mkv") "mkv" else "mp4"
-        addAll(listOf("-f", VideoQuality.selector(), "--merge-output-format", targetContainer, "--remux-video", targetContainer))
+        val (merged, remuxed) = when (job.container) {
+            // VP9 and Opus belong in WebM. Android documents no MP4 support for VP9.
+            "auto" -> "webm/mp4" to "webm>webm/mp4"
+            else -> job.container to job.container
+        }
+        addAll(listOf("-f", VideoQuality.SELECTOR, "--merge-output-format", merged, "--remux-video", remuxed))
     }
+    addAll(listOf("--use-postprocessor", "SnapTokPlan:when=pre_process;" +
+        if (job.audioOnly) "container=audio" else "container=${job.container};height=${job.qualityHeight}"))
     if (job.embedMetadata) {
         add("--embed-metadata")
     }
     if (job.downloadSubtitles && !job.audioOnly) {
         addAll(listOf("--write-subs", "--write-auto-subs", "--sub-langs", "en.*,en", "--sub-format", "srt/vtt"))
     }
-    VideoQuality.sort(job.qualityHeight)?.let { addAll(listOf("-S", it)) }
+    when {
+        !job.audioOnly -> addAll(listOf("--format-sort-force", "-S", VideoQuality.sort(job.qualityHeight)))
+        job.qualityHeight > 0 -> addAll(listOf("-S", "res:${job.qualityHeight}"))
+    }
     cookieFile?.let { addAll(listOf("--cookies", it.absolutePath)) }
-    addAll(listOf("-o", File(directory, "video.%(ext)s").absolutePath))
+    // A post with several items gets video-001=ID, video-002=ID and so on, and a chosen item video=ID. The snaptok_plan
+    // plugin gives the id. A single video keeps its plain name.
+    val stem = (if (wholePost) "video%(playlist_index&-{:03d}|)s" else "video") + "%(snaptok_item|)s"
+    addAll(listOf("-o", File(directory, "$stem.%(ext)s").absolutePath))
 }
 
 private val providerError = Regex("ERROR: \\[([A-Za-z]+)\\] ([A-Za-z0-9_-]+): (.+)", RegexOption.IGNORE_CASE)
@@ -479,6 +576,31 @@ internal fun nativeTikTokPhotoAliasId(job: DownloadJob, stderr: String?): String
     }
 }
 
+/** The snaptok_instagram plugin says this when it got none of the items, with their number if Instagram stated it. */
+private val itemsNotReturned = Regex("Instagram did not return the items of this post(?: \\(([0-9]{1,3}) expected\\))?")
+
+/**
+ * Saves the photo album that a public page shows for a post that the engine could not read. If the engine knew of more
+ * items than the album has, the result is incomplete. [save] is told whether the album is whole.
+ */
+internal suspend fun albumInsteadOf(
+    error: NativeExtractorException,
+    load: suspend () -> PhotoPost?,
+    save: suspend (album: PhotoPost, whole: Boolean) -> DownloadedVideo,
+): DownloadedVideo {
+    val withheld = itemsNotReturned.find(error.message.orEmpty())
+    val album = try { load() } catch (failure: IOException) {
+        currentCoroutineContext().ensureActive()
+        // Signing in is what helps here, whatever the public page answered.
+        throw if (withheld != null && error is CookiesPausedException) error else failure
+    } ?: throw error
+    val expected = withheld?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    val found = album.images.size
+    if (found >= expected) return save(album, true)
+    return save(album, false).copy(incomplete = IncompletePost(
+        "$found of $expected items were saved. ${FailurePolicy.classify(error).message}", error))
+}
+
 /** A photo probe follows a definite native no-video result for a post with no selected video index. */
 internal fun nativeAlbumFallback(job: DownloadJob, stderr: String?): PhotoSource? {
     if (job.itemIndex != 1) return null
@@ -488,7 +610,8 @@ internal fun nativeAlbumFallback(job: DownloadJob, stderr: String?): PhotoSource
             id == URI.create(job.url).rawPath.trimEnd('/').substringAfterLast('/') &&
             reason == "No video could be found in this tweet" -> PhotoSource.X
         provider.equals("instagram", ignoreCase = true) && InstagramPhotoPost.isSource(job.url) &&
-            (reason == "There is no video in this post" || reason == "No video formats found!" ||
+            (reason == "There is no video in this post" || itemsNotReturned.matches(reason) ||
+                reason == "No video formats found!" ||
                 reason.startsWith("No video formats found!; please report this issue")) -> PhotoSource.INSTAGRAM
         else -> null
     }

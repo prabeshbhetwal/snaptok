@@ -18,7 +18,7 @@ SnapTok has no account, no developer-run server, no ads and no analytics. It dow
 
 ### What stays on your device
 
-Library history (links, titles, creator names, captions and download status) and your settings are kept in SnapTok’s private storage. Android backup is turned off for that data.
+Library history (links, titles, creator names, captions, post and item IDs, download status and the list of saved files) and your settings are kept in SnapTok’s private storage. Android backup is turned off for that data.
 
 ### Network connections
 

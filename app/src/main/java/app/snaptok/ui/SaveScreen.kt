@@ -399,20 +399,20 @@ fun SaveScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
-                            TextButton(onClick = { selected = result.items.map { it.index }.toSet() }, enabled = !busy) { Text("Select all") }
+                            TextButton(onClick = { selected = result.selectAll() }, enabled = !busy) { Text("Select all") }
                             TextButton(onClick = { selected = emptySet() }, enabled = !busy) { Text("Clear") }
                         }
                         result.items.forEach { item ->
                             Row(
                                 Modifier.fillMaxWidth().heightIn(min = SnapTokLayout.TouchTarget)
                                     .toggleable(item.index in selected, enabled = !busy, role = Role.Checkbox) {
-                                        selected = if (it) selected + item.index else selected - item.index
+                                        selected = result.select(selected, item.index, it)
                                     },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Checkbox(checked = item.index in selected, onCheckedChange = null, enabled = !busy)
                                 Spacer(Modifier.width(SnapTokLayout.ItemGap))
-                                Text("${item.index}. ${item.title}", style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(item.position?.let { "$it. ${item.title}" } ?: item.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -461,15 +461,12 @@ fun SaveScreen(
                 indeterminate = indeterminate,
                 queueBadge = queueBadge,
                 trailing = {
+                    val action = capsuleAction(liveJob)
                     TextButton(onClick = {
-                        if (isSaved) {
-                            model.dismissRecentCompletion()
-                            model.openJob(liveJob.id)
-                        } else {
-                            showDownload(liveJob.id)
-                        }
+                        if (isSaved) model.dismissRecentCompletion()
+                        if (action == "Play") model.openJob(liveJob.id) else showDownload(liveJob.id)
                     }) {
-                        Text(if (isSaved) "Play" else "Details")
+                        Text(action)
                     }
                 },
             )
@@ -643,7 +640,7 @@ internal fun RecentSaves(
                 val mediaState = rememberSavedMedia(if (ready) job.mediaUri else null)
                 val media = mediaState.second
                 val sizeBytes = media?.bytes
-                val albumCount = remember(job.outputsJson) { job.outputs().count { it.mimeType.startsWith("image/") } }
+                val album = remember(job.outputsJson) { AlbumMedia(job.outputs()) }
                 Row(
                     modifier = Modifier.fillMaxWidth().heightIn(min = SnapTokLayout.TouchTarget)
                         .clickable(role = Role.Button, onClickLabel = if (ready) "Open saved media" else "View details") {
@@ -667,7 +664,7 @@ internal fun RecentSaves(
                         } else {
                             Icon(
                                 when {
-                                    albumCount > 0 -> SnapIcons.PhotoLibrary
+                                    album.isAlbum -> SnapIcons.PhotoLibrary
                                     job.audioOnly -> SnapIcons.MusicNote
                                     else -> SnapIcons.VideoFile
                                 },
@@ -682,7 +679,7 @@ internal fun RecentSaves(
                         val platformLabel = if (imported) "Imported" else platformDisplayName(videoPlatform(job.url))
                         val detailSuffix = when {
                             !ready -> capsuleSubtitle(job)
-                            albumCount > 1 -> "$albumCount photos"
+                            album.isAlbum && album.pages.size > 1 -> album.countLabel
                             media != null && media.durationMs > 0L -> buildString {
                                 append(formatDurationClock(media.durationMs / 1000L))
                                 sizeBytes?.let { append(" · ${Formatter.formatFileSize(context, it)}") }

@@ -20,6 +20,28 @@ class FeatureOptionsTest {
         assertEquals("light",restored.theme); assertTrue(restored.grid); assertTrue(restored.reduceMotion)
         assertTrue(restored.options.unmetered); assertTrue(restored.options.charging); assertEquals(250,restored.options.maxSizeMb)
     }
+    @Test fun onlyANewInstallStartsWithTheBestQualityContainer() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val stored = context.getSharedPreferences("download-settings", 0)
+        fun container() = DownloadPreferences(context).snapshot().options.container
+        try {
+            stored.edit().clear().commit()
+            assertEquals("auto", container())
+            assertEquals("The choice must not change once the app has been used", "auto", container())
+
+            // Settings of an earlier version, from before a container could be chosen.
+            stored.edit().clear().putInt("quality", 1080).commit()
+            assertEquals("mp4", container())
+
+            stored.edit().clear().commit()
+            val database = context.getDatabasePath(DOWNLOAD_DATABASE).apply { parentFile!!.mkdirs(); writeText("earlier downloads") }
+            try { assertEquals("mp4", container()) } finally { database.delete() }
+        } finally { stored.edit().clear().commit() }
+    }
+    @Test fun containerChoiceNeverChangesTheIdentityOfEarlierRequests() {
+        assertEquals("url|0|", downloadRequestKey("url", DownloadOptions(container = "mp4")))
+        assertEquals("url|0||container=auto", downloadRequestKey("url", DownloadOptions(container = "auto")))
+    }
     @Test fun itemAndAudioDistinguishFilesButNetworkDoesNotDuplicateContent() {
         val base = DownloadOptions()
         assertEquals("url|0|",downloadRequestKey("url",base))

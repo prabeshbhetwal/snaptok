@@ -147,6 +147,8 @@ interface DownloadDao {
     suspend fun resetWithRecoveryOptions(id: String, tree: String?, label: String, limit: Int, music: Boolean, key: String): Int
 }
 
+const val DOWNLOAD_DATABASE = "downloads.db"
+
 @Database(entities = [DownloadJob::class], version = 5, exportSchema = true)
 abstract class DownloadDatabase : RoomDatabase() { abstract fun downloads(): DownloadDao }
 

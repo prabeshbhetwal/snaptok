@@ -56,6 +56,90 @@ class DownloadQueueTest {
         assertEquals("Already saved", queue.enqueue(URL))
         assertEquals(1, scheduler.jobs.size)
     }
+    @Test fun postThatAnOlderVersionSavedAsOneItemCanBeSavedWhole() = runBlocking {
+        val post = "https://www.instagram.com/p/Fixture1234/"
+        queue.enqueue(post)
+        val old = dao.incomplete().single().id
+        dao.metadata(old, "", "", "Instagram:ChildItem12")
+        dao.saved(old, "First item", "content://media/1")
+        val earlier = dao.get(old)
+
+        assertEquals("Queued — you can keep scrolling", queue.enqueue(post))
+        val whole = dao.incomplete().single()
+        assertNotEquals(old, whole.id)
+        assertEquals("The earlier entry and its file stay as they are", earlier, dao.get(old))
+
+        assertEquals("Already queued", queue.enqueue(post))
+        dao.metadata(whole.id, "", "", "Instagram:Fixture1234")
+        dao.saved(whole.id, "3 items", "content://media/2")
+        assertEquals("Already saved", queue.enqueue(post))
+        assertEquals(whole.id, dao.findRequest(dao.requestKeyFor(post, DownloadOptions()))?.id)
+    }
+    @Test fun completeInstagramSavesAreStillRecognised() = runBlocking {
+        val saves = listOf("Instagram:Fixture1234" to "video/mp4", "Instagram:1234567890123" to "video/mp4", "Instagram:Other" to "image/jpeg")
+        saves.forEachIndexed { index, (source, type) ->
+            val post = "https://www.instagram.com/p/Fixture1234${"x".repeat(index)}/"
+            queue.enqueue(post)
+            val id = dao.incomplete().single().id
+            dao.metadata(id, "", "", source)
+            dao.outputs(id, encodeOutputs(listOf(MediaOutput("content://media/$index", type, "Saved"))))
+            dao.saved(id, "Saved", "content://media/$index")
+            assertEquals(source, "Already saved", queue.enqueue(post))
+        }
+    }
+    @Test fun firstItemAloneIsADifferentRequestThanTheWholePost() = runBlocking {
+        val post = "https://www.instagram.com/p/Fixture1234/"
+        queue.enqueue(post, DownloadOptions())
+        queue.enqueue(post, DownloadOptions(itemIndex = FIRST_ITEM_ONLY))
+        assertEquals(setOf(FIRST_ITEM_ONLY, 1), dao.incomplete().map { it.itemIndex }.toSet())
+    }
+    @Test fun firstItemAloneFindsTheOlderSaveOfThatItem() = runBlocking {
+        var fileExists = true
+        val queue = DownloadQueue(dao, scheduler, fileExists = { fileExists })
+        val post = "https://www.instagram.com/p/Fixture1234/"
+        val firstItem = DownloadOptions(itemIndex = FIRST_ITEM_ONLY)
+        queue.enqueue(post)
+        val old = dao.incomplete().single().id
+        dao.metadata(old, "", "", "Instagram:ChildItem12")
+        dao.saved(old, "First item", "content://media/1")
+        val earlier = dao.get(old)
+
+        assertEquals("Already saved", queue.enqueue(post, firstItem))
+        assertTrue(dao.incomplete().isEmpty())
+
+        // Downloading the older entry again would save the whole post, so a lost file gets a request of its own.
+        fileExists = false
+        assertEquals("Queued — you can keep scrolling", queue.enqueue(post, firstItem))
+        assertEquals(FIRST_ITEM_ONLY, dao.incomplete().single().itemIndex)
+        assertEquals(earlier, dao.get(old))
+    }
+    @Test fun wholeSaveDoesNotStandInForItsFirstItem() = runBlocking {
+        val post = "https://www.instagram.com/p/Fixture1234/"
+        queue.enqueue(post)
+        val whole = dao.incomplete().single().id
+        dao.metadata(whole, "", "", "Instagram:Fixture1234")
+        dao.saved(whole, "3 items", "content://media/1")
+        assertEquals("Queued — you can keep scrolling", queue.enqueue(post, DownloadOptions(itemIndex = FIRST_ITEM_ONLY)))
+    }
+    @Test fun soundOfTheFirstItemIsOneRequestHoweverItWasChosen() = runBlocking {
+        val post = "https://www.instagram.com/p/Fixture1234/"
+        queue.enqueue(post, DownloadOptions(audioOnly = true))
+        assertEquals("Already queued", queue.enqueue(post, DownloadOptions(audioOnly = true, itemIndex = FIRST_ITEM_ONLY)))
+    }
+    @Test fun recoveredRequestForTheFirstItemIsFoundAgain() = runBlocking {
+        val post = "https://www.instagram.com/p/Fixture1234/"
+        for (audio in listOf(true, false)) {
+            val options = DownloadOptions(audioOnly = audio, itemIndex = FIRST_ITEM_ONLY)
+            queue.enqueue(post, options)
+            val id = dao.incomplete().single { it.audioOnly == audio }.id
+            dao.failed(id, JobStatus.FAILED, "Folder access revoked")
+            queue.retryWithFolder(id, "content://test/tree/new", "New")
+            val moved = options.copy(destinationTreeUri = "content://test/tree/new", destinationLabel = "New")
+            assertEquals("Already queued", queue.enqueue(post, moved))
+            if (audio) assertEquals("Already queued", queue.enqueue(post, moved.copy(itemIndex = 1)))
+            assertEquals(1, dao.incomplete().count { it.audioOnly == audio })
+        }
+    }
     @Test fun cancelledJobCanBeSharedAgain() = runBlocking {
         queue.enqueue(URL)
         val id = dao.incomplete().single().id
@@ -136,6 +220,17 @@ class DownloadQueueTest {
         assertEquals(JobStatus.QUEUED,dao.get(id)!!.status)
         assertEquals(0, dao.get(id)!!.attempts)
         assertTrue(scheduler.replaced)
+    }
+    @Test fun savedEntryLeftWithOnlySubtitlesCanBeQueuedAgain() = runBlocking {
+        queue.enqueue(URL)
+        val id = dao.incomplete().single().id
+        dao.saved(id, "Clip", "content://media/1")
+        val subtitle = encodeOutputs(listOf(MediaOutput("content://media/2", "application/x-subrip", "Clip (SRT)")))
+        dao.remainingOutputs(id, subtitle, null)
+        assertFalse(queue.filesAvailable(dao.get(id)!!))
+        assertEquals("Saved file missing — downloading again", queue.enqueue(URL))
+        assertEquals(JobStatus.QUEUED, dao.get(id)!!.status)
+        assertEquals("The subtitle stays on record", subtitle, dao.get(id)!!.outputsJson)
     }
     @Test fun capturesNetworkSizeAndMediaSelection() = runBlocking {
         queue.enqueue(URL,DownloadOptions(unmetered=true,charging=true,maxSizeMb=50,itemIndex=2,audioOnly=true))

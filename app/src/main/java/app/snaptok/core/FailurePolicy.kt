@@ -80,8 +80,10 @@ object FailurePolicy {
                 ("rate-limit" in line || "rate limit" in line) && !(error is CookiesPausedException && "or login required" in line)
             } ->
                 DownloadFailure("The source is limiting requests. Wait a while before retrying, or open the original post.", false)
-            error is CookiesPausedException && (signInRequired(text, httpStatuses) || privateMedia(text)) ->
+            error is CookiesPausedException && (signInRequired(text, httpStatuses) || privateMedia(text) || itemsWithheld(text)) ->
                 DownloadFailure("This post requires login or is not publicly accessible. Cookies Vault is paused, so this download ran without your sign-in cookies. Turn on Use cookies with downloads, then retry.", false)
+            itemsWithheld(text) ->
+                DownloadFailure("Instagram did not return the items of this post. Try again later, or open the original post to check it.", true)
             "captcha" in text || 403 in httpStatuses ->
                 DownloadFailure("The source blocked this request. Open the original post to check access, then try again later.", false)
             "requested format" in text || "unsupported url" in text || error is IllegalArgumentException ->
@@ -111,6 +113,8 @@ object FailurePolicy {
 
     private fun privateMedia(text: String) =
         "video is private" in text || "private video" in text || "private account" in text || "log in" in text
+
+    private fun itemsWithheld(text: String) = "did not return the items of this post" in text
 
     private fun storageFailure(error: Throwable, text: String) = error is FileNotFoundException || "no space left" in text || "enospc" in text
 

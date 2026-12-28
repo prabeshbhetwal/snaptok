@@ -4,10 +4,13 @@ import android.content.Context
 import android.os.Build
 import android.os.Process
 import app.snaptok.BuildConfig
+import app.snaptok.R
+import app.snaptok.data.DownloadJob
 import app.snaptok.security.PublicNetworkGuard
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -15,13 +18,31 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 
-internal open class NativeExtractorException(message: String) : IOException(message)
+/** [stdout] still holds the skip notices when a post was only partly downloaded. */
+internal open class NativeExtractorException(message: String, val stdout: String = "") : IOException(message)
+
+/** Runs a made-up post through both plugins. Only the marked lines count, so other output does not matter. */
+internal object PluginCheck {
+    const val URL = "snaptokcheck:post"
+    private const val MARK = "SNAPTOK-CHECK "
+    const val TEMPLATE = "$MARK%(.{playlist_index,snaptok_kind,snaptok_count,height})j"
+
+    fun passed(output: String): Boolean {
+        val items = output.lines().filter { it.startsWith(MARK) }.map { line ->
+            val item = runCatching { JSONObject(line.removePrefix(MARK)) }.getOrNull() ?: return false
+            "${item.optInt("playlist_index")} ${item.optString("snaptok_kind")} ${item.optInt("snaptok_count")} ${item.optInt("height")}"
+        }
+        // The source leaves out item 2 and prefers the smaller of the two videos.
+        return items == listOf("1 photo 3 0", "2 unavailable 3 0", "3 video 3 1080")
+    }
+}
 
 /** The APK supplies executables through Android's native library directory. */
 internal class NativeExtractor(private val context: Context) {
     private val nativeDirectory by lazy { File(context.applicationInfo.nativeLibraryDir) }
     private val extractor = File(context.noBackupFilesDir, "snaptok-extractor/ytdlp")
     private val runtimeDirectory = File(context.noBackupFilesDir, "snaptok-runtime-${BuildConfig.VERSION_CODE}")
+    private val pluginDirectory = File(runtimeDirectory, "snaptok-plugins")
     private val python by lazy { File(nativeDirectory, "libsnaptok_python.so") }
     private val quickjs by lazy { File(nativeDirectory, "libqjs.so") }
     private val ffmpeg by lazy { File(nativeDirectory, "libffmpeg.so") }
@@ -42,10 +63,29 @@ internal class NativeExtractor(private val context: Context) {
             throw EnginePreparationException(error)
         }
         EngineRelease(EngineSignature.upstream(context)).update(extractor) { staged ->
-            run(staged, listOf("--version"))
+            val reported = run(staged, listOf("--version"))
+            if (!acceptsPlugins(staged)) {
+                throw EngineUpdateException("The new download engine does not work with this version of SnapTok. Check for a SnapTok app update.")
+            }
+            reported
         }
     } finally {
         healthChanges.update { it + 1 }
+    }
+
+    /** Every video download uses SnapTok's plugins, so an engine that cannot run them must not be installed. */
+    internal fun acceptsPlugins(payload: File = extractor): Boolean {
+        prepare()
+        val job = DownloadJob("check", "https://www.instagram.com/p/check/")
+        val options = nativeDownloadOptions(job, context.cacheDir) +
+            listOf("--simulate", "--print", PluginCheck.TEMPLATE, "--", PluginCheck.URL)
+        val output = try {
+            run(payload, options)
+        } catch (error: NativeExtractorException) {
+            // The made-up post contains a photo, which always ends the run with an error.
+            error.stdout
+        }
+        return PluginCheck.passed(output)
     }
 
     fun version(): String = BundledExtractor.readVersion(extractor) ?: BundledExtractor.VERSION
@@ -59,6 +99,7 @@ internal class NativeExtractor(private val context: Context) {
             if (!runtimeDirectory.isDirectory) installRuntime()
             pruneStaleRuntimes()
             ensurePythonNetworkGuard()
+            installPlugins()
             BundledExtractor.install(context, extractor)
             runtimeReady = true
             healthChanges.update { it + 1 }
@@ -104,6 +145,23 @@ internal class NativeExtractor(private val context: Context) {
         val existing = if (guardFile.isFile) runCatching { guardFile.readText() }.getOrNull() else null
         if (existing != null && PublicNetworkGuard.PYTHON_GUARD_VERSION in existing) return
         installPythonNetworkGuard(runtimeDirectory)
+    }
+
+    private fun installPlugins() {
+        for ((resource, path) in plugins) {
+            val target = File(pluginDirectory, "snaptok/yt_dlp_plugins/$path")
+            val content = context.resources.openRawResource(resource).use { it.readBytes() }
+            if (target.isFile && target.readBytes().contentEquals(content)) continue
+            val folder = requireNotNull(target.parentFile)
+            check(folder.isDirectory || folder.mkdirs()) { "Could not create the plugin directory" }
+            val staged = File.createTempFile("plugin-", ".tmp", folder)
+            try {
+                staged.writeBytes(content)
+                Files.move(staged.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                staged.delete()
+            }
+        }
     }
 
     private fun installPythonNetworkGuard(root: File) {
@@ -235,7 +293,7 @@ internal class NativeExtractor(private val context: Context) {
     private fun run(payload: File, arguments: List<String>, progress: (Int) -> Unit = {}): String {
         val command = listOf(
             python.absolutePath, payload.absolutePath,
-            "--ignore-config", "--no-plugin-dirs", "--no-allow-unplayable-formats", "--no-cache-dir", "--no-color",
+            "--ignore-config", "--no-plugin-dirs", "--plugin-dirs", pluginDirectory.absolutePath, "--no-allow-unplayable-formats", "--no-cache-dir", "--no-color",
             "--ffmpeg-location", ffmpeg.absolutePath, "--js-runtimes", "quickjs:${quickjs.absolutePath}",
         ) + arguments
         val caBundlePath = File(runtimeDirectory, "android-ca.pem").absolutePath
@@ -260,7 +318,7 @@ internal class NativeExtractor(private val context: Context) {
             val result = process.waitFor()
             stdout.join()
             stderr.join()
-            if (result != 0) throw NativeExtractorException(stderr.failureText())
+            if (result != 0) throw NativeExtractorException(stderr.failureText(), stdout.text())
             return stdout.collect()
         } finally {
             // The native launcher terminates its process group, including FFmpeg and QuickJS.
@@ -317,6 +375,7 @@ internal class NativeExtractor(private val context: Context) {
             if (truncated) throw IOException("The download engine returned too much data.")
             return output.toString()
         }
+        fun text(): String = output.toString()
         fun failureText(): String = output.toString().ifBlank { "The download engine exited before returning media." }
         fun close() { runCatching { stream.close() } }
     }
@@ -326,6 +385,10 @@ internal class NativeExtractor(private val context: Context) {
         const val MAX_RUNTIME_ENTRIES = 16_000
         const val MAX_LOG_CHARS = 8 * 1024 * 1024L
         const val MAX_STDERR_CHARS = 256 * 1024L
+        val plugins = mapOf(
+            R.raw.snaptok_instagram to "extractor/snaptok_instagram.py",
+            R.raw.snaptok_plan to "postprocessor/snaptok_plan.py",
+        )
         val bit64Abis = setOf("arm64-v8a", "x86_64")
         val invalidPathSegments = setOf("", ".", "..")
         val certificateName = Regex("[a-f0-9]{8}\\.[0-9]+")

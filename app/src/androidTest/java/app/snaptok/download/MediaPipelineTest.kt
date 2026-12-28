@@ -58,6 +58,276 @@ class MediaPipelineTest {
         assertEquals("with-sound", selected.getString("format_id"))
         verifyNativeOutput(File(root, "video.mp4"), false, 10_000_000, selected, stdout)
     }
+
+    @Test fun nativeDownloadKeepsVp9AndOpusInAPlayableWebm() = withVerificationFixtures { root ->
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val info = post("fixture", listOf(
+            format("mp4", "video-only.mp4", root, 320, 240, "avc1.42001E"),
+            format("aud-aac", "audio-only.m4a", root, audio = "mp4a.40.2"),
+            format("vp9", "video-only-vp9.webm", root, 640, 480, "vp9"),
+            format("aud-opus", "audio-only-opus.webm", root, audio = "opus"),
+        ))
+        val metadata = File(root, "source.json").apply { writeText(info.toString()) }
+        val job = DownloadJob(UUID.randomUUID().toString(), "fixture", container = "auto")
+        val stdout = NativeExtractor(context).execute(
+            nativeDownloadOptions(job, root) + listOf("--enable-file-urls", "--load-info-json", metadata.absolutePath))
+        val selected = JSONObject(File(root, "video.info.json").readText())
+        assertEquals("vp9+aud-opus", selected.getString("format_id"))
+        val output = resolveDownloadedMediaFile(root, job)
+        assertEquals("video.webm", output.name)
+        verifyNativeOutput(output, false, 10_000_000, selected, stdout, job.container)
+        MediaMetadataRetriever().use { media ->
+            media.setDataSource(output.absolutePath)
+            assertEquals("yes", media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO))
+            assertEquals("480", media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT))
+            requireNotNull(media.getFrameAtTime(0)).recycle()
+        }
+        val uri = Uri.parse(runBlocking { GalleryPublisher(context).publish(job, DownloadedVideo(output, "WebM fixture")) })
+        try {
+            assertEquals("video/webm", context.contentResolver.getType(uri))
+        } finally { context.contentResolver.delete(uri, null, null) }
+    }
+
+    @Test fun mp4ChoiceAlwaysProducesARealMp4() = withVerificationFixtures { root ->
+        val extractor = NativeExtractor(InstrumentationRegistry.getInstrumentation().targetContext)
+        val h264 = format("h264", "video-only.mp4", root, 320, 240, "avc1.42001E")
+        val aac = format("aud-aac", "audio-only.m4a", root, audio = "mp4a.40.2")
+        val web = listOf(format("vp9", "video-only-vp9.webm", root, 640, 480, "vp9"), format("aud-opus", "audio-only-opus.webm", root, audio = "opus"))
+        val vorbis = format("aud-vorbis", "audio-only-vorbis.webm", root, audio = "vorbis")
+        // FFmpeg cannot put these into an MP4. They are not even downloaded.
+        val vp8 = format("vp8", "v.webm", null, 1280, 720, "vp8")
+        val ac4 = format("aud-ac4", "a.m4a", audio = "ac-4.02.01.03")
+        val aboveLimit = format("h264", "video-only.mp4", root, 1920, 1080, "avc1.42001E")
+        for ((formats, height, expected) in listOf(
+            Triple(web + h264 + aac, 0, "h264+aud-aac"),
+            // The next sources have nothing that belongs in MP4, so their streams are copied into one.
+            Triple(web, 0, "vp9+aud-opus"),
+            Triple(listOf(web.first(), vorbis), 0, "vp9+aud-vorbis"),
+            Triple(listOf(vp8, aboveLimit, ac4, aac), 720, "h264+aud-aac"),
+        )) {
+            clearPreviousNativeOutput(root)
+            val metadata = File(root, "source.json").apply { writeText(post("fixture", formats).toString()) }
+            val job = DownloadJob("fixture", "fixture", qualityHeight = height)
+            val stdout = extractor.execute(nativeDownloadOptions(job, root) + listOf("--enable-file-urls", "--load-info-json", metadata.absolutePath))
+            val selected = JSONObject(File(root, "video.info.json").readText())
+            assertEquals(expected, selected.getString("format_id"))
+            val output = resolveDownloadedMediaFile(root, job)
+            assertEquals("video.mp4", output.name)
+            verifyNativeOutput(output, false, 10_000_000, selected, stdout, job.container)
+        }
+    }
+
+    @Test fun formatChoiceComparesResolutionBeforeContainerAndCodec() = withVerificationFixtures { root ->
+        val extractor = NativeExtractor(InstrumentationRegistry.getInstrumentation().targetContext)
+        val sounds = listOf(format("aud-aac", "a.m4a", audio = "mp4a.40.2"), format("aud-opus", "a.webm", audio = "opus"))
+        val hd = sounds + listOf(
+            format("h264-1080", "v.mp4", null, 1920, 1080, "avc1.640028"),
+            format("vp9-1080", "v.webm", null, 1920, 1080, "vp9"),
+            format("av1-1080", "v.mp4", null, 1920, 1080, "av01.0.08M.08"),
+        )
+        val vp9 = format("vp9-2160", "v.webm", null, 3840, 2160, "vp9")
+        val av1Webm = format("av1-2160", "v.webm", null, 3840, 2160, "av01.0.12M.08")
+        val av1Mp4 = format("av1-2160", "v.mp4", null, 3840, 2160, "av01.0.12M.08")
+        val nearHd = listOf(format("h264-1080", "v.mp4", null, 1920, 1080, "avc1"), format("vp9-1120", "v.webm", null, 1992, 1120, "vp9"))
+        val shapes = listOf(format("land-600", "v.mp4", null, 1066, 600, "avc1"), format("portrait-720", "v.mp4", null, 720, 1280, "avc1"))
+        val large = listOf(format("h264-2160", "v.mp4", null, 3840, 2160, "avc1"), format("h264-1440", "v.mp4", null, 2560, 1440, "avc1"))
+        val silent = format("silent", "v.mp4", null, 1920, 1080, "avc1")
+        fun JSONObject.preferred(by: Int) = put("preference", by)
+        fun full(height: Int) = format("full-$height", "v.mp4", null, height * 16 / 9, height, "avc1", "aac")
+        fun picture(height: Int) = format("h264-$height", "v.mp4", null, height * 16 / 9, height, "avc1")
+        fun vp9(height: Int) = format("vp9-$height", "v.webm", null, height * 16 / 9, height, "vp9")
+        fun vp8(height: Int) = format("vp8-$height", "v.webm", null, height * 16 / 9, height, "vp8")
+        val unknown = format("unknown-720", "v.webm", null, 1280, 720).apply { remove("vcodec") }
+        val speex = format("aud-speex", "a.ogg", audio = "speex")
+        class Case(val formats: List<JSONObject>, val height: Int, val auto: String?, val mp4: String? = auto) {
+            fun expected(container: String) = if (container == "auto") auto else mp4
+        }
+        val cases = listOf(
+            Case(hd, 2160, "h264-1080+aud-aac mp4"),
+            Case(hd + vp9, 0, "vp9-2160+aud-opus webm", "h264-1080+aud-aac mp4"),
+            Case(hd + vp9, 2160, "vp9-2160+aud-opus webm", "h264-1080+aud-aac mp4"),
+            Case(hd + vp9, 1080, "h264-1080+aud-aac mp4"),
+            Case(hd + vp9 + av1Mp4, 2160, "av1-2160+aud-aac mp4"),
+            // AV1 belongs in MP4 too, whichever file it comes from.
+            Case(hd + av1Webm, 0, "av1-2160+aud-opus webm", "av1-2160+aud-aac mp4"),
+            Case(sounds + nearHd, 0, "vp9-1120+aud-opus webm", "h264-1080+aud-aac mp4"),
+            Case(sounds + nearHd, 1080, "h264-1080+aud-aac mp4"),
+            // The limit comes before the container. VP9 goes into MP4 only when nothing else fits within the limit.
+            Case(sounds + picture(1080) + format("vp9-720", "v.webm", null, 1280, 720, "vp9"), 720, "vp9-720+aud-opus webm", "vp9-720+aud-aac mp4"),
+            Case(sounds + picture(1080) + picture(480) + format("vp9-720", "v.webm", null, 1280, 720, "vp9"), 720,
+                "vp9-720+aud-opus webm", "h264-480+aud-aac mp4"),
+            // FFmpeg cannot put VP8 into MP4, so it never replaces what can go there. WebM video of an unknown codec may be VP8.
+            Case(sounds + vp8(720) + picture(1080), 720, "vp8-720+aud-opus webm", "h264-1080+aud-aac mp4"),
+            Case(sounds + vp8(720) + vp9(480) + picture(1080), 720, "vp8-720+aud-opus webm", "vp9-480+aud-aac mp4"),
+            Case(sounds + vp8(1080) + vp9(720), 0, "vp8-1080+aud-opus webm", "vp9-720+aud-aac mp4"),
+            Case(sounds + unknown + picture(1080), 720, "unknown-720+aud-opus webm", "h264-1080+aud-aac mp4"),
+            // Nothing fits, so the smallest size above the limit comes before the codec.
+            Case(sounds + vp9(1080) + picture(2160), 720, "vp9-1080+aud-opus webm", "vp9-1080+aud-aac mp4"),
+            Case(sounds + vp9(1080) + picture(1080) + picture(2160), 720, "h264-1080+aud-aac mp4"),
+            Case(sounds + vp8(1080) + picture(2160), 720, "vp8-1080+aud-opus webm", "h264-2160+aud-aac mp4"),
+            // Sound that FFmpeg cannot put into MP4 is not picked either. This is a rule of the MP4 choice only.
+            Case(listOf(sounds.last(), speex, picture(1080)), 0, null, "h264-1080+aud-opus mp4"),
+            Case(listOf(speex, picture(1080), full(480)), 0, null, "full-480 mp4"),
+            Case(sounds + shapes, 720, "portrait-720+aud-aac mp4"),
+            Case(sounds + large, 720, "h264-1440+aud-aac mp4"),
+            Case(sounds + format("ultrawide", "v.webm", null, 2560, 1066, "vp9") + format("wide", "v.mp4", null, 1920, 800, "avc1"), 1080,
+                "ultrawide+aud-opus webm", "wide+aud-aac mp4"),
+            Case(sounds + format("square", "v.webm", null, 1440, 1440, "vp9") + format("small", "v.mp4", null, 1080, 1080, "avc1"), 1440,
+                "square+aud-opus webm", "small+aud-aac mp4"),
+            Case(listOf(format("h265", "v.mp4", null, 1080, 1920, "h265", "aac"), format("h264", "v.mp4", null, 1080, 1920, "h264", "aac")), 0, "h264 mp4"),
+            Case(listOf(silent, format("sound", "v.mp4", null, 854, 480, "avc1", "aac")), 0, "sound mp4"),
+            Case(listOf(silent), 720, "silent mp4"),
+            // The source likes the smaller video better. That must not decide the resolution.
+            Case(listOf(full(720).preferred(10), full(1080)), 1080, "full-1080 mp4"),
+            Case(sounds + picture(720).preferred(5) + picture(1080), 1080, "h264-1080+aud-aac mp4"),
+            // A value below the default marks a watermarked or damaged format, which stays the last resort.
+            Case(listOf(full(720), full(1080).preferred(-2)), 0, "full-720 mp4"),
+            Case(listOf(full(720).preferred(-1), full(1080).preferred(-10)), 1080, "full-720 mp4"),
+            Case(sounds + picture(1080).preferred(-2) + format("vp9-1080", "v.webm", null, 1920, 1080, "vp9"), 0,
+                "vp9-1080+aud-opus webm", "vp9-1080+aud-aac mp4"),
+            Case(listOf(full(1080).preferred(-10), full(720).preferred(-100)), 0, "full-1080 mp4"),
+        )
+        // One engine start per container and height keeps this quick on the emulator.
+        for (container in listOf("auto", "mp4")) for ((height, group) in cases.filter { it.expected(container) != null }.groupBy { it.height }) {
+            val entries = JSONArray(group.mapIndexed { index, case -> post("case$index", case.formats) })
+            val metadata = File(root, "source.json").apply {
+                writeText(post("cases", emptyList()).put("_type", "playlist").put("entries", entries).toString())
+            }
+            val options = nativeDownloadOptions(DownloadJob("fixture", "https://www.instagram.com/p/Fixture/", qualityHeight = height, container = container), root)
+            val chosen = extractor.execute(options + listOf("--simulate", "--print", "%(format_id)s %(ext)s",
+                "--no-clean-info-json", "--load-info-json", metadata.absolutePath)).trim().lines()
+            assertEquals("$container at $height", group.map { it.expected(container) }, chosen)
+        }
+    }
+
+    /** Runs the real Instagram plugin on synthetic post data, without the network. */
+    @Test fun nativeCarouselSavesEveryItemInOrderAndReportsWhatIsMissing() = withVerificationFixtures { root ->
+        val instrument = InstrumentationRegistry.getInstrumentation()
+        val extractor = NativeExtractor(instrument.targetContext)
+        val plugin = File(root, "plugins/fixture/yt_dlp_plugins/extractor/post_fixture.py").apply { check(parentFile!!.mkdirs()) }
+        instrument.context.assets.open("post_fixture.py").use { input -> plugin.outputStream().use { input.copyTo(it) } }
+        val job = DownloadJob("fixture", "https://www.instagram.com/p/Fixture/")
+        val source = File(root, "post.json")
+        fun media(id: Int, type: Int?, video: String? = null) = JSONObject().put("pk", "$id")
+            .put("image_versions2", JSONObject().put("candidates", JSONArray().put(JSONObject()
+                .put("url", "https://scontent.cdninstagram.com/v/$id.jpg").put("width", 1080).put("height", 1350))))
+            .apply {
+                type?.let { put("media_type", it) }
+                video?.let { put("video_versions", JSONArray().put(JSONObject().put("url", "https://media.invalid/$it").put("width", 320).put("height", 240))) }
+            }
+        fun download(vararg children: Any, limit: Long = 10_000_000, count: Any? = children.size): DownloadedVideo {
+            clearPreviousNativeOutput(root)
+            source.writeText(JSONObject().put("pk", "99").put("media_type", 8).put("user", JSONObject().put("username", "fixture"))
+                .put("carousel_media", JSONArray(children.toList())).putOpt("carousel_media_count", count).toString())
+            var errors = ""
+            val stdout = try {
+                extractor.execute(nativeDownloadOptions(job, root) + listOf("--max-filesize", "$limit", "--enable-file-urls",
+                    "--plugin-dirs", File(root, "plugins").absolutePath, "--", "snaptokfixture:${source.absolutePath}"))
+            } catch (failure: NativeExtractorException) {
+                errors = failure.message.orEmpty()
+                failure.stdout
+            }
+            return collectCarousel(readCarousel(root) ?: throw IOException(errors), stdout, errors, limit,
+                savePhoto = { item, _ -> File(root, "photo-${item.number}.jpg") },
+                verifyVideo = { file, details -> verifyNativeOutput(file, false, limit, details, "", job.container) })
+        }
+        /** Staged videos are named after the id of their item too. */
+        fun DownloadedVideo.files() = (listOf(this) + extraOutputs).map { it.file.name.replace(Regex("=[^.]+"), "") }
+        val photo = media(1, 1)
+        val video = media(2, 2, "sample-av.mp4")
+
+        val complete = download(photo, video, media(3, 2, "sample-av.mp4"), media(4, 1))
+        assertEquals(listOf("photo-1.jpg", "video-002.mp4", "video-003.mp4", "photo-4.jpg"), complete.files())
+        assertNull(complete.incomplete)
+
+        // yt-dlp drops the empty child and would number the video 2 of 2.
+        val gap = download(photo, JSONObject.NULL, video)
+        assertEquals(listOf("photo-1.jpg", "video-003.mp4"), gap.files())
+        assertEquals("2 of 3 items were saved. Missing: item 2. Instagram did not provide this item.", gap.incomplete?.message)
+
+        val withheld = download(video, media(3, 2), media(4, null), count = 4)
+        assertEquals(listOf("video-001.mp4"), withheld.files())
+        assertTrue(withheld.incomplete!!.message, withheld.incomplete!!.message.startsWith("1 of 4 items were saved. Missing: items 2, 3, 4. "))
+
+        val failed = download(video, media(3, 2, "not-there.mp4"), photo)
+        assertEquals(listOf("video-001.mp4", "photo-3.jpg"), failed.files())
+        assertTrue(failed.incomplete!!.message, failed.incomplete!!.message.startsWith("2 of 3 items were saved. Missing: item 2. "))
+
+        // Instagram may write the number as text. Two returned items do not make a complete post of three.
+        val shortened = download(video, media(3, 2, "sample-av.mp4"), count = "3")
+        assertEquals(listOf("video-001.mp4", "video-002.mp4"), shortened.files())
+        assertEquals("2 of 3 items were saved. Missing: item 3. Instagram did not provide this item.", shortened.incomplete?.message)
+        for (unusable in listOf(null, "many", "999999999999", 1)) {
+            val unknown = download(video, media(3, 2, "sample-av.mp4"), count = unusable)
+            assertEquals("$unusable", listOf("video-001.mp4", "video-002.mp4"), unknown.files())
+            assertTrue("$unusable", unknown.incomplete!!.message.startsWith("2 items were saved. Instagram did not say how many items"))
+        }
+        // This sentence sends the post to the photo embed.
+        val empty = assertThrows(IOException::class.java) { download(count = "3") }
+        assertTrue(empty.message, "Instagram did not return the items of this post (3 expected)" in empty.message.orEmpty())
+        val uncounted = assertThrows(IOException::class.java) { download(count = null) }
+        assertTrue(uncounted.message, "Instagram did not return the items of this post" in uncounted.message.orEmpty())
+        assertFalse(uncounted.message, "expected)" in uncounted.message.orEmpty())
+
+        // Each video fits the limit, but not both together.
+        val limited = download(video, media(3, 2, "sample-av.mp4"), limit = File(root, "sample-av.mp4").length() * 3 / 2)
+        assertEquals(listOf("video-001.mp4"), limited.files())
+        assertTrue(limited.incomplete!!.message, "Missing: item 2. The media exceeds your file size limit." in limited.incomplete!!.message)
+
+        val photos = assertThrows(PhotoOnlyPostException::class.java) { download(photo, media(4, 1)) }
+        assertEquals(2, photos.post?.images?.size)
+        assertNull(assertThrows(PhotoOnlyPostException::class.java) { download(photo, JSONObject.NULL) }.post)
+    }
+
+    @Test fun interruptedDownloadIsResumedOnlyByTheSameItem() = withVerificationFixtures { root ->
+        val extractor = NativeExtractor(InstrumentationRegistry.getInstrumentation().targetContext)
+        val metadata = File(root, "source.json")
+        val formats = listOf(format("v", "video-only.mp4", root, 320, 240, "avc1.42001E"), format("a", "audio-only.m4a", root, audio = "mp4a.40.2"))
+        fun attempt(job: DownloadJob, item: String, inPost: Boolean): String {
+            clearPreviousNativeOutput(root)
+            val source = post(item, formats)
+            metadata.writeText((if (inPost) post("post", emptyList()).put("_type", "playlist").put("entries", JSONArray().put(source)) else source).toString())
+            // Keeping the separate streams leaves what an attempt leaves that was interrupted before it merged them.
+            return extractor.execute(nativeDownloadOptions(job, root) + listOf("--keep-video", "--enable-file-urls",
+                "--no-clean-info-json", "--load-info-json", metadata.absolutePath))
+        }
+        val resumed = "has already been downloaded"
+        val whole = DownloadJob("fixture", "https://www.instagram.com/p/Fixture/")
+        for ((job, name) in listOf(whole to "video-001", whole.copy(itemIndex = 1, audioOnly = true) to "video", whole.copy(url = "fixture") to "video")) {
+            val extension = if (job.audioOnly) "m4a" else "mp4"
+            assertFalse(name, resumed in attempt(job, "ItemA", inPost = true))
+            assertTrue(name, File(root, "$name=ItemA.$extension").isFile)
+            val other = attempt(job, "ItemB", inPost = true)
+            assertFalse("Item B took over the streams of item A: $other", resumed in other)
+            assertTrue(name, File(root, "$name=ItemB.$extension").isFile)
+            if (!job.audioOnly) assertTrue("The same item resumes", resumed in attempt(job, "ItemB", inPost = true))
+        }
+        // These ids look the same once they are part of a file name.
+        for ((first, second) in listOf("item.a" to "item_a", "x".repeat(70) to "x".repeat(80), "y".repeat(70) to "y".repeat(64))) {
+            assertFalse(first, resumed in attempt(whole, first, inPost = true))
+            assertFalse("$second took over the streams of $first", resumed in attempt(whole, second, inPost = true))
+            assertTrue("The same item resumes", resumed in attempt(whole, first, inPost = true))
+        }
+        assertTrue("An id that needs no change keeps its name", root.list()!!.any { it.startsWith("video-001=item_a.") })
+        val picked = whole.copy(url = "fixture")
+        attempt(picked, "item.a", inPost = true)
+        assertTrue(resolveDownloadedMediaFile(root, picked).name.matches(Regex("video=item_a=[0-9a-f]{8}\\.mp4")))
+        val single = whole.copy(url = "fixture")
+        assertFalse(resumed in attempt(single, "Single", inPost = false))
+        assertTrue("A single video resumes", resumed in attempt(single, "Single", inPost = false))
+        assertEquals("video.mp4", resolveDownloadedMediaFile(root, single).name)
+    }
+
+    private fun post(id: String, formats: List<JSONObject>) = JSONObject().put("id", id).put("title", "Fixture post")
+        .put("extractor", "generic").put("extractor_key", "Generic").put("formats", JSONArray(formats))
+
+    /** Without a [root] the format only takes part in the choice and is never downloaded. */
+    private fun format(id: String, file: String, root: File? = null, width: Int = 0, height: Int = 0,
+                       video: String = "none", audio: String = "none") = JSONObject()
+        .put("format_id", id).put("ext", file.substringAfterLast('.')).put("vcodec", video).put("acodec", audio)
+        .put("url", root?.let { File(it, file).toURI().toString() } ?: "https://media.invalid/$file")
+        .apply { if (height > 0) put("width", width).put("height", height) }
+
     @Test fun exportAudioAndTrimPreserveOriginal() = runBlocking {
         val instrument = InstrumentationRegistry.getInstrumentation(); val context = instrument.targetContext
         val input = File(context.cacheDir,"edit-source.mp4")
@@ -145,7 +415,8 @@ class MediaPipelineTest {
         val instrument = InstrumentationRegistry.getInstrumentation()
         val root = File(instrument.targetContext.cacheDir, "verify-output-${UUID.randomUUID()}").apply { check(mkdirs()) }
         try {
-            listOf("video-only.mp4", "audio-only.m4a", "sample-av.mp4").forEach { name ->
+            listOf("video-only.mp4", "audio-only.m4a", "sample-av.mp4", "video-only-vp9.webm", "audio-only-opus.webm",
+                "audio-only-vorbis.webm").forEach { name ->
                 instrument.context.assets.open(name).use { input -> File(root, name).outputStream().use { input.copyTo(it) } }
             }
             block(root)

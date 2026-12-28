@@ -20,6 +20,9 @@ import app.snaptok.data.JobStatus
 import app.snaptok.data.MediaOutput
 import app.snaptok.data.encodeOutputs
 import app.snaptok.data.outputs
+import app.snaptok.data.outputsWithPlaces
+import app.snaptok.data.replaces
+import app.snaptok.data.sameItem
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
@@ -163,6 +166,10 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 throw IOException("Download timed out", error)
             }
             currentCoroutineContext().ensureActive()
+            video.incomplete?.let { post ->
+                // Try again for the missing items first. Publish the rest only once no attempt is left.
+                if (FailurePolicy.shouldRetry(FailurePolicy.classify(post.cause, engine.isStale()), attempt - 1)) throw post.cause
+            }
             // A job that is Saving cannot be cancelled or queued again, so this attempt owns it from here.
             if ((attempts.ifCurrent(run) { dao.saving(jobId) } ?: 0) == 0) {
                 withContext(NonCancellable + Dispatchers.IO) { directory.deleteRecursively() }
@@ -172,30 +179,36 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             // Finish publication or rollback even if WorkManager cancels during the copy.
             withContext(NonCancellable) {
                 container.publication.withLock {
+                    dao.get(jobId)?.takeIf { it.sourceId != video.sourceId }?.let { earlier ->
+                        // Files recorded without a place belong to the post on record, which is about to change.
+                        val placed = earlier.outputsWithPlaces()
+                        if (placed != earlier.outputs()) dao.outputs(jobId, encodeOutputs(placed))
+                    }
                     dao.metadata(jobId, video.creator, video.caption, video.sourceId)
                     // Another entry may need these files whatever its status, including a failed or queued repair.
                     val sharedFiles = dao.outputRefsExcept(jobId)
                         .flatMap { it.outputs().map { output -> savedFileKey(output.uri) } }
                         .toSet()
                     // Files from an earlier save stay in place and on record until their replacements are Saved.
-                    val previous = dao.get(jobId)?.outputs().orEmpty()
+                    val recorded = dao.get(jobId)
+                    val previous = recorded?.outputs().orEmpty()
                     val previousFiles = previous.map { savedFileKey(it.uri) }.toSet()
                     val published = mutableListOf<MediaOutput>()
-                    val outputs = try {
+                    val superseded = try {
                         val assets = listOf(video.copy(extraOutputs = emptyList())) + video.extraOutputs
                         val skipDupes = container.preferences.snapshot().skipDuplicates
-                        val duplicateCandidates = if (!skipDupes || video.sourceId.isBlank()) {
+                        val duplicateCandidates = if (!skipDupes || video.sourceId.isBlank() || video.incomplete != null) {
                             emptyList()
                         } else {
                             dao.savedBySourceId(jobId, video.sourceId)
                         }
                         val duplicate = duplicateCandidates.firstOrNull {
-                            !it.requestKey.startsWith("export:") && it.itemIndex == job.itemIndex &&
+                            !it.requestKey.startsWith("export:") && sameItem(it.itemIndex, job.itemIndex) &&
                                 it.qualityHeight == job.qualityHeight && it.audioOnly == job.audioOnly &&
                                 it.destinationTreeUri == job.destinationTreeUri &&
                                 it.photoMode == job.photoMode && it.slideSeconds == job.slideSeconds && it.slideMusic == job.slideMusic &&
                                 it.container == job.container && it.audioFormat == job.audioFormat &&
-                                it.outputs().let { outputs ->
+                                it.outputs().filterNot(MediaOutput::kept).let { outputs ->
                                     outputs.size == assets.size &&
                                         outputs.distinctBy { output -> output.uri }.size == outputs.size &&
                                         withContext(Dispatchers.IO) {
@@ -209,10 +222,14 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                                         }
                                 }
                         }
-                        val saved = duplicate?.outputs() ?: assets.mapIndexed { index, asset ->
-                            val suffix = if (assets.size == 1 && !asset.photo) "" else "-${(index + 1).toString().padStart(3, '0')}"
+                        val saved = duplicate?.outputs()?.filterNot(MediaOutput::kept)?.mapIndexed { index, output ->
+                            output.copy(place = assets[index].place)
+                        } ?: assets.mapIndexed { index, asset ->
+                            // An item is named after its place in the post, so it keeps its name when others are missing.
+                            val suffix = if (assets.size == 1 && !asset.photo && asset.position == null) ""
+                                else "-${(asset.position ?: (index + 1)).toString().padStart(3, '0')}"
                             val (uri, created) = publisher.publishBeside(job, suffix, asset, replacing = previous.isNotEmpty())
-                            MediaOutput(uri, asset.mimeType, asset.title).also { output ->
+                            MediaOutput(uri, asset.mimeType, asset.title, place = asset.place).also { output ->
                                 val file = savedFileKey(output.uri)
                                 if (created && file !in sharedFiles && file !in previousFiles) {
                                     published += output.copy(unfinished = true)
@@ -220,6 +237,19 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                                 }
                             }
                         }
+                        video.incomplete?.let { post ->
+                            // This post can never pass for Saved: the new files stay marked as unfinished, and files from
+                            // an earlier save stay beside them.
+                            dao.failed(jobId, JobStatus.FAILED, post.message)
+                            if (foreground) runCatching { container.notifications.failed(jobId, post.message) }
+                            return@withLock
+                        }
+                        val current = saved.map { savedFileKey(it.uri) }.toSet()
+                        val (replaced, others) = recorded?.outputsWithPlaces().orEmpty()
+                            .filter { savedFileKey(it.uri) !in current }
+                            .partition { earlier -> saved.any { it.replaces(earlier) } }
+                        // The source may no longer have the other items, so their files stay in this entry.
+                        val kept = others.filterNot { publisher.isMissing(it.uri) }.map { it.copy(unfinished = false, kept = true) }
                         val uri = saved.first().uri
                         val sub = MediaNaming.subfolder(job, video)
                         val subSuffix = if (sub != null) "/$sub" else ""
@@ -229,11 +259,11 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                             job.audioOnly -> "Music · Music/SnapTok$subSuffix"
                             else -> "Gallery · Movies/SnapTok$subSuffix"
                         }
-                        check(dao.savedOutputs(jobId, video.title, uri, encodeOutputs(saved), destination) == 1) {
+                        check(dao.savedOutputs(jobId, video.title, uri, encodeOutputs(saved + kept), destination) == 1) {
                             "The download receipt could not be saved"
                         }
                         if (foreground) runCatching { container.notifications.completed(jobId, video.title, uri, destination) }
-                        saved
+                        replaced
                     } catch (error: Exception) {
                         published.toList().asReversed().forEach { output ->
                             try {
@@ -248,8 +278,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                         throw error
                     }
                     // The replacements are Saved, so a leftover that cannot be removed must not undo them.
-                    val kept = outputs.map { savedFileKey(it.uri) }.toSet() + sharedFiles
-                    previous.filter { savedFileKey(it.uri) !in kept }.forEach { output ->
+                    superseded.filter { savedFileKey(it.uri) !in sharedFiles }.forEach { output ->
                         try { publisher.remove(output.uri) } catch (_: Exception) { }
                     }
                 }

@@ -65,6 +65,9 @@ internal class EngineRelease(
             }
             val reportedVersion = try {
                 smokeTest(staged).trim()
+            } catch (error: EngineUpdateException) {
+                // It already says what is wrong.
+                throw error
             } catch (error: IOException) {
                 throw EngineUpdateException("The verified download engine could not start.", error)
             }

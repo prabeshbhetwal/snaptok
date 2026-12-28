@@ -298,6 +298,11 @@ class EngineReleaseTest {
         }
         assertTrue(error.message.orEmpty().contains("reported the wrong version"))
         assertArrayEquals(bytes, installed.readBytes())
+        val incompatible = assertThrows(EngineUpdateException::class.java) {
+            engine.update(installed) { throw EngineUpdateException("Does not work with SnapTok") }
+        }
+        assertEquals("The reason reaches the user", "Does not work with SnapTok", incompatible.message)
+        assertArrayEquals(bytes, installed.readBytes())
         assertNoStagedArchive()
     }
 

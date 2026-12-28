@@ -81,7 +81,8 @@ class ManualInputTest {
         val fixture = java.io.File(context.cacheDir, "manual-input-saved.mp4")
         instrumentation.context.assets.open("sample.mp4").use { input -> fixture.outputStream().use { input.copyTo(it) } }
         val job = DownloadJob(UUID.randomUUID().toString(), link, status = JobStatus.SAVED, mediaUri = android.net.Uri.fromFile(fixture).toString(),
-            qualityHeight = options.qualityHeight, destinationTreeUri = options.destinationTreeUri, destinationLabel = options.destinationLabel)
+            qualityHeight = options.qualityHeight, destinationTreeUri = options.destinationTreeUri, destinationLabel = options.destinationLabel,
+            container = options.container, requestKey = app.snaptok.data.downloadRequestKey(link, options))
         container.dao.insert(job)
         try {
             launchAndPaste("https://www.tiktok.com/@snaptoktest/video/123456789")

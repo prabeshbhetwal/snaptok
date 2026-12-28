@@ -51,6 +51,8 @@ interface VideoPublisher {
     /** Publishers that can return an existing file must override this. */
     suspend fun publishFile(job: DownloadJob, video: DownloadedVideo) = PublishedFile(publish(job, video), created = true)
     suspend fun remove(uri: String): Unit = throw IOException("This publisher cannot remove published files")
+    /** True only when the file is certainly gone. */
+    suspend fun isMissing(uri: String): Boolean = false
 }
 
 internal class ExportCleanupException(message: String, cause: Exception) : IOException(message, cause)
@@ -98,6 +100,14 @@ class GalleryPublisher(private val context: Context) : VideoPublisher {
         } catch (_: FileNotFoundException) {
             // A missing asset already satisfies cleanup; denied access must still fail.
         }
+    }
+
+    override suspend fun isMissing(uri: String): Boolean = withContext(Dispatchers.IO) {
+        try {
+            context.contentResolver.openFileDescriptor(uri.toUri(), "r")?.close()
+            false
+        } catch (_: FileNotFoundException) { true }
+        catch (_: Exception) { false }
     }
 
     override suspend fun publish(job: DownloadJob, video: DownloadedVideo): String = publishFile(job, video).uri
@@ -173,7 +183,7 @@ class GalleryPublisher(private val context: Context) : VideoPublisher {
         }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-            put(MediaStore.MediaColumns.TITLE, video.title)
+            put(MediaStore.MediaColumns.TITLE, video.fileTitle ?: video.title)
             put(MediaStore.MediaColumns.MIME_TYPE, video.mimeType)
             put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
             put(MediaStore.MediaColumns.IS_PENDING, 1)

@@ -253,18 +253,23 @@ class LinkSubmissionTest {
         whole()
         playlist = listOf(video(1))
         lateinit var running: Job
-        suspend fun cancelledAfterTheLookup() {
+        var lookups = 0
+        suspend fun cancelledAfterLookup(number: Int) {
+            lookups = 0
             running = launch(start = CoroutineStart.LAZY) { tap(PLAYLIST) }
-            onLookedUp = { running.cancel() }
+            onLookedUp = { if (++lookups == number) running.cancel() }
             running.join()
+            assertEquals(number, lookups)
         }
-        cancelledAfterTheLookup()
+        for (number in 1..3) cancelledAfterLookup(number)
         assertTrue(dao.all().isEmpty())
-        onLookedUp = {}
+        lookups = 0
+        onLookedUp = { lookups++ }
         tap(PLAYLIST)
+        assertEquals("The last lookup before the write is the third", 3, lookups)
         dao.failed(dao.all().single().id, JobStatus.FAILED, "Fixture")
         val failed = dao.all().single()
-        cancelledAfterTheLookup()
+        for (number in 1..3) cancelledAfterLookup(number)
         assertEquals(failed, dao.all().single())
         assertEquals(1, scheduled)
     }

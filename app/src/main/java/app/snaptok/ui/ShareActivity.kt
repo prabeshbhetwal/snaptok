@@ -51,6 +51,7 @@ import app.snaptok.data.SaveResult
 import app.snaptok.data.downloadRequestKey
 import app.snaptok.data.linkSubmission
 import app.snaptok.data.oneTapStep
+import app.snaptok.data.storedKey
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -169,7 +170,7 @@ class ShareActivity : ComponentActivity() {
         val dao = container.dao
         val queue = container.queue
         shares.viewModelScope.launch {
-            val job = entry.requestKey?.let { dao.findRequest(it) }
+            val job = entry.requestKey?.let { dao.findRequest(dao.storedKey(it)) }
             if (job != null && (job.status in RUNNING || job.status == JobStatus.SAVED && queue.filesAvailable(job))) {
                 shares.screen?.saved(entry, "Already in your Library")
             } else {

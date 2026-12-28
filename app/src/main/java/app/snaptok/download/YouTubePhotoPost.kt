@@ -1,5 +1,6 @@
 package app.snaptok.download
 
+import app.snaptok.security.PublicNetworkGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import org.json.JSONArray
@@ -23,6 +24,7 @@ internal object YouTubePhotoPost {
         val page = runCatching { URI(url) }.getOrNull() ?: return@runInterruptible null
         val id = postPath.matchEntire(page.rawPath.orEmpty())?.groupValues?.get(1) ?: return@runInterruptible null
         if (!trustedUrl(page, "www.youtube.com")) return@runInterruptible null
+        PublicNetworkGuard.requirePublicUrl(url)
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.instanceFollowRedirects = false
         connection.connectTimeout = 15_000

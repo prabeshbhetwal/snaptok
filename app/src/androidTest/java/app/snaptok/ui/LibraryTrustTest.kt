@@ -158,6 +158,68 @@ class LibraryTrustTest {
         }
     }
 
+    @Test fun albumOfVideosIsNotShownAsItsFirstVideo(): Unit = runBlocking {
+        val id = UUID.randomUUID().toString()
+        val title = "Video album fixture"
+        val files = (1..2).map { File(context.cacheDir, "video-album-$id-$it.mp4") }
+        try {
+            for (file in files) {
+                instrumentation.context.assets.open("sample.mp4").use { input -> file.outputStream().use { input.copyTo(it) } }
+            }
+            container.dao.insert(DownloadJob(id, "https://www.instagram.com/p/SnapTokVideoAlbum/", title = title,
+                status = JobStatus.SAVED, requestKey = "trust-$id", mediaUri = Uri.fromFile(files[0]).toString(),
+                outputsJson = encodeOutputs(files.mapIndexed { index, file ->
+                    MediaOutput(Uri.fromFile(file).toString(), "video/mp4", if (index == 0) "2 items · $title" else "2/2 · $title")
+                })))
+            launch { putExtra(EXTRA_DOWNLOAD_DETAILS_ID, id) }
+            assertShown(By.text("Download details"))
+            assertShown(By.text("Saved · 2 videos"))
+            find(By.desc("Open album $title")).click()
+            assertShown(By.desc("Play video 1 of 2"))
+            find(By.text("Next")).click()
+            assertShown(By.desc("Play video 2 of 2"))
+            find(By.text("Done")).click()
+            assertTrue(device.wait(Until.gone(By.text("2 of 2")), 10_000))
+
+            find(By.desc("Album actions · $title")).click()
+            assertShown(By.text("Delete file…"))
+            assertFalse("Trimming would only reach the first video", device.hasObject(By.text("Trim / export audio")))
+        } finally {
+            deleteRow(id)
+            files.forEach { it.delete() }
+        }
+    }
+
+    @Test fun savedEntryLeftWithoutMediaIsNotPlayableButCanBeDeleted(): Unit = runBlocking {
+        val id = UUID.randomUUID().toString()
+        val title = "Subtitle only fixture"
+        val file = File(context.cacheDir, "subtitle-$id.srt").apply { writeText("1\n00:00:00,000 --> 00:00:01,000\nHello\n") }
+        var uri: String? = null
+        try {
+            uri = GalleryPublisher(context).publish(DownloadJob(id, "https://www.tiktok.com/@trusttest/video/999999999999999977"),
+                DownloadedVideo(file, "Fixture", subtitle = true))
+            container.dao.insert(DownloadJob(id, "https://www.tiktok.com/@trusttest/video/999999999999999977", title = title,
+                status = JobStatus.SAVED, requestKey = "trust-$id", mediaUri = null,
+                outputsJson = encodeOutputs(listOf(MediaOutput(uri, "application/x-subrip", "$title (SRT)")))))
+            launch { putExtra(EXTRA_DOWNLOAD_DETAILS_ID, id) }
+            assertShown(By.text("Download details"))
+            assertShown(By.text(title))
+            assertFalse(device.hasObject(By.desc("Play $title")))
+            find(By.desc("Video actions · $title")).click()
+            assertShown(By.text("Delete file…"))
+            assertFalse(device.hasObject(By.text("Trim / export audio")))
+            find(By.text("Delete file…")).click()
+            assertShown(By.text("Delete saved file?"))
+            find(By.text("Delete file")).click()
+            withTimeout(10_000) { while (container.dao.get(id) != null) delay(50) }
+            assertFalse("The subtitle was not deleted", opens(uri))
+        } finally {
+            deleteRow(id)
+            removePublished(uri)
+            file.delete()
+        }
+    }
+
     @Test fun failedResaveKeepsPhotosViewableAndOffersRetry(): Unit = runBlocking {
         assertEquals("1", device.executeShellCommand("getprop ro.kernel.qemu").trim())
         val id = UUID.randomUUID().toString()
