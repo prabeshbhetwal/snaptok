@@ -1,5 +1,7 @@
 # SnapTok for Android
 
+The privacy notice on this page describes SnapTok 2.1.1 and later.
+
 ## Authorised use
 
 Only use SnapTok to download, edit or share content you own, have the necessary permission to use, or are otherwise legally entitled to use. You are responsible for the content you choose and what you do with it, including any audio, images or other material contained in a post. Public availability does not grant permission to copy or reuse it.
@@ -16,46 +18,59 @@ SnapTok has no account, no developer-run server, no ads and no analytics. It dow
 
 ### What stays on your device
 
-Library history (links, titles, creator names, captions and download status) and your settings are stored in SnapTok’s private app storage. Android backup is turned off for that data.
+Library history (links, titles, creator names, captions and download status) and your settings are kept in SnapTok’s private storage. Android backup is turned off for that data.
 
 ### Network connections
 
-- **Saving, inspecting and playlists.** SnapTok connects to the site in the link and to the servers that host its media. Those services see the usual connection details, such as your IP address, and apply their own policies.
-- **Other websites.** If you allow any HTTPS site, SnapTok can connect to other public websites. Private and local network addresses are blocked.
-- **SponsorBlock.** Off unless you turn on the Skip sponsors preset or add a SponsorBlock option to the custom arguments. For a YouTube video it then asks sponsor.ajay.app for segments, sending the first four characters of a hash of the video ID and the segment categories.
-- **Geo bypass.** If you turn this preset on, download requests carry an added forwarding header.
+The services SnapTok connects to see the usual connection details, such as your IP address, and apply their own policies.
+
+- **Saving, link checks and playlists.** The site in the link and whatever it takes to get the post: the service’s APIs, embedded player pages, redirects, media servers and subtitle files.
+- **Other websites.** Saving from other public HTTPS sites is on by default, and you can turn it off. When it fetches media, SnapTok blocks private and local network addresses.
+- **SponsorBlock.** Off unless you turn on Skip sponsors or add a SponsorBlock option. For a YouTube video SnapTok then asks sponsor.ajay.app, sending the first four characters of a hash of the video ID, the segment categories, the service name and the action types.
+- **Regional blocks.** The download engine can add a forwarding header to try to get past a regional block. Whether it does depends on the site, with or without the Geo bypass preset.
+- **Updates.** Engine and app update checks and downloads contact GitHub and its download servers.
+- **This notice.** Opening it from the app opens GitHub in your browser.
 
 ### Download engine and app updates
 
-- The download engine (yt-dlp) ships inside the app. It is updated only when you tap an engine update button, including “update engine and retry”. That contacts GitHub and its download servers, and the file is checked against the checksum GitHub publishes for the release.
-- The Preview build checks for a new app version only when you tap the check button. It reads an update file from this project on GitHub. Downloading and installing an update are separate actions that you choose.
+- The download engine (yt-dlp) ships inside SnapTok, and an app update can carry a newer one. Otherwise it is updated only when you tap an engine update button, including “update engine and retry”.
+- Before installing an engine update, SnapTok checks yt-dlp’s own signature on the release’s checksum list, using a key built into SnapTok, and then checks the download against that signed checksum.
+- The Preview build checks for a new app version only when you tap the check button. It reads an update file from this project on GitHub. Downloading and installing are separate actions that you choose.
 
 ### Cookies
 
-SnapTok uses cookies only if you import or paste a cookies.txt file yourself.
+SnapTok keeps account cookies only if you import or paste a cookies.txt file yourself. Importing turns cookie use on.
 
-- The cookies are stored encrypted (AES-256-GCM) with a key held in Android Keystore. A separate, unencrypted index on the device lists the site names, how many cookies each has, expiry dates and whether each is enabled.
-- They are used for video, audio and playlist requests only when the use-cookies option is on, and only for the site they belong to (YouTube links can also use google.com cookies). Expired and disabled cookies are skipped. Photo-post downloads do not use them.
+- Cookies are stored encrypted (AES-256-GCM) with a key held in Android Keystore. A separate, unencrypted list on the device holds the site names, how many cookies each has, expiry dates and whether each is enabled.
+- While cookie use is on, they are used for video, audio and playlist downloads and link checks, and only for the site they belong to (YouTube links can also use google.com cookies). Expired and disabled cookies are skipped. Photo posts do not use them.
 - Other public websites receive cookies only if you also turn on “Allow cookies on other public websites”. Cookies for the main social sites are never sent to those other websites.
-- While a request runs, a temporary readable copy is written to private app storage. It is overwritten and deleted afterwards; a copy left behind by a crash is removed at the next start.
+- The cookie switch is checked again when each download or link check starts. A request already running may finish with cookies.
+- A request uses a temporary readable copy in private storage. SnapTok tries to overwrite and delete it afterwards, and clears leftovers at the next start.
 - **Clear Cookies Vault** deletes the stored cookies and resets the key.
+- Overwriting, deleting and resetting the key are best effort. They do not guarantee that no trace remains on the device.
 
 ### Clipboard
 
-SnapTok does not watch your clipboard in the background. It reads it when you tap **Paste link**, or use **Save copied link** (from the floating button, the Quick Settings tile or the app shortcut). During current-post capture it reads only a link copied after your tap. Copying library diagnostics puts a report, with sensitive parts removed, on your clipboard.
+SnapTok does not watch your clipboard in the background. It reads it when you tap **Paste link** or **Save copied link**, use the Quick Settings tile or app shortcut, or tap the Floating Save button while current-post capture is off. During current-post capture it may look at new clipboard text for a few seconds to check whether it is a link.
+
+**Copy safe diagnostics** puts a report on your clipboard. It removes cookies, sign-in tokens, secret-looking link values and file paths, but the report can still contain a private link. Check it before you share it.
 
 ### Floating Save and Accessibility
 
 The Floating Save button needs Android’s permission to display over other apps. Current-post capture is optional and also needs SnapTok’s Accessibility service, which you turn on in Android settings.
 
-- Android keeps the service connected and tells it when the screen changes in the apps and browsers listed below. SnapTok reads the screen only after you tap the Floating Save button.
-- **Browsers** (Chrome, Samsung Internet, Firefox, Firefox Focus, Brave, Edge, Opera, Vivaldi, DuckDuckGo, Arc and Kiwi): it finds the address bar and reads the link in it.
-- **Apps** (TikTok, YouTube, YouTube Music, ReVanced, Instagram, X, Reddit, Facebook, Twitch, Pinterest, Threads and Bluesky) and the Android share menu: for a few seconds it reads the text and labels visible on screen to find the Share and Copy link buttons, which can include captions, comments or messages. It presses those buttons and may press Back to close the share menu. Copying the link replaces what was on your clipboard.
-- It skips password fields. It does not take screenshots. Apart from the post link, it does not save or send what it reads. If a capture fails, the app name and a short hint are kept in memory until dismissed or replaced.
+- While the service is enabled, Android keeps it connected and tells it when the screen changes in the apps and browsers below. SnapTok reads the screen only after you tap the Floating Save button.
+- **Browsers** (Chrome, Samsung Internet, Firefox, Firefox Focus, Brave, Edge, Opera, Vivaldi, DuckDuckGo, Arc and Kiwi): it reads the link in the address bar.
+- **Apps** (TikTok, YouTube, YouTube Music, ReVanced, Instagram, X, Reddit, Facebook, Twitch, Pinterest, Threads and Bluesky): it reads the visible text and labels to find the button it needs, which can include captions, comments or messages. If Copy link is visible it presses it. Otherwise it presses Share first, which may open Android’s share sheet, and then Copy link. It may press Back to close the sheet. Copying the link replaces what was on your clipboard.
+- It skips password fields and takes no screenshots. Apart from the post link, it does not save or send what it reads. If a capture fails, the app name and a short hint are kept in memory until dismissed or replaced.
+- Capture can fail, for example when a button is not recognised, or ask you to choose what to save.
 
 ### Where files are saved
 
-Finished files go to Movies/SnapTok (video), Music/SnapTok (audio), Pictures/SnapTok (images) and Download/SnapTok (subtitles), or to a folder you choose. A chosen folder may belong to a cloud provider, which can then upload the files. Temporary working files stay in the app’s cache. If you share a saved file, the app you choose gets access to it.
+- Finished files go to Movies/SnapTok (video), Music/SnapTok (audio), Pictures/SnapTok (images) and Download/SnapTok (subtitles), or to a folder you choose. If you set it, they are grouped into a subfolder for each site or creator.
+- While SnapTok saves to a folder you chose, a partly written file can appear there, and it can be left behind if saving is interrupted. A chosen folder may belong to a cloud provider, which can upload what is in it.
+- Temporary working files stay in the app’s cache. An engine update is held in SnapTok’s private storage while it is checked, and the installed engine stays there.
+- If you share a saved file, the app you choose gets access to it.
 
 ### Removing data
 

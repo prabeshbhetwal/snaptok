@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.addCallback
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,6 +41,8 @@ import app.snaptok.data.linkSubmission
 import app.snaptok.ui.LocalSnapTokSemanticColors
 import app.snaptok.ui.ShareActivity
 import app.snaptok.ui.SnapTokTheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -50,12 +53,13 @@ class SaveClipboardActivity : ComponentActivity() {
     private var handled = false
     private var ticket: CaptureTicketStore.Ticket? = null
     private var captureRequested = false
-    private var captureReleased = false
     private var submission: Job? = null
     private var readingPlaylist by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Back, Cancel and a tap outside all end the same way.
+        onBackPressedDispatcher.addCallback(this) { cancel() }
         captureRequested = intent.hasExtra(CurrentPostCapture.EXTRA_TOKEN)
         if (savedInstanceState != null) { finish(); return }
         if (captureRequested) {
@@ -143,6 +147,7 @@ class SaveClipboardActivity : ComponentActivity() {
                     while (SystemClock.elapsedRealtime() < deadline) {
                         val prefs = getSharedPreferences(FloatingSaveService.PREFS, MODE_PRIVATE)
                         if (!hasWindowFocus() || getSystemService(KeyguardManager::class.java).isKeyguardLocked ||
+                            !CurrentPostCapture.tickets.owns(capture.token) ||
                             !CurrentPostCapture.busy.value || !prefs.getBoolean(CurrentPostRules.MODE, false) ||
                             !prefs.getBoolean(CurrentPostRules.CONSENT, false)
                         ) break
@@ -185,6 +190,11 @@ class SaveClipboardActivity : ComponentActivity() {
                     runCatching { clipboard.removePrimaryClipChangedListener(listener) }
                     clipEvents.close()
                 }
+                // A stopped or replaced capture has already said why; leave the current one alone.
+                if (!CurrentPostCapture.tickets.owns(capture.token)) {
+                    finish()
+                    return@launch
+                }
                 val message = "No fresh post link was captured. Use Share → SnapTok."
                 CurrentPostCapture.recordFailure(
                     CaptureFailureReason.CLIPBOARD_TIMEOUT,
@@ -204,28 +214,30 @@ class SaveClipboardActivity : ComponentActivity() {
             }
         }.getOrNull()
         if (text.isNullOrBlank()) {
-            Toast.makeText(this, "Copy a supported media link first.", Toast.LENGTH_LONG).show()
+            val message = "Copy a supported media link first."
+            FloatingFeedback.latest.value = SaveFeedback(message, SaveOutcome.NEEDS_ACTION)
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             finish()
         } else {
             enqueue(text)
         }
     }
 
-    /** Reading a playlist takes long enough to cancel; a single link is queued at once. */
+    /** Stops a playlist read. A single link already handed over is still queued. */
     private fun cancel() {
-        if (readingPlaylist) submission?.cancel()
+        submission?.cancel()
         finish()
     }
 
     private fun enqueue(text: String) {
         val app = application as SnapTokApplication
         // The link is in hand, so the capture deadline must not report a timeout while it is queued.
-        if (captureRequested) {
-            captureReleased = true
-            CurrentPostAccessibilityService.finishCapture()
-        }
-        submission = app.container.scope.launch {
-            val result = app.container.linkSubmission().submit(text) { readingPlaylist = true }
+        ticket?.let { CurrentPostAccessibilityService.finishCapture(it.token) }
+        // Only a tap on the floating button may expand a whole playlist without asking.
+        val floatingTap = captureRequested || intent.getBooleanExtra(EXTRA_FLOATING_TAP, false)
+        // Undispatched, so a single link is already with the queue before anything can cancel it.
+        val job = app.container.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val result = app.container.linkSubmission().submit(text, mayExpand = floatingTap) { readingPlaylist = true }
             runOnUiThread {
                 FloatingFeedback.latest.value = SaveFeedback(result.message, result.outcome)
                 if (result.outcome == SaveOutcome.NEEDS_ACTION) {
@@ -236,10 +248,20 @@ class SaveClipboardActivity : ComponentActivity() {
                 if (!isDestroyed) finish()
             }
         }
+        submission = job
+        if (floatingTap && readingPlaylist) {
+            FloatingPlaylistRead.job = job
+            job.invokeOnCompletion { error -> if (error is CancellationException) runOnUiThread { finish() } }
+        }
     }
 
     override fun onDestroy() {
-        if (!captureReleased && (captureRequested || ticket != null)) CurrentPostAccessibilityService.finishCapture()
+        if (isFinishing) submission?.cancel()
+        ticket?.let { CurrentPostAccessibilityService.finishCapture(it.token) }
         super.onDestroy()
+    }
+
+    companion object {
+        internal const val EXTRA_FLOATING_TAP = "app.snaptok.FLOATING_TAP"
     }
 }

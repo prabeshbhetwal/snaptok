@@ -79,6 +79,17 @@ class CurrentPostServiceTest {
         CurrentPostAccessibilityService.stopCapture()
         assertEquals(SaveOutcome.FAILED, FloatingFeedback.latest.value.outcome)
     }
+    @Test fun aPasswordParentIsNeverPressed() {
+        val label = node("Share")
+        val container = node()
+        shadowOf(container).addChild(label)
+        // The walk skips password fields, so this stands for a parent that changes between reads.
+        val field = node("Password row", action = { true }).apply { text = ""; isPassword = true }
+        shadowOf(field).addChild(label)
+        service.tree = tree(container)
+        CurrentPostAccessibilityService.startCapture(); advance(1000)
+        assertTrue(clicks.isEmpty())
+    }
     @Test fun oneTapRunsShareThenCopyAndCreatesSingleUseHandoff() {
         val copied = tree()
         val sheet = tree(node("Copy link", action = { service.tree = copied; true }))
@@ -239,7 +250,7 @@ class CurrentPostServiceTest {
             android.os.SystemClock.elapsedRealtime(),
         )
         assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", ticket?.directUrl)
-        CurrentPostAccessibilityService.finishCapture()
+        CurrentPostAccessibilityService.finishCapture(requireNotNull(ticket).token)
 
         // Focused omnibar (user typing) must be ignored.
         val focusedBar = node("https://www.youtube.com/watch?v=dQw4w9WgXcQ", pkg = ddg).apply {

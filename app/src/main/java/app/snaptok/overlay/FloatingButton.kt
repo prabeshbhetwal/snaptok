@@ -7,10 +7,14 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.widget.ImageButton
 import app.snaptok.data.SaveOutcome
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 
 internal data class SaveFeedback(val text: String, val outcome: SaveOutcome, val time: Long = System.currentTimeMillis())
 internal object FloatingFeedback { val latest = MutableStateFlow(SaveFeedback("", SaveOutcome.WORKING, 0)) }
+
+/** A playlist read started by tapping the floating button. Turning Floating Save off cancels it. */
+internal object FloatingPlaylistRead { var job: Job? = null }
 
 /** The one-character mark on the floating button. Chosen from the outcome, not the message. */
 internal fun SaveOutcome.badge() = when (this) {

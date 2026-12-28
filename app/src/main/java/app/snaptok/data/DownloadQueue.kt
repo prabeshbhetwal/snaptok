@@ -8,11 +8,18 @@ import app.snaptok.download.MediaNaming
 import app.snaptok.security.CustomArgsPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+
+/** What the queue did with one link or one playlist. FAILED work may still have left a row behind. */
+data class Enqueued(val message: String, val outcome: SaveOutcome)
+
+private const val ALREADY_SAVED = "Already saved"
 
 class DownloadQueue(
     private val dao: DownloadDao,
@@ -49,7 +56,7 @@ class DownloadQueue(
                 val available = withContext(Dispatchers.IO) {
                     existing.outputs().let { outputs -> outputs.isNotEmpty() && outputs.all { fileExists(it.uri) } }
                 }
-                if (available && skipDuplicates()) return@withLock "Already saved"
+                if (available && skipDuplicates()) return@withLock ALREADY_SAVED
                 if (available) {
                     // User disabled skipDuplicates: enqueue a distinct copy with a fresh requestKey suffix.
                     val copyId = UUID.randomUUID().toString()
@@ -79,28 +86,52 @@ class DownloadQueue(
         "Queued — you can keep scrolling"
     }
 
+    /** [enqueue] with a typed answer, so no caller has to read the message or the database. */
+    suspend fun enqueueForResult(text: String, requested: DownloadOptions? = null): Enqueued {
+        val message = enqueue(text, requested)
+        return Enqueued(message, if (message == ALREADY_SAVED) SaveOutcome.SAVED else SaveOutcome.QUEUED)
+    }
+
     suspend fun enqueuePlaylist(
         urls: List<String>,
         requested: DownloadOptions? = null,
         cap: Int = 50,
-    ): String {
+    ): String = enqueuePlaylistForResult(urls, requested, cap).message
+
+    /** Cancelling stops before the next item. An item that has started is stored and scheduled. */
+    suspend fun enqueuePlaylistForResult(
+        urls: List<String>,
+        requested: DownloadOptions? = null,
+        cap: Int = 50,
+    ): Enqueued {
         val bounded = urls.distinct().take(cap.coerceIn(1, 100))
-        if (bounded.isEmpty()) return "No downloadable items found in this playlist"
+        if (bounded.isEmpty()) return Enqueued("No downloadable items found in this playlist", SaveOutcome.FAILED)
         var queued = 0
         var existing = 0
+        var saved = 0
+        var failed = 0
         for (itemUrl in bounded) {
-            val result = runCatching { enqueue(itemUrl, requested) }.getOrNull()
-            when {
-                result == null -> Unit
-                result.startsWith("Already") -> existing++
-                else -> queued++
+            currentCoroutineContext().ensureActive()
+            val result = try {
+                withContext(NonCancellable) { enqueue(itemUrl, requested) }
+            } catch (_: Exception) {
+                failed++
+                continue
             }
+            if (result == ALREADY_SAVED) saved++
+            if (result.startsWith("Already")) existing++ else queued++
         }
-        return when {
+        val summary = when {
             queued > 0 && existing > 0 -> "Queued $queued items ($existing already in Library)"
             queued > 0 -> "Queued $queued playlist items"
             existing > 0 -> "All $existing playlist items are already in Library"
-            else -> "No supported items could be queued"
+            else -> "No playlist items could be queued"
+        }
+        return when {
+            failed > 0 && queued + existing > 0 -> Enqueued("$summary. $failed could not be queued.", SaveOutcome.FAILED)
+            failed > 0 -> Enqueued("$summary. Open SnapTok to recover the queue.", SaveOutcome.FAILED)
+            queued == 0 && saved == existing -> Enqueued(summary, SaveOutcome.SAVED)
+            else -> Enqueued(summary, SaveOutcome.QUEUED)
         }
     }
 

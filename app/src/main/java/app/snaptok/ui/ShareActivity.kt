@@ -44,15 +44,29 @@ import app.snaptok.data.DownloadOptions
 import app.snaptok.data.DownloadSettings
 import app.snaptok.data.PlaylistStep
 import app.snaptok.data.SaveOutcome
+import app.snaptok.data.SaveResult
+import app.snaptok.data.downloadRequestKey
 import app.snaptok.data.linkSubmission
 import app.snaptok.data.playlistStep
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** One shared link waiting on this screen. An entry with a [url] is shown as the options sheet. */
-private class PendingShare(val text: String, val url: String?, link: String?) {
-    val id = (if (url != null) "sheet:" else "instant:") + (link ?: text)
+/** One shared link waiting on this screen. */
+internal class PendingShare(val text: String, val link: String?, val sheet: Boolean) {
+    /** One identity per link, however it is shown. */
+    val id = link ?: text
+    /** Handed to the queue or to a playlist read, with no answer yet. */
     var submitting by mutableStateOf(false)
+    /** A playlist read is running and can still be cancelled. */
+    var reading by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
+    /** Handed over before the screen was recreated, and the queue has no record of it. */
+    var unconfirmed by mutableStateOf(false)
+    /** The key of a single submitted job, to ask the queue about it later. */
+    var requestKey: String? = null
+    var job: Job? = null
 }
 
 class ShareActivity : ComponentActivity() {
@@ -60,30 +74,23 @@ class ShareActivity : ComponentActivity() {
     private val pending = mutableStateListOf<PendingShare>()
     private val container get() = (application as SnapTokApplication).container
 
+    internal val pendingShares: List<PendingShare> get() = pending
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val texts = savedInstanceState?.getStringArrayList(STATE_TEXTS)
-        if (texts == null) {
-            accept(intent)
-        } else {
-            val sheetUrls = savedInstanceState?.getStringArrayList(STATE_SHEET_URLS).orEmpty()
-            texts.forEachIndexed { index, text ->
-                val url = sheetUrls.getOrNull(index)?.ifEmpty { null }
-                add(PendingShare(text, url, url ?: parsedUrl(text)))
-            }
-        }
+        if (savedInstanceState?.containsKey(STATE_TEXTS) == true) restore(savedInstanceState) else accept(intent)
 
         setContent {
             val settings = remember { container.preferences.snapshot() }
             SnapTokTheme(mode = settings.theme, dynamicColor = settings.dynamicColor) {
                 val states = rememberSaveableStateHolder()
                 pending.lastOrNull()?.let { entry ->
-                    BackHandler(enabled = pending.size > 1) { if (!entry.submitting) done(entry) }
+                    BackHandler { dismiss(entry) }
                     states.SaveableStateProvider(entry.id) {
                         key(entry) {
-                            val url = entry.url
-                            if (url == null) InstantCard(entry)
-                            else QuickOptionsSheet(entry, url, remember { container.preferences.snapshot() })
+                            val link = entry.link
+                            if (!entry.sheet || link == null) InstantCard(entry)
+                            else QuickOptionsSheet(entry, link, remember { container.preferences.snapshot() })
                         }
                     }
                 }
@@ -101,7 +108,50 @@ class ShareActivity : ComponentActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putStringArrayList(STATE_TEXTS, ArrayList(pending.map { it.text }))
-        outState.putStringArrayList(STATE_SHEET_URLS, ArrayList(pending.map { it.url.orEmpty() }))
+        outState.putStringArrayList(STATE_LINKS, ArrayList(pending.map { it.link.orEmpty() }))
+        outState.putBooleanArray(STATE_SHEETS, pending.map { it.sheet }.toBooleanArray())
+        outState.putBooleanArray(STATE_HANDED_OVER, pending.map { it.submitting || it.unconfirmed }.toBooleanArray())
+        outState.putStringArrayList(STATE_KEYS, ArrayList(pending.map { it.requestKey.orEmpty() }))
+        outState.putStringArrayList(STATE_ERRORS, ArrayList(pending.map { it.error.orEmpty() }))
+    }
+
+    override fun onDestroy() {
+        // Stops playlist reads. A single link already handed over is still queued.
+        if (isFinishing) pending.forEach { it.job?.cancel() }
+        super.onDestroy()
+    }
+
+    /** Puts the entries back without submitting any of them again. */
+    private fun restore(state: Bundle) {
+        val texts = state.getStringArrayList(STATE_TEXTS).orEmpty()
+        val links = state.getStringArrayList(STATE_LINKS).orEmpty()
+        val keys = state.getStringArrayList(STATE_KEYS).orEmpty()
+        val errors = state.getStringArrayList(STATE_ERRORS).orEmpty()
+        val sheets = state.getBooleanArray(STATE_SHEETS)
+        val handedOver = state.getBooleanArray(STATE_HANDED_OVER)
+        texts.forEachIndexed { index, text ->
+            val entry = PendingShare(text, links.getOrNull(index)?.ifEmpty { null }, sheets?.getOrNull(index) == true)
+            entry.requestKey = keys.getOrNull(index)?.ifEmpty { null }
+            entry.error = errors.getOrNull(index)?.ifEmpty { null }
+            pending.add(entry)
+            if (handedOver?.getOrNull(index) == true) confirm(entry)
+        }
+        if (pending.isEmpty()) finish()
+    }
+
+    /** The answer was lost with the old screen: ask the queue, and otherwise let the user decide. */
+    private fun confirm(entry: PendingShare) {
+        entry.submitting = true
+        entry.error = null
+        lifecycleScope.launch {
+            if (entry.requestKey?.let { container.dao.findRequest(it) } != null) {
+                saved(entry, "Already in your Library")
+            } else {
+                entry.submitting = false
+                entry.unconfirmed = true
+                entry.error = UNCONFIRMED
+            }
+        }
     }
 
     private fun parsedUrl(text: String): String? = if (text.isBlank()) null else runCatching {
@@ -119,9 +169,10 @@ class ShareActivity : ComponentActivity() {
         val forceOptionsSheet = intent.component?.className?.endsWith("ShareOptionsAlias") == true ||
             intent.getBooleanExtra(EXTRA_OPTIONS, false)
         val link = parsedUrl(text)
+        // A shared playlist is never expanded without the sheet showing the choice and the limit.
         val sheet = link != null && (settings.shareMode == "sheet" || forceOptionsSheet ||
-            playlistStep(link, settings.playlistMode) == PlaylistStep.ASK)
-        add(PendingShare(text, link.takeIf { sheet }, link))
+            playlistStep(link, settings.playlistMode) != PlaylistStep.SINGLE)
+        add(PendingShare(text, link, sheet))
     }
 
     /** Puts [entry] on screen. A link already waiting comes forward instead of being submitted twice. */
@@ -132,25 +183,64 @@ class ShareActivity : ComponentActivity() {
             pending.add(waiting)
         } else {
             pending.add(entry)
-            if (entry.url == null) submitInstant(entry)
+            if (!entry.sheet) submitInstant(entry)
         }
     }
 
+    private fun singleKey(link: String, options: DownloadOptions): String? =
+        if (container.preferences.snapshot().skipDuplicates) downloadRequestKey(link, options) else null
+
     private fun submitInstant(entry: PendingShare) {
+        val key = entry.link?.let { singleKey(it, container.preferences.optionsFor(it)) }
+        handOver(entry, key, playlist = false) { container.linkSubmission().submit(entry.text) }
+    }
+
+    internal fun saveFromSheet(entry: PendingShare, chosen: DownloadOptions, wholePlaylist: Boolean) {
+        val link = entry.link ?: return
+        if (entry.submitting) return
+        handOver(entry, if (wholePlaylist) null else singleKey(link, chosen), wholePlaylist) {
+            val submission = container.linkSubmission()
+            if (wholePlaylist) submission.savePlaylist(link, chosen) else submission.save(link, chosen)
+        }
+    }
+
+    /** Saves on the app scope, so closing or recreating this screen cannot drop a single link. */
+    private fun handOver(entry: PendingShare, requestKey: String?, playlist: Boolean, save: suspend () -> SaveResult) {
         entry.submitting = true
-        lifecycleScope.launch {
-            val result = container.linkSubmission().submit(entry.text)
-            if (result.outcome == SaveOutcome.FAILED || result.outcome == SaveOutcome.NEEDS_ACTION) {
-                entry.submitting = false
-                entry.error = result.message
-            } else {
-                saved(entry, result.message)
+        entry.reading = playlist
+        entry.unconfirmed = false
+        entry.error = null
+        entry.requestKey = requestKey
+        entry.job = container.scope.launch(Dispatchers.Main.immediate, CoroutineStart.UNDISPATCHED) {
+            val result = save()
+            val failed = result.outcome == SaveOutcome.FAILED || result.outcome == SaveOutcome.NEEDS_ACTION
+            // A replaced screen must not touch the entries of the one that took over.
+            if (isDestroyed) {
+                if (!failed) toast(result.message)
+                return@launch
+            }
+            entry.submitting = false
+            entry.reading = false
+            val index = pending.indexOf(entry)
+            when {
+                result.outcome == SaveOutcome.NEEDS_ACTION && !entry.sheet && index >= 0 ->
+                    pending[index] = PendingShare(entry.text, entry.link, sheet = true)
+                failed -> entry.error = result.message
+                else -> saved(entry, result.message)
             }
         }
     }
 
+    private fun toast(message: String) = Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+
     private fun saved(entry: PendingShare, message: String) {
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        toast(message)
+        done(entry)
+    }
+
+    /** Back, Cancel and a tap outside. A playlist read stops; a single link handed over is still saved. */
+    private fun dismiss(entry: PendingShare) {
+        entry.job?.cancel()
         done(entry)
     }
 
@@ -186,7 +276,8 @@ class ShareActivity : ComponentActivity() {
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     if (entry.error != null) {
-                        TextButton(onClick = { done(entry) }) { Text("Close") }
+                        if (entry.unconfirmed) TextButton(onClick = { submitInstant(entry) }) { Text("Try again") }
+                        TextButton(onClick = { dismiss(entry) }) { Text("Close") }
                     } else {
                         LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Adding link to download queue"))
                     }
@@ -237,7 +328,7 @@ class ShareActivity : ComponentActivity() {
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                ) { if (!entry.submitting) done(entry) }
+                ) { dismiss(entry) }
                 .safeDrawingPadding()
                 .padding(16.dp),
             contentAlignment = Alignment.BottomCenter,
@@ -277,7 +368,7 @@ class ShareActivity : ComponentActivity() {
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        TextButton(onClick = { done(entry) }, enabled = !entry.submitting) { Text("Cancel") }
+                        TextButton(onClick = { dismiss(entry) }, enabled = !entry.submitting || entry.reading) { Text("Cancel") }
                     }
 
                     TitaniumHairline()
@@ -386,27 +477,14 @@ class ShareActivity : ComponentActivity() {
 
                     Button(
                         onClick = {
-                            if (entry.submitting) return@Button
-                            entry.submitting = true
-                            entry.error = null
-                            val chosen: DownloadOptions = defaults.copy(
+                            val chosen = defaults.copy(
                                 qualityHeight = quality,
                                 audioOnly = effectiveAudio,
                                 photoMode = photoMode,
                                 slideSeconds = slideSeconds,
                                 slideMusic = slideMusic,
                             )
-                            lifecycleScope.launch {
-                                val submission = container.linkSubmission()
-                                val result = if (isPlaylist && saveWholePlaylist) submission.savePlaylist(url, chosen)
-                                else submission.save(url, chosen)
-                                if (result.outcome == SaveOutcome.FAILED) {
-                                    entry.submitting = false
-                                    entry.error = result.message
-                                } else {
-                                    saved(entry, result.message)
-                                }
-                            }
+                            saveFromSheet(entry, chosen, isPlaylist && saveWholePlaylist)
                         },
                         enabled = !entry.submitting,
                         modifier = Modifier
@@ -428,7 +506,12 @@ class ShareActivity : ComponentActivity() {
     companion object {
         private const val EXTRA_OPTIONS = "app.snaptok.SHARE_OPTIONS"
         private const val STATE_TEXTS = "pendingTexts"
-        private const val STATE_SHEET_URLS = "pendingSheetUrls"
+        private const val STATE_LINKS = "pendingLinks"
+        private const val STATE_SHEETS = "pendingSheets"
+        private const val STATE_HANDED_OVER = "pendingHandedOver"
+        private const val STATE_KEYS = "pendingKeys"
+        private const val STATE_ERRORS = "pendingErrors"
+        internal const val UNCONFIRMED = "SnapTok couldn’t confirm this was added. Check Library before saving it again."
 
         /** Opens the options sheet for a link, for a one-tap save that needs a choice. */
         fun optionsIntent(context: Context, text: String): Intent =

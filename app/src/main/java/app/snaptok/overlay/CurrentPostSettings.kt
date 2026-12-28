@@ -166,9 +166,9 @@ internal fun CurrentPostSettings() {
         title = { Text("Enable 1-Tap Save across apps?") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("When you tap SnapTok’s Floating Save button, SnapTok uses Android Accessibility to find the link for the post on screen. In a supported browser it reads the address bar. In TikTok, YouTube, Instagram, X, Reddit, Facebook, Twitch, Pinterest, Threads or Bluesky it presses Share and Copy link, and may press Back to close the share menu.")
+                Text("When you tap SnapTok’s Floating Save button, SnapTok uses Android Accessibility to find the link for the post on screen. In a supported browser it reads the address bar. In TikTok, YouTube (including YouTube Music and ReVanced), Instagram, X, Reddit, Facebook, Twitch, Pinterest, Threads or Bluesky it presses Copy link if it is visible, or Share first and then Copy link. That may open Android’s share sheet, and it may press Back to close it.")
                 Text("To find those buttons it reads the text and labels visible on that screen, which can include captions, comments or messages. It skips password fields and, apart from the post link, does not save or send what it reads. Copying a link replaces what is on your clipboard.")
-                Text("Android keeps the service connected and tells it when the screen changes in supported apps and browsers. SnapTok reads the screen only after your tap and takes no screenshots. The link is saved on this device, and SnapTok contacts the site to download the post.")
+                Text("While the service is enabled, Android keeps it connected and tells it when the screen changes in supported apps and browsers. SnapTok reads the screen only after your tap and takes no screenshots. Capture can fail or ask you to choose, and a short hint about a failure is kept in memory. The link is saved on this device, and SnapTok contacts the site to download the post.")
             }
         },
         confirmButton = {

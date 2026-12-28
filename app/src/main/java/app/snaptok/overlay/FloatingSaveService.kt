@@ -486,7 +486,11 @@ class FloatingSaveService : Service() {
             return
         }
         try {
-            startActivity(Intent(this, SaveClipboardActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+            startActivity(
+                Intent(this, SaveClipboardActivity::class.java)
+                    .putExtra(SaveClipboardActivity.EXTRA_FLOATING_TAP, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
+            )
         } catch (_: Exception) {
             Toast.makeText(this, "Open SnapTok to save the copied link.", Toast.LENGTH_SHORT).show()
         }
@@ -661,6 +665,7 @@ class FloatingSaveService : Service() {
         activeTracker?.recycle()
         activeTracker = null
         if (CurrentPostCapture.busy.value) CurrentPostAccessibilityService.stopCapture()
+        FloatingPlaylistRead.job?.cancel()
         val wasAttached = button?.isAttachedToWindow == true
         button?.let { runCatching { manager.removeView(it) } }
         button = null

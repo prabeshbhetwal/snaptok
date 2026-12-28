@@ -435,7 +435,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                             target = parent
                         }
                         if (target != null) {
-                            if (canClick(target) && target.isEnabled && target.isVisibleToUser && target.packageName?.toString() == rootPkg &&
+                            if (canClick(target) && !target.isPassword && target.isEnabled && target.isVisibleToUser && target.packageName?.toString() == rootPkg &&
                                 found.none { sameControlNode(it.node, target) && it.actionId == AccessibilityNodeInfo.ACTION_CLICK }
                             ) {
                                 found += Control(target, AccessibilityNodeInfo.ACTION_CLICK)
@@ -506,7 +506,9 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
 
         internal fun stopCapture() { instance?.cancel("Capture stopped. No download was started.") }
 
-        internal fun finishCapture() {
+        /** Ends the capture that issued [token]. A reader left over from an earlier one changes nothing. */
+        internal fun finishCapture(token: String) {
+            if (!CurrentPostCapture.tickets.owns(token)) return
             instance?.handler?.removeCallbacksAndMessages(null)
             CurrentPostCapture.busy.value = false
             CurrentPostCapture.tickets.clear()

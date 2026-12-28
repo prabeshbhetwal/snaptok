@@ -269,6 +269,7 @@ class YtDlpEngine(
                         heights = VideoQuality.defaults.filter { it > 0 },
                         items = choices,
                         isPlaylist = true,
+                        capReached = entries.length() >= boundedCap,
                     )
                 } else {
                     val video = entries?.optJSONObject(0) ?: info
