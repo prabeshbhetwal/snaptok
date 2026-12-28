@@ -210,6 +210,8 @@ class LibraryTrustTest {
             find(By.text("Done")).click()
 
             find(By.textStartsWith("Needs attention (")).click()
+            // Both lists show this item, so wait until the queue has replaced the Library.
+            assertShown(By.text("Back to Library"))
             find(By.text("Attention fixture")).longClick()
             assertShown(By.desc("Selected"))
             device.pressBack()
