@@ -5,11 +5,15 @@ import android.provider.OpenableColumns
 import androidx.core.net.toUri
 import app.snaptok.download.GalleryPublisher
 import app.snaptok.download.VideoPublisher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** The rows and files a delete prompt covers, as they were when it opened. */
 data class DeleteRequest(val targets: List<DownloadJob>, val bulk: Boolean)
+
+/** Entries deleted and left alone, distinct files kept for other entries, and one error per entry that could not be deleted. */
+class DeleteOutcome(val deleted: Int, val changed: Int, val keptFiles: Int, val errors: List<Exception>)
 
 class DownloadChangedException : IllegalStateException("This download changed after the delete prompt opened.")
 
@@ -35,32 +39,52 @@ class StorageManager(private val context: Context, private val dao: DownloadDao,
             .sumOf { it.length() }
         StorageSummary(bytes, dirBytes + exportBytes, freeBytes)
     }
-    /** Deletes only what [job] recorded: if its status or files have changed since, nothing is touched. */
-    suspend fun delete(job: DownloadJob): Unit = withContext(Dispatchers.IO) {
-        val current = dao.get(job.id) ?: return@withContext
-        if (!current.hasSameFilesAs(job)) throw DownloadChangedException()
-        require(current.canDelete()) { "Only finished downloads can be deleted." }
-        val outputs = current.outputs()
-        if (outputs.isEmpty()) {
-            dao.removeFinished(current.id)
-            return@withContext
-        }
-        val remaining = outputs.toMutableList()
-        outputs.forEach { output ->
-            publisher.remove(output.uri)
-            remaining.remove(output)
-            if (current.status != JobStatus.SAVED) dao.outputs(current.id, encodeOutputs(remaining))
-        }
-        // Aliases that point to the same file must not retain a misleading Saved entry.
-        val uris = outputs.map { it.uri }.toSet()
-        dao.outputRefs().filter { it.outputs().any { output -> output.uri in uris } }.forEach { alias ->
-            if (alias.status == JobStatus.SAVED) dao.removeFinished(alias.id)
-            else if (alias.status in listOf(JobStatus.FAILED, JobStatus.CANCELLED)) {
-                dao.outputs(alias.id, encodeOutputs(alias.outputs().filter { it.uri !in uris }))
-                dao.removeFinished(alias.id)
+    /** Deletes one confirmed entry and returns how many of its files were kept because another entry uses them. */
+    suspend fun delete(job: DownloadJob): Int {
+        val outcome = deleteAll(listOf(job))
+        if (outcome.changed > 0) throw DownloadChangedException()
+        outcome.errors.firstOrNull()?.let { throw it }
+        return outcome.keptFiles
+    }
+
+    /**
+     * Call under the publication lock. Entries whose status or files changed since [targets] were confirmed are left alone,
+     * and a file is only deleted when no entry outside the unchanged targets uses it.
+     */
+    suspend fun deleteAll(targets: List<DownloadJob>): DeleteOutcome = withContext(Dispatchers.IO) {
+        val rows = dao.all().associateBy { it.id }
+        val requested = targets.distinctBy { it.id }
+        val confirmed = requested.mapNotNull { target -> rows[target.id]?.takeIf { it.canDelete() && it.hasSameFilesAs(target) } }
+        val confirmedIds = confirmed.mapTo(HashSet()) { it.id }
+        val usedElsewhere = rows.values.filter { it.id !in confirmedIds }
+            .flatMapTo(HashSet()) { row -> row.outputs().map { it.uri } + listOfNotNull(row.mediaUri) }
+        val removed = HashSet<String>()
+        val kept = HashSet<String>()
+        val errors = mutableListOf<Exception>()
+        for (current in confirmed) {
+            try {
+                val uris = current.outputs().map { it.uri }.distinct()
+                val remaining = current.outputs().toMutableList()
+                for (uri in uris) {
+                    if (uri in usedElsewhere) continue
+                    if (uri !in removed) {
+                        publisher.remove(uri)
+                        removed += uri
+                    }
+                    remaining.removeAll { it.uri == uri }
+                    if (current.status != JobStatus.SAVED) dao.outputs(current.id, encodeOutputs(remaining))
+                }
+                // An unsaved entry can only be removed once it lists no files, including any that were kept.
+                if (current.status != JobStatus.SAVED && remaining.isNotEmpty()) dao.outputs(current.id, "[]")
+                dao.removeFinished(current.id)
+                kept += uris.filter { it in usedElsewhere }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                errors += error
             }
         }
-        dao.removeFinished(current.id)
+        DeleteOutcome(confirmed.size - errors.size, requested.size - confirmed.size, kept.size, errors)
     }
 
     companion object {

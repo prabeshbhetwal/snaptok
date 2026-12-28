@@ -222,11 +222,22 @@ internal fun shareUrlSummary(url: String): String? {
 internal fun bulkCollectionChoice(name: String, remove: Boolean): String? =
     if (remove) "" else name.trim().ifEmpty { null }
 
-internal fun bulkDeleteMessage(deleted: Int, changed: Int, failed: Int): String {
+private fun keptFilesMessage(kept: Int) =
+    if (kept == 1) "1 file was kept because another Library entry uses it."
+    else "$kept files were kept because other Library entries use them."
+
+internal fun singleDeleteMessage(files: Int, kept: Int): String = when {
+    kept == 0 -> "File deleted"
+    kept < files -> "Entry deleted. ${keptFilesMessage(kept)}"
+    else -> "Entry removed. ${keptFilesMessage(kept)}"
+}
+
+internal fun bulkDeleteMessage(deleted: Int, changed: Int, failed: Int, keptFiles: Int): String {
     if (deleted == 0 && changed == 0) return "Could not delete selected files. Check folder access."
     return listOfNotNull(
         "$deleted ${if (deleted == 1) "item" else "items"} deleted.".takeIf { deleted > 0 },
         "$changed changed after you were asked, so ${if (changed == 1) "it was" else "they were"} kept.".takeIf { changed > 0 },
+        keptFilesMessage(keptFiles).takeIf { keptFiles > 0 },
         "$failed could not be removed. Check folder access.".takeIf { failed > 0 },
     ).joinToString(" ")
 }

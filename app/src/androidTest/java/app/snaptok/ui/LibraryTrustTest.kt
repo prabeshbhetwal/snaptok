@@ -270,6 +270,94 @@ class LibraryTrustTest {
         }
     }
 
+    @Test fun gridShowsTheMainRecoveryActionForItemsWithFiles(): Unit = runBlocking {
+        assertEquals("1", device.executeShellCommand("getprop ro.kernel.qemu").trim())
+        val previous = container.preferences.snapshot()
+        val kept = UUID.randomUUID().toString()
+        val incomplete = UUID.randomUUID().toString()
+        val files = listOf(photo("grid-$kept.jpg"), photo("grid-$incomplete.jpg"))
+        val soon = System.currentTimeMillis() + 1_000
+        try {
+            device.executeShellCommand("dumpsys battery unplug")
+            device.executeShellCommand("dumpsys battery set status 3")
+            container.preferences.update { it.copy(grid = true) }
+            container.dao.insert(DownloadJob(kept, "https://www.tiktok.com/@trusttest/photo/999999999999999981",
+                title = "Kept grid fixture", status = JobStatus.CANCELLED, charging = true, requestKey = "trust-$kept",
+                createdAt = soon, outputsJson = outputs(files.take(1))))
+            container.dao.insert(DownloadJob(incomplete, "https://www.tiktok.com/@trusttest/photo/999999999999999982",
+                title = "Partial grid fixture", status = JobStatus.FAILED, charging = true, requestKey = "trust-$incomplete",
+                createdAt = soon, outputsJson = outputs(files.drop(1)),
+                error = "The download failed and some published files could not be removed. Restore folder access, then choose Delete partial files."))
+            launch { putExtra("showLibrary", true) }
+            assertShown(By.text("Kept grid fixture"))
+            device.swipe(550, 1450, 550, 900, 80)
+
+            find(By.text("Delete partial files…")).click()
+            assertShown(By.text("Delete partial files?"))
+            find(By.text("Cancel")).click()
+            assertTrue(device.wait(Until.gone(By.text("Delete partial files?")), 10_000))
+            assertEquals("Only the item with good files leads with Retry", 1, device.findObjects(By.text("Retry")).size)
+            find(By.text("Retry")).click()
+            withTimeout(10_000) { while (container.dao.get(kept)!!.status != JobStatus.QUEUED) delay(50) }
+            assertEquals(JobStatus.FAILED, container.dao.get(incomplete)!!.status)
+            assertTrue(files.all { it.isFile })
+        } finally {
+            container.queue.cancel(kept)
+            deleteRow(kept)
+            deleteRow(incomplete)
+            files.forEach { it.delete() }
+            container.preferences.update { previous }
+            device.executeShellCommand("dumpsys battery reset")
+        }
+    }
+
+    @Test fun singleDeletePromptOnlyCoversWhatItShowed(): Unit = runBlocking {
+        val previous = container.preferences.snapshot()
+        val id = UUID.randomUUID().toString()
+        val files = listOf(photo("single-$id-1.jpg"), photo("single-$id-2.jpg"))
+        val prompt = By.text("Delete saved file?")
+        fun openPrompt() {
+            find(By.desc("Photo album actions · Single fixture")).click()
+            find(By.text("Delete file…")).click()
+            assertShown(prompt)
+        }
+        try {
+            container.preferences.update { it.copy(grid = false) }
+            container.dao.insert(DownloadJob(id, "https://www.tiktok.com/@trusttest/photo/999999999999999983",
+                title = "Single fixture", status = JobStatus.SAVED, requestKey = "trust-$id",
+                createdAt = System.currentTimeMillis() + 1_000,
+                mediaUri = Uri.fromFile(files[0]).toString(), outputsJson = outputs(files.take(1))))
+            launch { putExtra("showLibrary", true) }
+            openPrompt()
+            rotate(landscape = true)
+            assertShown(prompt)
+            container.dao.outputs(id, outputs(files.drop(1)))
+            assertTrue("The prompt outlived its files", device.wait(Until.gone(prompt), 10_000))
+            rotate(landscape = false)
+            assertShown(By.text("Single fixture"))
+            assertFalse(device.hasObject(prompt))
+
+            openPrompt()
+            container.publication.lock()
+            try {
+                find(By.text("Delete file")).click()
+                assertTrue(device.wait(Until.gone(prompt), 10_000))
+                container.dao.failed(id, JobStatus.FAILED, "Interrupted")
+            } finally {
+                container.publication.unlock()
+            }
+            assertShown(By.text("This download changed, so nothing was deleted. Check it and try again."))
+            assertEquals(JobStatus.FAILED, container.dao.get(id)?.status)
+            assertTrue(files.all { it.isFile })
+        } finally {
+            device.setOrientationNatural()
+            device.unfreezeRotation()
+            deleteRow(id)
+            files.forEach { it.delete() }
+            container.preferences.update { previous }
+        }
+    }
+
     @Test fun backOnSaveLeavesTheAppWhenASettingsPageWasLeftOpen() {
         val link = "https://www.tiktok.com/@trusttest/video/999999999999999993"
         launch { putExtra(EXTRA_OPEN_FLOATING_SETTINGS, true) }

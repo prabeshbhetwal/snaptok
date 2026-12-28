@@ -70,6 +70,54 @@ class StorageManagerTest {
         assertKept(confirmed)
     }
 
+    @Test fun statusOnlyChangeIsKept(): Unit = runBlocking {
+        val confirmed = job.copy(status = JobStatus.SAVED, outputsJson = photos("one"))
+        db.downloads().insert(confirmed)
+        db.downloads().failed(job.id, JobStatus.FAILED, "Interrupted")
+        assertKept(confirmed)
+    }
+
+    @Test fun fileUsedByAnUnconfirmedEntryIsKept(): Unit = runBlocking {
+        for (status in listOf(JobStatus.SAVED, JobStatus.FAILED)) {
+            removed.clear()
+            val confirmed = job.copy(status = status, outputsJson = photos("shared", "own"))
+            // Not part of the request, as when a filter hides it. It names the file only by its primary address.
+            val hidden = job.copy(id = "hidden", requestKey = "hidden", status = JobStatus.SAVED, mediaUri = "content://fixture/shared")
+            db.downloads().insert(confirmed)
+            db.downloads().insert(hidden)
+            assertEquals(1, storage.delete(confirmed))
+            assertEquals(listOf("content://fixture/own"), removed)
+            assertNull(db.downloads().get(job.id))
+            assertEquals(hidden, db.downloads().get("hidden"))
+            assertEquals(1, db.downloads().removeFinished("hidden"))
+        }
+    }
+
+    @Test fun confirmedAliasThatChangesBeforeTheLockKeepsItsFile(): Unit = runBlocking {
+        val first = job.copy(status = JobStatus.SAVED, outputsJson = photos("shared"))
+        val second = first.copy(id = "alias", requestKey = "alias")
+        db.downloads().insert(first)
+        db.downloads().insert(second)
+        db.downloads().outputs("alias", photos("shared", "new"))
+        val changed = db.downloads().get("alias")
+        val outcome = storage.deleteAll(listOf(first, second))
+        assertEquals(listOf(1, 1, 1, 0), listOf(outcome.deleted, outcome.changed, outcome.keptFiles, outcome.errors.size))
+        assertEquals(emptyList<String>(), removed)
+        assertNull(db.downloads().get(job.id))
+        assertEquals(changed, db.downloads().get("alias"))
+    }
+
+    @Test fun confirmedEntriesSharingAFileDeleteItOnce(): Unit = runBlocking {
+        val first = job.copy(status = JobStatus.SAVED, outputsJson = photos("shared"))
+        val second = first.copy(id = "alias", requestKey = "alias", status = JobStatus.FAILED)
+        db.downloads().insert(first)
+        db.downloads().insert(second)
+        val outcome = storage.deleteAll(listOf(first, second))
+        assertEquals(listOf(2, 0, 0, 0), listOf(outcome.deleted, outcome.changed, outcome.keptFiles, outcome.errors.size))
+        assertEquals(listOf("content://fixture/shared"), removed)
+        assertEquals(emptyList<DownloadJob>(), db.downloads().all())
+    }
+
     @Test fun unchangedDownloadsAreDeletedWithTheirFiles(): Unit = runBlocking {
         val saved = job.copy(status = JobStatus.SAVED, mediaUri = "content://fixture/one", outputsJson = photos("one", "two"))
         db.downloads().insert(saved)

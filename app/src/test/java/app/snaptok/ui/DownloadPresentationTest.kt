@@ -114,11 +114,19 @@ class DownloadPresentationTest {
     }
 
     @Test fun bulkDeleteReportsWhatWasKept() {
-        assertEquals("1 item deleted.", bulkDeleteMessage(deleted = 1, changed = 0, failed = 0))
-        assertEquals("2 items deleted. 1 changed after you were asked, so it was kept.", bulkDeleteMessage(deleted = 2, changed = 1, failed = 0))
+        assertEquals("1 item deleted.", bulkDeleteMessage(deleted = 1, changed = 0, failed = 0, keptFiles = 0))
+        assertEquals("2 items deleted. 1 changed after you were asked, so it was kept.", bulkDeleteMessage(deleted = 2, changed = 1, failed = 0, keptFiles = 0))
         assertEquals("2 changed after you were asked, so they were kept. 1 could not be removed. Check folder access.",
-            bulkDeleteMessage(deleted = 0, changed = 2, failed = 1))
-        assertEquals("Could not delete selected files. Check folder access.", bulkDeleteMessage(deleted = 0, changed = 0, failed = 3))
+            bulkDeleteMessage(deleted = 0, changed = 2, failed = 1, keptFiles = 0))
+        assertEquals("Could not delete selected files. Check folder access.", bulkDeleteMessage(deleted = 0, changed = 0, failed = 3, keptFiles = 0))
+    }
+
+    @Test fun deleteMessagesSayWhenSharedFilesWereKept() {
+        assertEquals("File deleted", singleDeleteMessage(files = 1, kept = 0))
+        assertEquals("Entry removed. 1 file was kept because another Library entry uses it.", singleDeleteMessage(files = 1, kept = 1))
+        assertEquals("Entry deleted. 2 files were kept because other Library entries use them.", singleDeleteMessage(files = 3, kept = 2))
+        assertEquals("2 items deleted. 1 file was kept because another Library entry uses it.",
+            bulkDeleteMessage(deleted = 2, changed = 0, failed = 0, keptFiles = 1))
     }
 
     @Test fun keptFilesHoldOnlyMediaThatStillOpens() {

@@ -361,7 +361,7 @@ fun LibraryScreen(
             val count = request.targets.size
             ConfirmDialog(
                 "Delete $count selected ${if (count == 1) "item" else "items"}?",
-                "This deletes the saved files for the selected downloads from their folders and removes their Library entries. It cannot be undone here.",
+                "This deletes the saved files for the selected downloads from their folders and removes their Library entries. A file that another Library entry uses is kept. It cannot be undone here.",
                 "Delete $count",
                 ::closeDeletePrompt,
             ) {
@@ -376,10 +376,10 @@ fun LibraryScreen(
             val partial = unsaved && leftIncompleteFiles(job)
             ConfirmDialog(
                 if (partial) "Delete partial files?" else if (unsaved) "Delete existing files?" else if (count > 1) "Delete $count saved files?" else "Delete saved file?",
-                if (partial) "This deletes $count files published before the download failed, and removes the incomplete history entry. It cannot be undone here."
-                else if (unsaved) "This deletes the files kept from an earlier save of this post, and removes its Library entry. It cannot be undone here."
-                else if (count > 1) "This deletes all $count saved files belonging to this post from their folders, and removes linked history entries. It cannot be undone here."
-                else "This deletes the file from its folder and removes history entries linked to that file. It cannot be undone here.",
+                if (partial) "This deletes $count files published before the download failed, and removes the incomplete history entry. A file that another Library entry uses is kept. It cannot be undone here."
+                else if (unsaved) "This deletes the files kept from an earlier save of this post, and removes its Library entry. A file that another Library entry uses is kept. It cannot be undone here."
+                else if (count > 1) "This deletes all $count saved files belonging to this post from their folders, and removes this Library entry. A file that another Library entry uses is kept. It cannot be undone here."
+                else "This deletes the file from its folder and removes this Library entry. If another Library entry uses the file, the file is kept. It cannot be undone here.",
                 if (count > 1) "Delete files" else "Delete file",
                 ::closeDeletePrompt,
             ) {
@@ -1085,6 +1085,12 @@ private fun MediaFirstGridCard(
     val openOriginal: (() -> Unit)? = openableOriginalUrl(job.url)?.takeUnless { imported }?.let { url ->
         { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }; Unit }
     }
+    // An unfinished item with files leads with the same action as in the list.
+    val recoveryClick = when (recovery.action.takeIf { partial }) {
+        DownloadRecoveryAction.RETRY -> retry
+        DownloadRecoveryAction.DELETE_PARTIAL -> delete
+        else -> null
+    }
     val mediaState = rememberSavedMedia(if (saved) job.mediaUri else null)
     val media = mediaState.second
     var menu by remember { mutableStateOf(false) }
@@ -1304,7 +1310,7 @@ private fun MediaFirstGridCard(
                             canRetry = canRetry,
                             defaultsDiffer = defaultsDiffer,
                             isDetail = false,
-                            showRecoveryButton = false,
+                            showRecoveryButton = recoveryClick != null,
                             recoveryAction = recovery.action,
                             openOriginal = openOriginal,
                             showDownload = showDownload,
@@ -1319,6 +1325,16 @@ private fun MediaFirstGridCard(
                             outputsNotEmpty = outputs.isNotEmpty(),
                         )
                     }
+                }
+            }
+            if (recoveryClick != null && !selectionMode) {
+                val label = recovery.action?.label.orEmpty()
+                val buttonModifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
+                val padding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                if (recovery.action == DownloadRecoveryAction.DELETE_PARTIAL) {
+                    OutlinedButton(recoveryClick, buttonModifier, shape = RoundedCornerShape(14.dp), contentPadding = padding) { Text(label) }
+                } else {
+                    FilledTonalButton(recoveryClick, buttonModifier, shape = RoundedCornerShape(14.dp), contentPadding = padding) { Text(label) }
                 }
             }
         }

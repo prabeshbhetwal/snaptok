@@ -154,29 +154,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             message("Only finished downloads can be deleted.")
             return@launch
         }
-        var deleted = 0
-        var changed = 0
-        var failed = 0
         try {
-            val storageManager = StorageManager(getApplication(), container.dao)
-            container.publication.withLock {
-                withContext(NonCancellable) {
-                    for (job in finished) {
-                        val outcome = runCatching {
-                            storageManager.delete(job)
-                            job.outputs().forEach { SavedMediaCache.evict(it.uri) }
-                            SavedMediaCache.evict(job.mediaUri)
-                        }
-                        when {
-                            outcome.isSuccess -> deleted++
-                            outcome.exceptionOrNull() is DownloadChangedException -> changed++
-                            else -> failed++
-                        }
-                    }
-                }
+            val outcome = container.publication.withLock {
+                withContext(NonCancellable) { StorageManager(getApplication(), container.dao).deleteAll(finished) }
+            }
+            finished.forEach { job ->
+                job.outputs().forEach { SavedMediaCache.evict(it.uri) }
+                SavedMediaCache.evict(job.mediaUri)
             }
             refreshStorage()
-            message(bulkDeleteMessage(deleted, changed, failed))
+            message(bulkDeleteMessage(outcome.deleted, outcome.changed, outcome.errors.size, outcome.keptFiles))
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -236,10 +223,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteFile(job: DownloadJob) = viewModelScope.launch {
         try {
-            val uris = job.outputs().map { it.uri } + listOfNotNull(job.mediaUri)
-            container.publication.withLock { withContext(NonCancellable) { StorageManager(getApplication(), container.dao).delete(job) } }
+            val files = job.outputs().map { it.uri }.distinct()
+            val uris = files + listOfNotNull(job.mediaUri)
+            val kept = container.publication.withLock {
+                withContext(NonCancellable) { StorageManager(getApplication(), container.dao).delete(job) }
+            }
             uris.forEach(SavedMediaCache::evict)
-            message("File deleted")
+            message(singleDeleteMessage(files.size, kept))
             refreshStorage()
         } catch (e: CancellationException) {
             throw e
