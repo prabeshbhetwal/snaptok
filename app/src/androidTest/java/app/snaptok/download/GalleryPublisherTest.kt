@@ -74,7 +74,7 @@ class GalleryPublisherTest {
     }
 
     @Test fun savingAnAlbumAgainKeepsSurvivingPhotosUntilReplacementsAreSaved() = runBlocking {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val context = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext
         val resolver = context.contentResolver
         val db = Room.inMemoryDatabaseBuilder(context, DownloadDatabase::class.java).build()
         val dao = db.downloads()
