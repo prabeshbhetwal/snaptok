@@ -159,15 +159,18 @@ class ShareActivity : ComponentActivity() {
 
     /**
      * The answer was lost with the old process. A stored job alone proves nothing: it is stored before it
-     * is scheduled, and it may be an older one that failed. Unless it ran or was saved, the user decides.
+     * is scheduled, and it may be an older one that failed or whose file is gone. Unless it is running or its
+     * files are there, the user decides.
      */
     private fun confirm(entry: PendingShare) {
         entry.submitting = true
         entry.error = null
         val shares = shares
         val dao = container.dao
+        val queue = container.queue
         shares.viewModelScope.launch {
-            if (entry.requestKey?.let { dao.findRequest(it) }?.status in CONFIRMED) {
+            val job = entry.requestKey?.let { dao.findRequest(it) }
+            if (job != null && (job.status in RUNNING || job.status == JobStatus.SAVED && queue.filesAvailable(job))) {
                 shares.screen?.saved(entry, "Already in your Library")
             } else {
                 entry.submitting = false
@@ -537,7 +540,7 @@ class ShareActivity : ComponentActivity() {
         private const val STATE_KEYS = "pendingKeys"
         private const val STATE_ERRORS = "pendingErrors"
         /** A job in one of these states has been scheduled. */
-        private val CONFIRMED = setOf(JobStatus.DOWNLOADING, JobStatus.SAVING, JobStatus.RETRYING, JobStatus.SAVED)
+        private val RUNNING = setOf(JobStatus.DOWNLOADING, JobStatus.SAVING, JobStatus.RETRYING)
         internal const val UNCONFIRMED = "SnapTok couldn’t confirm this was added. Check Library before saving it again."
 
         /** Opens the options sheet for a link, for a one-tap save that needs a choice. */

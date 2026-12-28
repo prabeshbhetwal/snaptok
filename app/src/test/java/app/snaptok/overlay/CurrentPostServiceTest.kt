@@ -104,9 +104,37 @@ class CurrentPostServiceTest {
             shadowOf(this).addChild(node("Share")); shadowOf(this).addChild(node(action = { true }))
         })
     }
+    /** A one-word comment looks like this: a clickable row of button size whose only content is the text. */
+    private fun commentRow(text: String) = box(80) { true }.apply { shadowOf(this).addChild(node(text)) }
+
+    @Test fun aCommentRowThatOnlySaysShareIsNeverPressed() {
+        service.tree = tree(commentRow("Share"))
+        CurrentPostAccessibilityService.startCapture()
+        assertTrue(clicks.isEmpty())
+        assertFalse(CurrentPostCapture.busy.value)
+        assertEquals(CaptureFailureReason.AMBIGUOUS_CONTROLS, CurrentPostCapture.lastDiagnostic.value?.reason)
+        assertTrue(FloatingFeedback.latest.value.text.contains("Use Share → SnapTok"))
+        advance(9000)
+        assertTrue(clicks.isEmpty()); assertNull(shadowOf(service).nextStartedActivity)
+    }
+    @Test fun commentRowsDoNotStopTheRealControls() {
+        val sheet = tree(commentRow("Copy link"), node("Copy link", action = { service.tree = tree(); true }))
+        service.tree = tree(commentRow("Copy link"), commentRow("Share"),
+            node("", action = { service.tree = sheet; true }).apply { contentDescription = "Share video 25K shares" })
+        CurrentPostAccessibilityService.startCapture(); advance(1200)
+        assertEquals(listOf("", "Copy link"), clicks)
+        assertNotNull(shadowOf(service).nextStartedActivity)
+    }
+    @Test fun aShareIconInsideAnUnlabelledButtonIsLeftToTheUser() {
+        assertNeverPressed(box(80) { true }.apply {
+            shadowOf(this).addChild(node().apply { contentDescription = "Share video" })
+            shadowOf(this).addChild(node("25.1K"))
+        })
+    }
     @Test fun aButtonAroundAShareIconAndItsCountIsPressed() {
         val sheet = tree(node("Copy link", action = { service.tree = tree(); true }))
         val button = box(80) { service.tree = sheet; true }.apply {
+            contentDescription = "Share video"
             shadowOf(this).addChild(node().apply { contentDescription = "Share video" })
             shadowOf(this).addChild(node("25.1K"))
         }

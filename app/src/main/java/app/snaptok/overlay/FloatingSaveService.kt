@@ -125,6 +125,7 @@ class FloatingSaveService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        FloatingPlaylistReads.start()
         manager = getSystemService(WindowManager::class.java)
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         prefs.registerOnSharedPreferenceChangeListener(changed)
@@ -488,7 +489,7 @@ class FloatingSaveService : Service() {
         try {
             startActivity(
                 Intent(this, SaveClipboardActivity::class.java)
-                    .putExtra(SaveClipboardActivity.EXTRA_FLOATING_TAP, true)
+                    .putExtra(SaveClipboardActivity.EXTRA_FLOATING_SESSION, FloatingPlaylistReads.session)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
             )
         } catch (_: Exception) {
@@ -665,7 +666,7 @@ class FloatingSaveService : Service() {
         activeTracker?.recycle()
         activeTracker = null
         if (CurrentPostCapture.busy.value) CurrentPostAccessibilityService.stopCapture()
-        FloatingPlaylistReads.cancelAll()
+        FloatingPlaylistReads.end()
         val wasAttached = button?.isAttachedToWindow == true
         button?.let { runCatching { manager.removeView(it) } }
         button = null

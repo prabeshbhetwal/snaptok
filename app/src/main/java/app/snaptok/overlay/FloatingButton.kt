@@ -9,6 +9,7 @@ import android.widget.ImageButton
 import app.snaptok.data.SaveOutcome
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import java.util.UUID
 
 internal data class SaveFeedback(val text: String, val outcome: SaveOutcome, val time: Long = System.currentTimeMillis())
 internal object FloatingFeedback { val latest = MutableStateFlow(SaveFeedback("", SaveOutcome.WORKING, 0)) }
@@ -17,12 +18,21 @@ internal object FloatingFeedback { val latest = MutableStateFlow(SaveFeedback(""
 internal object FloatingPlaylistReads {
     private val jobs = mutableSetOf<Job>()
 
+    /** Identifies the time Floating Save has been on, or null while it is off. A tap may start a read only during its own. */
+    @Volatile var session: String? = null
+        private set
+
+    fun start() { session = UUID.randomUUID().toString() }
+
     fun add(job: Job) {
         synchronized(jobs) { jobs += job }
         job.invokeOnCompletion { synchronized(jobs) { jobs -= job } }
     }
 
-    fun cancelAll() = synchronized(jobs) { jobs.toList() }.forEach { it.cancel() }
+    fun end() {
+        session = null
+        synchronized(jobs) { jobs.toList() }.forEach { it.cancel() }
+    }
 }
 
 /** The one-character mark on the floating button. Chosen from the outcome, not the message. */

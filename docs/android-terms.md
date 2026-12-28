@@ -42,7 +42,7 @@ The services SnapTok connects to see the usual connection details, such as your 
 SnapTok keeps account cookies only if you import or paste a cookies.txt file yourself. Importing turns cookie use on.
 
 - Cookies are stored encrypted (AES-256-GCM) with a key held in Android Keystore. A separate, unencrypted list on the device holds the site names, how many cookies each has, expiry dates and whether each is enabled.
-- While cookie use is on, they are used for video, audio and playlist downloads and link checks, and only for the site they belong to (YouTube links can also use google.com cookies). Expired and disabled cookies are skipped. Photo posts do not use them.
+- While cookie use is on, they are used for video, audio and playlist downloads and link checks, and only for the site they belong to (YouTube links can also use google.com cookies). Expired and disabled cookies are skipped. SnapTok’s separate photo downloader does not use them, but checks made before it can. For example, an Instagram photo post can first go through the download engine, which uses cookies you have turned on, only for their own site.
 - Other public websites receive cookies only if you also turn on “Allow cookies on other public websites”. Cookies for the main social sites are never sent to those other websites.
 - SnapTok checks the cookie switch again when it is about to read cookies for a download or link check, so turning it off also covers work that is still waiting. A request that already has its cookies may finish with them.
 - A request uses a temporary readable copy in private storage. SnapTok tries to overwrite and delete it afterwards, and clears leftovers at the next start.

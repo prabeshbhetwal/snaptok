@@ -227,14 +227,17 @@ class SaveClipboardActivity : ComponentActivity() {
         // The link is in hand, so the capture deadline must not report a timeout while it is queued.
         ticket?.let { CurrentPostAccessibilityService.finishCapture(it.token) }
         // Only a tap on the floating button may expand a whole playlist without asking.
-        val floatingTap = captureRequested || intent.getBooleanExtra(EXTRA_FLOATING_TAP, false)
+        val session = intent.getStringExtra(EXTRA_FLOATING_SESSION)
+        // Floating Save was turned off after the tap: no playlist may start, and nothing more is shown for one.
+        val ended = session != null && session != FloatingPlaylistReads.session
+        val floatingTap = captureRequested || (session != null && !ended)
         // Undispatched, so a single link is already with the queue before anything can cancel it.
         val job = app.container.scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val result = app.container.linkSubmission().submit(text, mayExpand = floatingTap) { readingPlaylist = true }
             runOnUiThread {
                 FloatingFeedback.latest.value = SaveFeedback(result.message, result.outcome)
                 if (result.outcome == SaveOutcome.NEEDS_ACTION) {
-                    if (!isFinishing && !isDestroyed) startActivity(ShareActivity.optionsIntent(this@SaveClipboardActivity, text))
+                    if (!ended && !isFinishing && !isDestroyed) startActivity(ShareActivity.optionsIntent(this@SaveClipboardActivity, text))
                 } else {
                     Toast.makeText(app, result.message, Toast.LENGTH_LONG).show()
                 }
@@ -256,6 +259,7 @@ class SaveClipboardActivity : ComponentActivity() {
     }
 
     companion object {
-        internal const val EXTRA_FLOATING_TAP = "app.snaptok.FLOATING_TAP"
+        /** Set for a tap on the floating button, to the Floating Save session it came from. */
+        internal const val EXTRA_FLOATING_SESSION = "app.snaptok.FLOATING_SESSION"
     }
 }

@@ -56,9 +56,7 @@ class DownloadQueue(
         currentCoroutineContext().ensureActive()
         if (existing != null) {
             if (existing.status == JobStatus.SAVED) {
-                val available = withContext(Dispatchers.IO) {
-                    existing.outputs().let { outputs -> outputs.isNotEmpty() && outputs.all { fileExists(it.uri) } }
-                }
+                val available = filesAvailable(existing)
                 currentCoroutineContext().ensureActive()
                 if (available && skipDuplicates()) return@withLock ALREADY_SAVED
                 if (available) {
@@ -90,6 +88,11 @@ class DownloadQueue(
         val job = newJob(UUID.randomUUID().toString(), link.url, options, key)
         insertAndSchedule(job)
         "Queued — you can keep scrolling"
+    }
+
+    /** False when any file of a saved [job] is gone, for example deleted in Gallery. */
+    suspend fun filesAvailable(job: DownloadJob): Boolean = withContext(Dispatchers.IO) {
+        job.outputs().let { outputs -> outputs.isNotEmpty() && outputs.all { fileExists(it.uri) } }
     }
 
     /** [enqueue] with a typed answer, so no caller has to read the message or the database. */

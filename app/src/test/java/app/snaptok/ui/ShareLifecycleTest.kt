@@ -1,8 +1,10 @@
 package app.snaptok.ui
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.Looper
 import android.os.SystemClock
@@ -33,6 +35,7 @@ import app.snaptok.overlay.CaptureFailureReason
 import app.snaptok.overlay.CurrentPostCapture
 import app.snaptok.overlay.CurrentPostRules
 import app.snaptok.overlay.FloatingFeedback
+import app.snaptok.overlay.FloatingPlaylistReads
 import app.snaptok.overlay.FloatingSaveService
 import app.snaptok.overlay.SaveClipboardActivity
 import app.snaptok.overlay.SaveFeedback
@@ -51,6 +54,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowToast
 import org.robolectric.util.ReflectionHelpers
 import org.robolectric.util.ReflectionHelpers.ClassParameter
+import java.io.File
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -73,6 +77,7 @@ class ShareLifecycleTest {
 
     @Before fun setup() {
         application = ApplicationProvider.getApplicationContext()
+        FloatingPlaylistReads.start()
         // Progress spinners would otherwise ask for frames without end.
         Settings.Global.putFloat(application.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
         WorkManagerTestInitHelper.initializeTestWorkManager(application,
@@ -111,6 +116,7 @@ class ShareLifecycleTest {
         opened.forEach { it.close() }
         container.scope.cancel()
         settle()
+        FloatingPlaylistReads.end()
         CurrentPostCapture.tickets.clear()
         CurrentPostCapture.busy.value = false
         CurrentPostCapture.clearDiagnostic()
@@ -149,7 +155,7 @@ class ShareLifecycleTest {
 
     private fun openReader(floatingTap: Boolean = false, token: String? = null): ActivityController<SaveClipboardActivity> {
         val intent = Intent(application, SaveClipboardActivity::class.java)
-        if (floatingTap) intent.putExtra(SaveClipboardActivity.EXTRA_FLOATING_TAP, true)
+        if (floatingTap) intent.putExtra(SaveClipboardActivity.EXTRA_FLOATING_SESSION, FloatingPlaylistReads.session)
         if (token != null) intent.putExtra(CurrentPostCapture.EXTRA_TOKEN, token)
         val controller = Robolectric.buildActivity(SaveClipboardActivity::class.java, intent)
         opened += controller
@@ -197,8 +203,23 @@ class ShareLifecycleTest {
     /** Puts a link on the clipboard as if Android had recorded it at [copiedAt]. */
     private fun copied(copiedAt: Long) {
         clipboard.setPrimaryClip(ClipData.newPlainText("Post", VIDEO))
-        ReflectionHelpers.callInstanceMethod<Any?>(clipboard.primaryClip!!.description, "setTimestamp",
-            ClassParameter.from(Long::class.javaPrimitiveType!!, copiedAt))
+        clipboard.primaryClip!!.description.stamp(copiedAt)
+    }
+
+    private fun ClipDescription.stamp(time: Long) {
+        ReflectionHelpers.callInstanceMethod<Any?>(this, "setTimestamp",
+            ClassParameter.from(Long::class.javaPrimitiveType!!, time))
+    }
+
+    /** Answers the first look at its description with [preview], and every later one with [actual]. */
+    private class ReplacedClip(private val preview: ClipDescription, private val actual: ClipDescription) :
+        ClipData("Post", arrayOf(ClipDescription.MIMETYPE_TEXT_PLAIN), ClipData.Item(VIDEO)) {
+        var looks = -1
+        override fun getDescription(): ClipDescription = when {
+            looks < 0 -> super.getDescription()
+            looks++ == 0 -> preview
+            else -> actual
+        }
     }
 
     private fun assertCaptureFails(activity: SaveClipboardActivity) {
@@ -257,6 +278,37 @@ class ShareLifecycleTest {
         Robolectric.buildService(FloatingSaveService::class.java).create().destroy()
         await("both reads to be cancelled") { cancelledReads.get() == 2 }
         assertReadCancelled()
+    }
+
+    /** Taps the floating button, turns Floating Save off before the reader gets focus, then gives it focus. */
+    private fun readAfterFloatingSaveIsOff(link: String, backOn: Boolean = false): SaveClipboardActivity {
+        val service = Robolectric.buildService(FloatingSaveService::class.java).create()
+        clipboard.setPrimaryClip(ClipData.newPlainText("Post", link))
+        val intent = Intent(application, SaveClipboardActivity::class.java)
+            .putExtra(SaveClipboardActivity.EXTRA_FLOATING_SESSION, FloatingPlaylistReads.session)
+        val controller = Robolectric.buildActivity(SaveClipboardActivity::class.java, intent)
+        opened += controller
+        controller.create()
+        service.destroy()
+        if (backOn) FloatingPlaylistReads.start()
+        controller.start().postCreate(null).resume().visible().windowFocusChanged(true)
+        await("the reader to close") { controller.get().isFinishing }
+        return controller.get()
+    }
+
+    @Test fun aReaderStillWaitingWhenFloatingSaveIsTurnedOffReadsNoPlaylist() {
+        settings(playlistMode = "whole")
+        listOf(false, true).forEach { backOn ->
+            val activity = readAfterFloatingSaveIsOff(PLAYLIST, backOn)
+            assertNull(shadowOf(activity).nextStartedActivity)
+        }
+        assertFalse(reading)
+        assertTrue(jobs().isEmpty())
+    }
+
+    @Test fun aSingleLinkTappedBeforeFloatingSaveIsTurnedOffIsStillSaved() {
+        readAfterFloatingSaveIsOff(VIDEO)
+        assertEquals(listOf(VIDEO), jobs().map { it.url })
     }
 
     @Test fun aRecreatedClipboardReaderStopsItsPlaylistRead() {
@@ -318,6 +370,20 @@ class ShareLifecycleTest {
     @Test fun aClipWithoutATimeIsACaptureFailure() {
         copied(0)
         assertCaptureFails(capture(clickedAt = System.currentTimeMillis() - 1000))
+    }
+
+    @Test fun aFreshPreviewDoesNotVouchForTheClipThatIsRead() {
+        listOf(System.currentTimeMillis() - 60_000, 0L).forEach { actual ->
+            val now = System.currentTimeMillis()
+            fun description(time: Long) =
+                ClipDescription("Post", arrayOf(ClipDescription.MIMETYPE_TEXT_PLAIN)).apply { stamp(time) }
+            val clip = ReplacedClip(preview = description(now - 500), actual = description(actual))
+            clipboard.setPrimaryClip(clip)
+            clip.looks = 0
+            assertCaptureFails(capture(clickedAt = now - 1000))
+            // The preview was accepted, so the clip itself was read and turned down.
+            assertTrue(clip.looks >= 2)
+        }
     }
 
     @Test fun emptyClipboardPublishesItsOutcome() {
@@ -415,13 +481,14 @@ class ShareLifecycleTest {
     }
 
     /** Opens the screen as a new process would, with [status] in the database for the link handed over before. */
-    private fun restoreWithJob(status: String): ShareActivity {
+    private fun restoreWithJob(status: String, file: File? = null): ShareActivity {
         hold = CompletableDeferred()
         val first = open(share(VIDEO))
         await("the job") { scheduleCalls == 1 }
         val state = Bundle()
         first.saveInstanceState(state).pause().stop().destroy()
-        container.database.openHelper.writableDatabase.execSQL("UPDATE downloads SET status = ?", arrayOf(status))
+        container.database.openHelper.writableDatabase.execSQL("UPDATE downloads SET status = ?, mediaUri = ?",
+            arrayOf(status, file?.let { Uri.fromFile(it).toString() }))
         return open(share(VIDEO), state).get()
     }
 
@@ -437,6 +504,21 @@ class ShareLifecycleTest {
         val restored = restoreWithJob(JobStatus.FAILED)
         await("the queue check") { restored.pendingShares.single().error != null }
         assertEquals(ShareActivity.UNCONFIRMED, restored.pendingShares.single().error)
+    }
+
+    @Test fun aSavedJobIsConfirmedWhileItsFileIsThere() {
+        val file = File(application.cacheDir, "saved.mp4").apply { writeText("video") }
+        val restored = restoreWithJob(JobStatus.SAVED, file)
+        await("the queue check") { restored.isFinishing }
+        assertEquals("Already in your Library", ShadowToast.getTextOfLatestToast())
+    }
+
+    @Test fun aSavedJobWhoseFileWasDeletedIsLeftUnconfirmed() {
+        val restored = restoreWithJob(JobStatus.SAVED, File(application.cacheDir, "deleted.mp4"))
+        await("the queue check") { restored.pendingShares.single().error != null }
+        assertEquals(ShareActivity.UNCONFIRMED, restored.pendingShares.single().error)
+        assertFalse(restored.isFinishing)
+        assertEquals(1, scheduleCalls)
     }
 
     @Test fun aJobThatHasStartedIsConfirmed() {

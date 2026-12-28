@@ -41,6 +41,8 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
     private sealed interface ControlLookup {
         data class Found(val control: Control) : ControlLookup
         data object NotFound : ControlLookup
+        /** The label is there, but only inside something clickable that does not carry it, such as a comment. */
+        data object Unclear : ControlLookup
         data object Ambiguous : ControlLookup
         data object TreeTruncated : ControlLookup
     }
@@ -263,7 +265,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                 cancel("You changed apps. Tap again on the $name post.", CaptureFailureReason.APP_SWITCHED, name)
                 return
             }
-            when (val copyLookup = uniqueControl(root) {
+            when (val copyLookup = uniqueControl(root, copyRows = true) {
                 if (onSystemSheet) CurrentPostRules.isSystemShareSheetCopy(it)
                 else CurrentPostRules.isCopy(it, active.profile)
             }) {
@@ -293,11 +295,12 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                     }, 650)
                     return
                 }
-                ControlLookup.NotFound -> Unit
+                // The real control may still appear, or Share may lead to it.
+                ControlLookup.NotFound, ControlLookup.Unclear -> Unit
             }
             if (!active.openedShare && !onSystemSheet) {
                 when (val shareLookup = uniqueControl(root) { CurrentPostRules.isShare(it, active.profile) }) {
-                    ControlLookup.Ambiguous -> {
+                    ControlLookup.Ambiguous, ControlLookup.Unclear -> {
                         cancel("$name’s Share controls are ambiguous. Use Share → SnapTok.", CaptureFailureReason.AMBIGUOUS_CONTROLS, name)
                         return
                     }
@@ -353,7 +356,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
             return
         }
         // Close only a share sheet we opened and can still recognise. Never blindly navigate Back.
-        val copyLookup = uniqueControl(root) {
+        val copyLookup = uniqueControl(root, copyRows = true) {
             if (allowedSheet) CurrentPostRules.isSystemShareSheetCopy(it)
             else CurrentPostRules.isCopy(it, active.profile)
         }
@@ -397,10 +400,18 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** One visible, enabled, non-password action only. No guessed coordinates or scrolling. */
-    private fun uniqueControl(root: AccessibilityNodeInfo, matches: (CharSequence?) -> Boolean): ControlLookup {
+    /**
+     * One visible, enabled, non-password action only. No guessed coordinates or scrolling. The clickable control must
+     * carry the label itself, or name it on its action. [copyRows] also accepts the one row [isCopyRow] describes.
+     */
+    private fun uniqueControl(
+        root: AccessibilityNodeInfo,
+        copyRows: Boolean = false,
+        matches: (CharSequence?) -> Boolean,
+    ): ControlLookup {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         val found = mutableListOf<Control>()
+        var unclear = false
         @Suppress("DEPRECATION")
         queue.add(AccessibilityNodeInfo.obtain(root))
         var visited = 0
@@ -435,8 +446,12 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                             target = parent
                         }
                         if (target != null) {
-                            if (canClick(target) && !target.isPassword && target.isEnabled && target.isVisibleToUser && target.packageName?.toString() == rootPkg &&
-                                (depth == 0 || wrapsOnly(target, matches)) &&
+                            val usable = canClick(target) && !target.isPassword && target.isEnabled && target.isVisibleToUser &&
+                                target.packageName?.toString() == rootPkg
+                            val labelled = matches(target.text) || matches(target.contentDescription) ||
+                                (copyRows && isCopyRow(target, matches))
+                            if (usable && !labelled) unclear = true
+                            if (usable && labelled &&
                                 found.none { sameControlNode(it.node, target) && it.actionId == AccessibilityNodeInfo.ACTION_CLICK }
                             ) {
                                 found += Control(target, AccessibilityNodeInfo.ACTION_CLICK)
@@ -458,23 +473,26 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                 found.forEach { recycle(it.node) }
                 return ControlLookup.TreeTruncated
             }
-            return found.singleOrNull()?.let(ControlLookup::Found) ?: ControlLookup.NotFound
+            return found.singleOrNull()?.let(ControlLookup::Found)
+                ?: if (unclear) ControlLookup.Unclear else ControlLookup.NotFound
         } finally {
             queue.forEach(::recycle)
         }
     }
 
     /**
-     * True when [target] is just the button around a matching label: about the size of one button, with
-     * nothing else in it that is labelled or clickable. A post or a row that merely contains the label is not.
+     * True for an unlabelled Copy link row: about the size of one button, holding the label both as text and as
+     * the description of its icon, and nothing else that is labelled or clickable.
      */
-    private fun wrapsOnly(target: AccessibilityNodeInfo, matches: (CharSequence?) -> Boolean): Boolean {
+    private fun isCopyRow(target: AccessibilityNodeInfo, matches: (CharSequence?) -> Boolean): Boolean {
         val bounds = Rect().also { target.getBoundsInScreen(it) }
         if (bounds.isEmpty || bounds.height() > MAX_BUTTON_HEIGHT_DP * resources.displayMetrics.density) return false
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         @Suppress("DEPRECATION")
         queue.add(AccessibilityNodeInfo.obtain(target))
         var visited = 0
+        var hasText = false
+        var hasIcon = false
         try {
             while (queue.isNotEmpty()) {
                 if (visited == MAX_BUTTON_NODES) return false
@@ -485,14 +503,14 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                     if (!isTarget && !node.isVisibleToUser) continue
                     if (node.isPassword) return false
                     val labels = listOf(node.text, node.contentDescription).filterNot { it.isNullOrBlank() }
-                    if (labels.any { !matches(it) && !CurrentPostRules.isCount(it) }) return false
-                    if (!isTarget && canClick(node) && labels.none(matches)) return false
+                    if (labels.any { !matches(it) } || (!isTarget && labels.isEmpty() && canClick(node))) return false
+                    if (matches(node.text)) hasText = true else if (matches(node.contentDescription)) hasIcon = true
                     for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
                 } finally {
                     recycle(node)
                 }
             }
-            return true
+            return hasText && hasIcon
         } finally {
             queue.forEach(::recycle)
         }

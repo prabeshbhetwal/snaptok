@@ -299,11 +299,6 @@ internal object CurrentPostRules {
         return activeLocaleSelectors(language).any { label in it.systemSheetCopyLabels }
     }
 
-    private val count = Regex("^\\(?[0-9]+(?:[.,][0-9]+)*\\s*(?:[kmbt]|mil|mln|mio\\.?|tsd\\.?|тыс\\.?|млн|[万萬亿億만억])?\\)?$")
-
-    /** A bare number such as the share count shown under a Share icon. */
-    fun isCount(value: CharSequence?): Boolean = count.matches(label(value))
-
     /** Extracts a valid public URL from a browser address bar string (adding https:// if omitted by Chrome/Samsung). */
     fun extractBrowserUrl(rawText: CharSequence?, allowAnyHttps: Boolean = true, allowPlaylists: Boolean = true): String? {
         val cleaned = rawText?.toString()?.trim().orEmpty()
