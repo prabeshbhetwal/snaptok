@@ -63,16 +63,16 @@ class MediaPipelineTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val info = post("fixture", listOf(
             format("mp4", "video-only.mp4", root, 320, 240, "avc1.42001E"),
-            format("m4a", "audio-only.m4a", root, audio = "mp4a.40.2"),
+            format("aud-aac", "audio-only.m4a", root, audio = "mp4a.40.2"),
             format("vp9", "video-only-vp9.webm", root, 640, 480, "vp9"),
-            format("opus", "audio-only-opus.webm", root, audio = "opus"),
+            format("aud-opus", "audio-only-opus.webm", root, audio = "opus"),
         ))
         val metadata = File(root, "source.json").apply { writeText(info.toString()) }
         val job = DownloadJob(UUID.randomUUID().toString(), "fixture")
         val stdout = NativeExtractor(context).execute(
             nativeDownloadOptions(job, root) + listOf("--enable-file-urls", "--load-info-json", metadata.absolutePath))
         val selected = JSONObject(File(root, "video.info.json").readText())
-        assertEquals("vp9+opus", selected.getString("format_id"))
+        assertEquals("vp9+aud-opus", selected.getString("format_id"))
         val output = resolveDownloadedMediaFile(root, job)
         assertEquals("video.webm", output.name)
         verifyNativeOutput(output, false, 10_000_000, selected, stdout)
@@ -91,7 +91,7 @@ class MediaPipelineTest {
     @Test fun formatChoiceComparesResolutionThenContainerThenCodec() = withVerificationFixtures { root ->
         val extractor = NativeExtractor(InstrumentationRegistry.getInstrumentation().targetContext)
         fun youtube(vararg extra: JSONObject) = listOf(
-            format("m4a", "a.m4a", audio = "mp4a.40.2"), format("opus", "a.webm", audio = "opus"),
+            format("aud-aac", "a.m4a", audio = "mp4a.40.2"), format("aud-opus", "a.webm", audio = "opus"),
             format("h264-1080", "v.mp4", null, 1920, 1080, "avc1.640028"),
             format("vp9-1080", "v.webm", null, 1920, 1080, "vp9"),
             format("av1-1080", "v.mp4", null, 1920, 1080, "av01.0.08M.08"),
@@ -101,13 +101,13 @@ class MediaPipelineTest {
         val av1Mp4 = format("av1-2160", "v.mp4", null, 3840, 2160, "av01.0.12M.08")
         val portrait = format("vp9-portrait", "v.webm", null, 2160, 3840, "vp9")
         val cases = listOf(
-            Triple(youtube(vp9), 0, "vp9-2160+opus webm"),
-            Triple(youtube(vp9), 2160, "vp9-2160+opus webm"),
-            Triple(youtube(vp9), 1080, "h264-1080+m4a mp4"),
-            Triple(youtube(av1Webm), 0, "av1-2160+opus webm"),
-            Triple(youtube(vp9, av1Mp4), 2160, "av1-2160+m4a mp4"),
-            Triple(youtube(portrait), 2160, "vp9-portrait+opus webm"),
-            Triple(youtube(), 2160, "h264-1080+m4a mp4"),
+            Triple(youtube(vp9), 0, "vp9-2160+aud-opus webm"),
+            Triple(youtube(vp9), 2160, "vp9-2160+aud-opus webm"),
+            Triple(youtube(vp9), 1080, "h264-1080+aud-aac mp4"),
+            Triple(youtube(av1Webm), 0, "av1-2160+aud-opus webm"),
+            Triple(youtube(vp9, av1Mp4), 2160, "av1-2160+aud-aac mp4"),
+            Triple(youtube(portrait), 2160, "vp9-portrait+aud-opus webm"),
+            Triple(youtube(), 2160, "h264-1080+aud-aac mp4"),
             Triple(listOf(format("h265", "v.mp4", null, 1080, 1920, "h265", "aac"), format("h264", "v.mp4", null, 1080, 1920, "h264", "aac")), 0, "h264 mp4"),
         )
         for ((formats, height, expected) in cases) {
