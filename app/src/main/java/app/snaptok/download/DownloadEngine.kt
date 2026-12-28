@@ -122,6 +122,7 @@ class YtDlpEngine(
     private val maxConcurrency: () -> Int = { 2 },
 ) : DownloadEngine {
     private val extractor = NativeExtractor(context)
+    internal val healthRevision get() = extractor.healthRevision
     private val gate = ConcurrencyGate(maxConcurrency)
     // Video format inspection only reads metadata, so it must not queue behind an hour-long download.
     private val inspectMutex = Mutex()
@@ -321,7 +322,21 @@ class YtDlpEngine(
     fun engineAgeDays(): Long? = DownloadDiagnostics.ageDays(extractor.version(), java.time.LocalDate.now())
     fun rawVersion(): String = extractor.version()
     fun caRootCount(): Int = extractor.systemCaRootCount()
-    fun version(): String = extractor.version().let { if (it == BundledExtractor.VERSION) "Engine $it (built-in)" else "Engine $it" }
+    fun version(): String = versionLabel(extractor.version())
+
+    internal data class Health(val version: String, val ageDays: Long?, val caRootCount: Int)
+
+    internal fun health(): Health {
+        val version = extractor.version()
+        return Health(
+            versionLabel(version),
+            DownloadDiagnostics.ageDays(version, java.time.LocalDate.now()),
+            extractor.systemCaRootCount(),
+        )
+    }
+
+    private fun versionLabel(version: String) =
+        if (version == BundledExtractor.VERSION) "Engine $version (built-in)" else "Engine $version"
 
     private companion object {
         const val PHOTO_TIMEOUT_MS = 10 * 60 * 1_000L
