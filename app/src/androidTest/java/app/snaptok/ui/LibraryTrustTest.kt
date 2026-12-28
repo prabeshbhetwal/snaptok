@@ -338,6 +338,15 @@ class LibraryTrustTest {
             find(By.text("Cancel")).click()
             assertTrue(device.wait(Until.gone(By.text("Delete partial files?")), 10_000))
             assertEquals("Only the item with good files leads with Retry", 1, device.findObjects(By.text("Retry")).size)
+
+            // An entry with no files offers the action its error needs, as it does in the list.
+            container.dao.outputs(incomplete, "[]")
+            container.dao.failed(incomplete, JobStatus.FAILED, "Folder access was revoked. Choose the folder again in Settings, then retry.")
+            find(By.text("Change folder")).click()
+            assertShown(By.text("Change save location"))
+            find(By.text("Cancel")).click()
+            assertTrue(device.wait(Until.gone(By.text("Change save location")), 10_000))
+
             find(By.text("Retry")).click()
             withTimeout(10_000) { while (container.dao.get(kept)!!.status != JobStatus.QUEUED) delay(50) }
             assertEquals(JobStatus.FAILED, container.dao.get(incomplete)!!.status)

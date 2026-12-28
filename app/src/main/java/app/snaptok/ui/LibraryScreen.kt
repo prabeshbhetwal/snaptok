@@ -266,6 +266,22 @@ fun LibraryScreen(
         onSelectCard: (() -> Unit)? = null,
     ) {
         val isSelected = job.id in selectedIds
+        // Grid and list cards offer the same action for a failed or cancelled download.
+        val recover: (DownloadRecoveryAction) -> Unit = { action ->
+            when (action) {
+                DownloadRecoveryAction.WITHOUT_MUSIC -> model.retryWithoutMusic(job.id)
+                DownloadRecoveryAction.RETRY -> model.retry(job.id)
+                DownloadRecoveryAction.CHOOSE_FOLDER -> adjustFolderId = job.id
+                DownloadRecoveryAction.INCREASE_LIMIT -> adjustLimitId = job.id
+                DownloadRecoveryAction.UPDATE_ENGINE -> model.updateEngineAndRetry(job.id)
+                DownloadRecoveryAction.SIGN_IN_COOKIES -> openCookiesVault()
+                DownloadRecoveryAction.EDIT_FLAGS -> openCustomFlags()
+                DownloadRecoveryAction.OPEN_ORIGINAL -> openableOriginalUrl(job.url)?.let { url ->
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
+                }
+                DownloadRecoveryAction.DELETE_PARTIAL -> askToDelete(listOf(job), bulk = false)
+            }
+        }
         if (cardSettings.grid && !isDetail) {
             MediaFirstGridCard(
                 job = job,
@@ -293,6 +309,7 @@ fun LibraryScreen(
                 retryCurrent = { model.retryInCurrentFolder(job) },
                 defaultsDiffer = currentDefaultsDiffer(job, model.optionsForUrl(job.url)),
                 showDownload = { showDownload(job.id) },
+                recover = recover,
             )
         } else {
             LibraryCard(
@@ -321,12 +338,7 @@ fun LibraryScreen(
                 defaultsDiffer = currentDefaultsDiffer(job, model.optionsForUrl(job.url)),
                 isDetail = isDetail,
                 showDownload = { showDownload(job.id) },
-                chooseFolder = { adjustFolderId = job.id },
-                increaseLimit = { adjustLimitId = job.id },
-                retrySilent = { model.retryWithoutMusic(job.id) },
-                updateEngineAndRetry = { model.updateEngineAndRetry(job.id) },
-                openCookiesVault = openCookiesVault,
-                openCustomFlags = openCustomFlags,
+                recover = recover,
                 copyDiagnostics = {
                     val report = model.buildSafeDiagnostics(job)
                     runCatching {
@@ -379,7 +391,7 @@ fun LibraryScreen(
             ConfirmDialog(
                 if (partial) "Delete partial files?" else if (unsaved) "Delete existing files?" else if (count > 1) "Delete $count saved files?" else "Delete saved file?",
                 if (partial && job.outputs().size > count) "This deletes only $files left by the unfinished download. The entry and its other files are kept. A file that another Library entry uses is also kept. It cannot be undone here."
-                else if (partial) "This deletes $files left by the unfinished download, and removes the incomplete history entry. A file that another Library entry uses is kept. It cannot be undone here."
+                else if (partial) "This deletes $files left by the unfinished download, and also removes its Library entry, because no other files are left. A file that another Library entry uses is kept. It cannot be undone here."
                 else if (unsaved) "This deletes every file still listed for this post, including any kept from an earlier save, and removes its Library entry. A file that another Library entry uses is kept. It cannot be undone here."
                 else if (count > 1) "This deletes all $count saved files belonging to this post from their folders, and removes this Library entry. A file that another Library entry uses is kept. It cannot be undone here."
                 else "This deletes the file from its folder and removes this Library entry. If another Library entry uses the file, the file is kept. It cannot be undone here.",
@@ -891,6 +903,7 @@ fun LibraryScreen(
                     count = selectedJobs.size,
                     allFavourited = allFavourited,
                     canShare = shareable.isNotEmpty(),
+                    canDelete = selectedJobs.any { it.canDelete() },
                     reduceMotion = settings.reduceMotion,
                     onCollection = { bulkCollectionDialog = true },
                     onShare = {
@@ -1005,6 +1018,7 @@ private fun BulkSelectionBar(
     count: Int,
     allFavourited: Boolean,
     canShare: Boolean,
+    canDelete: Boolean,
     reduceMotion: Boolean,
     onCollection: () -> Unit,
     onShare: () -> Unit,
@@ -1043,8 +1057,8 @@ private fun BulkSelectionBar(
                 IconButton(onClick = onShare, enabled = canShare, modifier = Modifier.titaniumPressScale(enabled = canShare, reduceMotion = reduceMotion)) {
                     Icon(SnapIcons.Share, "Share selected")
                 }
-                IconButton(onClick = onDelete, enabled = enabled, modifier = Modifier.titaniumPressScale(enabled = enabled, reduceMotion = reduceMotion)) {
-                    Icon(SnapIcons.Delete, "Delete selected", tint = if (enabled) MaterialTheme.colorScheme.error else LocalContentColor.current)
+                IconButton(onClick = onDelete, enabled = canDelete, modifier = Modifier.titaniumPressScale(enabled = canDelete, reduceMotion = reduceMotion)) {
+                    Icon(SnapIcons.Delete, "Delete selected", tint = if (canDelete) MaterialTheme.colorScheme.error else LocalContentColor.current)
                 }
             }
         }
@@ -1072,6 +1086,7 @@ private fun MediaFirstGridCard(
     retryCurrent: () -> Unit,
     defaultsDiffer: Boolean,
     showDownload: () -> Unit,
+    recover: (DownloadRecoveryAction) -> Unit,
 ) {
     val context = LocalContext.current
     val semantics = LocalSnapTokSemanticColors.current
@@ -1088,12 +1103,7 @@ private fun MediaFirstGridCard(
     val openOriginal: (() -> Unit)? = openableOriginalUrl(job.url)?.takeUnless { imported }?.let { url ->
         { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }; Unit }
     }
-    // An unfinished item with files leads with the same action as in the list.
-    val recoveryClick = when (recovery.action.takeIf { partial }) {
-        DownloadRecoveryAction.RETRY -> retry
-        DownloadRecoveryAction.DELETE_PARTIAL -> delete
-        else -> null
-    }
+    val recoveryAction = recovery.action?.takeIf { it != DownloadRecoveryAction.OPEN_ORIGINAL || openOriginal != null }
     val mediaState = rememberSavedMedia(if (saved) job.mediaUri else null)
     val media = mediaState.second
     var menu by remember { mutableStateOf(false) }
@@ -1313,8 +1323,8 @@ private fun MediaFirstGridCard(
                             canRetry = canRetry,
                             defaultsDiffer = defaultsDiffer,
                             isDetail = false,
-                            showRecoveryButton = recoveryClick != null,
-                            recoveryAction = recovery.action,
+                            showRecoveryButton = recoveryAction != null,
+                            recoveryAction = recoveryAction,
                             openOriginal = openOriginal,
                             showDownload = showDownload,
                             organise = organise,
@@ -1330,14 +1340,13 @@ private fun MediaFirstGridCard(
                     }
                 }
             }
-            if (recoveryClick != null && !selectionMode) {
-                val label = recovery.action?.label.orEmpty()
+            if (recoveryAction != null && !selectionMode) {
                 val buttonModifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
                 val padding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                if (recovery.action == DownloadRecoveryAction.DELETE_PARTIAL) {
-                    OutlinedButton(recoveryClick, buttonModifier, shape = RoundedCornerShape(14.dp), contentPadding = padding) { Text(label) }
+                if (recoveryAction == DownloadRecoveryAction.DELETE_PARTIAL) {
+                    OutlinedButton({ recover(recoveryAction) }, buttonModifier, shape = RoundedCornerShape(14.dp), contentPadding = padding) { Text(recoveryAction.label) }
                 } else {
-                    FilledTonalButton(recoveryClick, buttonModifier, shape = RoundedCornerShape(14.dp), contentPadding = padding) { Text(label) }
+                    FilledTonalButton({ recover(recoveryAction) }, buttonModifier, shape = RoundedCornerShape(14.dp), contentPadding = padding) { Text(recoveryAction.label) }
                 }
             }
         }
@@ -1369,12 +1378,7 @@ private fun LibraryCard(
     defaultsDiffer: Boolean,
     isDetail: Boolean,
     showDownload: () -> Unit,
-    chooseFolder: () -> Unit,
-    increaseLimit: () -> Unit,
-    retrySilent: () -> Unit,
-    updateEngineAndRetry: () -> Unit = {},
-    openCookiesVault: () -> Unit = {},
-    openCustomFlags: () -> Unit = {},
+    recover: (DownloadRecoveryAction) -> Unit,
     copyDiagnostics: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -1391,21 +1395,8 @@ private fun LibraryCard(
     val openOriginal: (() -> Unit)? = openableOriginalUrl(job.url)?.takeUnless { imported }?.let { url ->
         { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }; Unit }
     }
-    val recoveryButton = recovery.action?.let { action ->
-        val onClick = when (action) {
-            DownloadRecoveryAction.WITHOUT_MUSIC -> retrySilent
-            DownloadRecoveryAction.RETRY -> retry
-            DownloadRecoveryAction.CHOOSE_FOLDER -> chooseFolder
-            DownloadRecoveryAction.INCREASE_LIMIT -> increaseLimit
-            DownloadRecoveryAction.UPDATE_ENGINE -> updateEngineAndRetry
-            DownloadRecoveryAction.SIGN_IN_COOKIES -> openCookiesVault
-            DownloadRecoveryAction.EDIT_FLAGS -> openCustomFlags
-            DownloadRecoveryAction.OPEN_ORIGINAL -> openOriginal ?: return@let null
-            DownloadRecoveryAction.DELETE_PARTIAL -> delete
-        }
-        action to onClick
-    }
-    val showRecoveryButton = recoveryButton != null && !settings.grid
+    val recoveryAction = recovery.action?.takeIf { it != DownloadRecoveryAction.OPEN_ORIGINAL || openOriginal != null }
+    val showRecoveryButton = recoveryAction != null && !settings.grid
     val keptFiles = rememberKeptFiles(job)
     val open: (() -> Unit)? = when {
         saved && job.mediaUri != null -> play
@@ -1527,7 +1518,8 @@ private fun LibraryCard(
                                 modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
                             ) { Text("Share") }
                         }
-                        recoveryButton?.let { (action, onClick) ->
+                        recoveryAction?.let { action ->
+                            val onClick = { recover(action) }
                             if (action == DownloadRecoveryAction.DELETE_PARTIAL) OutlinedButton(onClick = onClick, shape = RoundedCornerShape(14.dp)) { Text(action.label) }
                             else FilledTonalButton(
                                 onClick = onClick,
@@ -1565,7 +1557,7 @@ private fun LibraryCard(
                             defaultsDiffer = defaultsDiffer,
                             isDetail = isDetail,
                             showRecoveryButton = showRecoveryButton,
-                            recoveryAction = recovery.action,
+                            recoveryAction = recoveryAction,
                             openOriginal = openOriginal,
                             showDownload = showDownload,
                             organise = organise,

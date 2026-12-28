@@ -18,6 +18,8 @@ class DeleteOutcome(val deleted: Int, val changed: Int, val keptFiles: Int, val 
 
 class DownloadChangedException : IllegalStateException("This download changed after the delete prompt opened.")
 
+class EntryStillListedException : IllegalStateException("The files were deleted, but the Library entry could not be removed.")
+
 internal fun DownloadJob.canDelete() = status in listOf(JobStatus.SAVED, JobStatus.FAILED, JobStatus.CANCELLED)
 
 internal fun DownloadJob.hasSameFilesAs(other: DownloadJob) =
@@ -25,7 +27,12 @@ internal fun DownloadJob.hasSameFilesAs(other: DownloadJob) =
         outputs().map { it.uri to it.unfinished } == other.outputs().map { it.uri to it.unfinished }
 
 data class StorageSummary(val savedBytes: Long, val temporaryBytes: Long, val freeBytes: Long)
-class StorageManager(private val context: Context, private val dao: DownloadDao, private val publisher: VideoPublisher = GalleryPublisher(context)) {
+class StorageManager(
+    private val context: Context,
+    private val dao: DownloadDao,
+    private val queue: DownloadQueue,
+    private val publisher: VideoPublisher = GalleryPublisher(context),
+) {
     suspend fun summary(): StorageSummary = withContext(Dispatchers.IO) {
         val uris = dao.outputRefs().flatMap { it.outputs().map { output -> output.uri } }.distinct()
         val bytes = uris.sumOf { value -> runCatching {
@@ -61,48 +68,67 @@ class StorageManager(private val context: Context, private val dao: DownloadDao,
     }
 
     /**
-     * Call under the publication lock. Entries whose status or files changed since [targets] were confirmed are left alone,
-     * and a file is only deleted when no entry outside the unchanged targets uses it.
+     * Call under the publication lock. Each entry is checked again right before its files are deleted and cannot be queued
+     * until it is gone, so one whose status or files changed since [targets] were confirmed is left alone.
+     * A file is only deleted when no other entry uses it, so the last confirmed entry sharing one deletes it.
      */
     suspend fun deleteAll(targets: List<DownloadJob>): DeleteOutcome = deleteAll(targets, partialOnly = false)
 
     private suspend fun deleteAll(targets: List<DownloadJob>, partialOnly: Boolean): DeleteOutcome = withContext(Dispatchers.IO) {
-        val rows = dao.all().associateBy { it.id }
-        val requested = targets.distinctBy { it.id }
-        val confirmed = requested.mapNotNull { target -> rows[target.id]?.takeIf { it.canDelete() && it.hasSameFilesAs(target) } }
-        val confirmedIds = confirmed.mapTo(HashSet()) { it.id }
-        val usedElsewhere = rows.values.filter { it.id !in confirmedIds }
-            .flatMapTo(HashSet()) { row -> (row.outputs().map { it.uri } + listOfNotNull(row.mediaUri)).map(::savedFileKey) }
+        // Only publishing adds files to an entry, and the publication lock keeps that out until this is done.
+        val users = HashMap<String, MutableSet<String>>()
+        for (row in dao.outputRefs()) {
+            for (uri in row.outputs().map { it.uri } + listOfNotNull(row.mediaUri)) users.getOrPut(savedFileKey(uri)) { HashSet() } += row.id
+        }
+        var deleted = 0
+        var changed = 0
         val removed = HashSet<String>()
         val kept = HashSet<String>()
         val errors = mutableListOf<Exception>()
-        for (current in confirmed) {
+        for (target in targets.distinctBy { it.id }) {
             try {
-                val finished = if (partialOnly) current.outputs() - current.unfinishedOutputs().toSet() else emptyList()
-                val finishedFiles = finished.mapTo(HashSet()) { savedFileKey(it.uri) }
-                val uris = current.outputs().map { it.uri }.distinctBy(::savedFileKey).filter { savedFileKey(it) !in finishedFiles }
-                val remaining = current.outputs().toMutableList()
-                for (uri in uris) {
-                    val key = savedFileKey(uri)
-                    if (key in usedElsewhere) continue
-                    if (key !in removed) {
-                        publisher.remove(uri)
-                        removed += key
-                    }
-                    remaining.removeAll { savedFileKey(it.uri) == key }
-                    if (current.status != JobStatus.SAVED) dao.outputs(current.id, encodeOutputs(remaining))
+                val confirmed = queue.removing(target.id) { current ->
+                    if (current == null || !current.canDelete() || !current.hasSameFilesAs(target)) return@removing false
+                    deleteEntry(current, partialOnly, users, removed, kept)
+                    true
                 }
-                // An unsaved entry can only be removed once it lists no files, including any kept for other entries.
-                if (current.status != JobStatus.SAVED && remaining != finished) dao.outputs(current.id, encodeOutputs(finished))
-                if (finished.isEmpty()) dao.removeFinished(current.id)
-                kept += uris.map(::savedFileKey).filter { it in usedElsewhere }
+                if (confirmed) deleted++ else changed++
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 errors += error
             }
         }
-        DeleteOutcome(confirmed.size - errors.size, requested.size - confirmed.size, kept.size, errors)
+        DeleteOutcome(deleted, changed, (kept - removed).size, errors)
+    }
+
+    /** [users] maps each file to the entries that list it, and is kept up to date as entries let go of their files. */
+    private suspend fun deleteEntry(
+        current: DownloadJob, partialOnly: Boolean, users: Map<String, MutableSet<String>>, removed: MutableSet<String>, kept: MutableSet<String>,
+    ) {
+        val finished = if (partialOnly) current.outputs() - current.unfinishedOutputs().toSet() else emptyList()
+        val finishedFiles = finished.mapTo(HashSet()) { savedFileKey(it.uri) }
+        val files = current.outputs().map { it.uri }.distinctBy(::savedFileKey).filter { savedFileKey(it) !in finishedFiles }
+        val shared = files.map(::savedFileKey).filterTo(HashSet()) { key -> users[key].orEmpty().any { it != current.id } }
+        val remaining = current.outputs().toMutableList()
+        for (uri in files) {
+            val key = savedFileKey(uri)
+            if (key in shared) continue
+            publisher.remove(uri)
+            removed += key
+            users[key]?.remove(current.id)
+            remaining.removeAll { savedFileKey(it.uri) == key }
+            // The entry must never list or open a deleted file, even if the next one cannot be deleted.
+            val primary = current.mediaUri?.takeIf { savedFileKey(it) !in removed }
+                ?: (remaining.firstOrNull { output -> listOf("image/", "video/", "audio/").any(output.mimeType::startsWith) } ?: remaining.firstOrNull())?.uri
+            dao.remainingOutputs(current.id, encodeOutputs(remaining), primary)
+        }
+        // An unsaved entry can only be removed once it lists no files, including any kept for other entries.
+        if (current.status != JobStatus.SAVED && remaining != finished) dao.outputs(current.id, encodeOutputs(finished))
+        // Removing an entry from history meanwhile is fine; any other reason it is still listed is not a success.
+        if (finished.isEmpty() && dao.removeFinished(current.id) == 0 && dao.get(current.id) != null) throw EntryStillListedException()
+        shared.forEach { users[it]?.remove(current.id) }
+        kept += shared
     }
 
     companion object {

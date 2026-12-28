@@ -6,6 +6,7 @@ import app.snaptok.core.VideoLink
 import app.snaptok.download.DownloadWorker
 import app.snaptok.download.MediaNaming
 import app.snaptok.security.CustomArgsPolicy
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
@@ -25,10 +26,38 @@ class DownloadQueue(
     private val platformOptions: ((String) -> DownloadOptions)? = null,
 ) {
     private val lock = Mutex()
+    /** Entries whose files are being deleted, guarded by [lock]. */
+    private val removals = mutableMapOf<String, CompletableDeferred<Unit>>()
     internal val attempts = JobAttempts()
     val jobs = dao.observeAll()
 
-    suspend fun enqueue(text: String, requested: DownloadOptions? = null): String = lock.withLock {
+    /**
+     * Runs [remove] on the entry as it is now. Until it returns, anything that would queue this entry again waits;
+     * other downloads are not held up, however slow its files are to delete. Call it under the publication lock at most.
+     */
+    internal suspend fun <T> removing(id: String, remove: suspend (DownloadJob?) -> T): T {
+        val removal = CompletableDeferred<Unit>()
+        val entry = withEntry({ dao.get(id) }) { entry -> entry.also { if (it != null) removals[id] = removal } }
+        try {
+            return remove(entry)
+        } finally {
+            withContext(NonCancellable) { lock.withLock { if (removals[id] === removal) removals.remove(id) } }
+            removal.complete(Unit)
+        }
+    }
+
+    /** Runs [action] under the queue lock once the entry it [find]s is not being removed. The wait itself holds no lock. */
+    private suspend fun <T> withEntry(find: suspend () -> DownloadJob?, action: suspend (DownloadJob?) -> T): T {
+        while (true) {
+            val removal = lock.withLock {
+                val entry = find()
+                entry?.let { removals[it.id] } ?: return action(entry)
+            }
+            removal.await()
+        }
+    }
+
+    suspend fun enqueue(text: String, requested: DownloadOptions? = null): String {
         val link = VideoLink.parse(
             text = text,
             allowAnyHttps = allowAnyHttps(),
@@ -43,19 +72,22 @@ class DownloadQueue(
         validateOptions(options)
 
         val key = downloadRequestKey(link.url, options)
-        val existing = dao.findRequest(key)
+        return withEntry({ dao.findRequest(key) }) { existing -> enqueue(link.url, options, key, existing) }
+    }
+
+    private suspend fun enqueue(url: String, options: DownloadOptions, key: String, existing: DownloadJob?): String {
         if (existing != null) {
             if (existing.status == JobStatus.SAVED) {
                 val available = withContext(Dispatchers.IO) {
                     existing.outputs().let { outputs -> outputs.isNotEmpty() && outputs.all { fileExists(it.uri) } }
                 }
-                if (available && skipDuplicates()) return@withLock "Already saved"
+                if (available && skipDuplicates()) return "Already saved"
                 if (available) {
                     // User disabled skipDuplicates: enqueue a distinct copy with a fresh requestKey suffix.
                     val copyId = UUID.randomUUID().toString()
-                    val copyJob = newJob(copyId, link.url, options, "$key|copy=$copyId")
+                    val copyJob = newJob(copyId, url, options, "$key|copy=$copyId")
                     insertAndSchedule(copyJob)
-                    return@withLock "Queued — you can keep scrolling"
+                    return "Queued — you can keep scrolling"
                 }
                 dao.requestOptions(existing.id, options.unmetered, options.charging, options.maxSizeMb)
                 requeue(existing.id) {
@@ -63,20 +95,20 @@ class DownloadQueue(
                     dao.outputs(existing.id, encodeOutputs(existing.outputs()))
                     dao.missing(existing.id)
                 }
-                return@withLock "Saved file missing — downloading again"
+                return "Saved file missing — downloading again"
             }
             if (existing.status in listOf(JobStatus.FAILED, JobStatus.CANCELLED)) {
                 dao.requestOptions(existing.id, options.unmetered, options.charging, options.maxSizeMb)
                 requeue(existing.id) { dao.reset(existing.id) }
-                return@withLock "Queued again"
+                return "Queued again"
             }
             schedule(existing.id)
-            return@withLock "Already queued"
+            return "Already queued"
         }
 
-        val job = newJob(UUID.randomUUID().toString(), link.url, options, key)
+        val job = newJob(UUID.randomUUID().toString(), url, options, key)
         insertAndSchedule(job)
-        "Queued — you can keep scrolling"
+        return "Queued — you can keep scrolling"
     }
 
     suspend fun enqueuePlaylist(
@@ -104,11 +136,11 @@ class DownloadQueue(
         }
     }
 
-    suspend fun retry(id: String) = lock.withLock {
-        val job = dao.get(id) ?: return@withLock
-        requireDirectDownload(job)
-        requeue(id) { dao.reset(id) }
-        Unit
+    suspend fun retry(id: String) = withEntry({ dao.get(id) }) { job ->
+        if (job != null) {
+            requireDirectDownload(job)
+            requeue(id) { dao.reset(id) }
+        }
     }
 
     suspend fun retryWithFolder(id: String, tree: String?, label: String): String = recover(id) { options ->
@@ -128,8 +160,8 @@ class DownloadQueue(
         options.copy(slideMusic = false)
     }
 
-    private suspend fun recover(id: String, change: (DownloadOptions) -> DownloadOptions): String = lock.withLock {
-        val job = requireNotNull(dao.get(id)) { "This download is no longer in Library." }
+    private suspend fun recover(id: String, change: (DownloadOptions) -> DownloadOptions): String = withEntry({ dao.get(id) }) { entry ->
+        val job = requireNotNull(entry) { "This download is no longer in Library." }
         requireDirectDownload(job)
         require(job.status == JobStatus.FAILED) { "This download is no longer eligible for recovery." }
         require(job.mediaUri == null && job.outputsJson == "[]") {

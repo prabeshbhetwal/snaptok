@@ -6,6 +6,9 @@ import androidx.test.core.app.ApplicationProvider
 import app.snaptok.SnapTokApplication
 import app.snaptok.download.DownloadedVideo
 import app.snaptok.download.VideoPublisher
+import app.snaptok.runBounded
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.*
 import org.junit.Assert.*
@@ -17,7 +20,9 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], application = SnapTokApplication::class)
 class StorageManagerTest {
     private lateinit var db: DownloadDatabase
+    private lateinit var queue: DownloadQueue
     private lateinit var storage: StorageManager
+    private val scheduled = mutableListOf<String>()
     private val removed = mutableListOf<String>()
     private val job = DownloadJob("delete-job", "https://www.tiktok.com/@author/photo/1234567890")
     private fun photos(vararg names: String) =
@@ -26,11 +31,21 @@ class StorageManagerTest {
     @Before fun setup() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         db = Room.inMemoryDatabaseBuilder(context, DownloadDatabase::class.java).build()
-        storage = StorageManager(context, db.downloads(), object : VideoPublisher {
-            override suspend fun publish(job: DownloadJob, video: DownloadedVideo): String = error("Only deletion expected")
-            override suspend fun remove(uri: String) { removed += uri }
+        queue = DownloadQueue(db.downloads(), object : DownloadScheduler {
+            override suspend fun schedule(id: String, replace: Boolean) { scheduled += id }
+            override suspend fun cancel(id: String) = Unit
         })
+        storage = storage()
     }
+
+    private fun storage(dao: DownloadDao = db.downloads(), beforeRemove: suspend (String) -> Unit = {}) =
+        StorageManager(ApplicationProvider.getApplicationContext(), dao, queue, object : VideoPublisher {
+            override suspend fun publish(job: DownloadJob, video: DownloadedVideo): String = error("Only deletion expected")
+            override suspend fun remove(uri: String) {
+                beforeRemove(uri)
+                removed += uri
+            }
+        })
 
     @After fun teardown() { db.close() }
 
@@ -188,13 +203,7 @@ class StorageManagerTest {
         db.downloads().insert(mixed)
         db.downloads().insert(sharing)
         var denied = true
-        val interrupted = StorageManager(ApplicationProvider.getApplicationContext(), db.downloads(), object : VideoPublisher {
-            override suspend fun publish(job: DownloadJob, video: DownloadedVideo): String = error("Only deletion expected")
-            override suspend fun remove(uri: String) {
-                if (denied && uri.endsWith("/5")) throw SecurityException("Folder access revoked")
-                removed += uri
-            }
-        })
+        val interrupted = storage { if (denied && it.endsWith("/5")) throw SecurityException("Folder access revoked") }
         try {
             interrupted.deletePartial(mixed)
             fail("Cleanup must report denied access")
@@ -237,6 +246,90 @@ class StorageManagerTest {
         } catch (_: DownloadChangedException) { }
         assertEquals(emptyList<String>(), removed)
         assertEquals(before, db.downloads().get(job.id))
+    }
+
+    @Test fun entryQueuedAgainWhileAnotherIsDeletedKeepsItsFiles() = runBounded {
+        val dao = db.downloads()
+        queue.enqueue(job.url)
+        val id = dao.incomplete().single().id
+        dao.failed(id, JobStatus.FAILED, "Interrupted")
+        dao.outputs(id, photos("shared", "later"))
+        val later = dao.get(id)!!
+        val first = job.copy(requestKey = "first", status = JobStatus.SAVED, mediaUri = "content://fixture/one", outputsJson = photos("one", "shared"))
+        dao.insert(first)
+        val deleting = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val slow = storage { if (it.endsWith("/one")) { deleting.complete(Unit); finish.await() } }
+        val outcome = async { slow.deleteAll(listOf(first, later)) }
+        deleting.await()
+        // Deleting one entry does not hold up sharing the link of another.
+        assertEquals("Queued again", queue.enqueue(job.url))
+        finish.complete(Unit)
+
+        val result = outcome.await()
+        assertEquals(listOf(1, 1, 1, 0), listOf(result.deleted, result.changed, result.keptFiles, result.errors.size))
+        assertEquals(listOf("content://fixture/one"), removed)
+        assertNull(dao.get(first.id))
+        assertEquals(later.copy(status = JobStatus.QUEUED, error = null), dao.get(id))
+        assertEquals(listOf(id, id), scheduled)
+    }
+
+    @Test fun sharingTheLinkOfAnEntryBeingDeletedStartsAfresh() = runBounded {
+        val dao = db.downloads()
+        queue.enqueue(job.url)
+        val id = dao.incomplete().single().id
+        dao.failed(id, JobStatus.FAILED, "Interrupted")
+        dao.outputs(id, photos("one", "two"))
+        val failed = dao.get(id)!!
+        val deleting = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val slow = storage { if (it.endsWith("/two")) { deleting.complete(Unit); finish.await() } }
+        val deletion = async { slow.delete(failed) }
+        deleting.await()
+        val retry = async { queue.retry(id) }
+        val shared = async { queue.enqueue(job.url) }
+        assertEquals("Queued — you can keep scrolling", queue.enqueue("https://www.tiktok.com/@author/video/9876543210"))
+        assertFalse(retry.isCompleted || shared.isCompleted)
+        assertEquals(JobStatus.FAILED, dao.get(id)!!.status)
+        finish.complete(Unit)
+
+        assertEquals(0, deletion.await())
+        retry.await()
+        assertEquals("Queued — you can keep scrolling", shared.await())
+        assertEquals(listOf("content://fixture/one", "content://fixture/two"), removed)
+        assertNull(dao.get(id))
+        val fresh = dao.incomplete().single { it.requestKey == failed.requestKey }
+        assertEquals("[]", fresh.outputsJson)
+    }
+
+    @Test fun entryThatCannotBeRemovedIsNotReportedAsDeleted(): Unit = runBlocking {
+        val saved = job.copy(status = JobStatus.SAVED, mediaUri = "content://fixture/one", outputsJson = photos("one"))
+        db.downloads().insert(saved)
+        val stuck = storage(object : DownloadDao by db.downloads() {
+            override suspend fun removeFinished(id: String): Int = 0
+        })
+        val outcome = stuck.deleteAll(listOf(saved))
+        assertEquals(listOf(0, 0, 1), listOf(outcome.deleted, outcome.changed, outcome.errors.size))
+        assertTrue(outcome.errors.single() is EntryStillListedException)
+        assertTrue(db.downloads().get(job.id)!!.outputs().isEmpty())
+    }
+
+    @Test fun interruptedFullDeleteLeavesOnlySurvivingFilesOnTheEntry(): Unit = runBlocking {
+        val saved = job.copy(status = JobStatus.SAVED, mediaUri = "content://fixture/one", outputsJson = photos("one", "two", "three"))
+        db.downloads().insert(saved)
+        var denied = true
+        val interrupted = storage { if (denied && it.endsWith("/two")) throw SecurityException("Folder access revoked") }
+        try {
+            interrupted.delete(saved)
+            fail("Deletion must report denied access")
+        } catch (_: SecurityException) { }
+        val left = db.downloads().get(job.id)!!
+        assertEquals(saved.copy(mediaUri = "content://fixture/two", outputsJson = photos("two", "three")), left)
+
+        denied = false
+        interrupted.delete(left)
+        assertEquals(listOf("one", "two", "three").map { "content://fixture/$it" }, removed)
+        assertNull(db.downloads().get(job.id))
     }
 
     @Test fun unchangedDownloadsAreDeletedWithTheirFiles(): Unit = runBlocking {
