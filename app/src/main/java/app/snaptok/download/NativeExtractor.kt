@@ -15,7 +15,7 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 
-internal class NativeExtractorException(message: String) : IOException(message)
+internal open class NativeExtractorException(message: String) : IOException(message)
 
 /** The APK supplies executables through Android's native library directory. */
 internal class NativeExtractor(private val context: Context) {

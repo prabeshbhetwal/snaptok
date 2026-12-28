@@ -14,17 +14,47 @@ import app.snaptok.security.PublicNetworkGuard
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.io.File
 import java.net.URI
 
 class CustomArgsRejectedException(message: String) : IOException(message)
+
+/** Extraction failed for a job that asked for cookies while the Cookies Vault was paused. */
+internal class CookiesPausedException(cause: NativeExtractorException) : NativeExtractorException(cause.message.orEmpty()) {
+    init { initCause(cause) }
+}
+
+/**
+ * The only route from the Cookies Vault to the extractor, for downloads and inspection. [cookiesEnabled] is the
+ * live switch, checked again under the vault lock as the cookies are read, so waiting work honours a pause.
+ * An extractor that already has its cookies when the user pauses may finish. Stored job options are not changed.
+ */
+internal suspend fun <T> withCookies(
+    url: String,
+    requested: Boolean,
+    vault: CookieVault?,
+    cacheDir: File,
+    cookiesEnabled: () -> Boolean,
+    extract: suspend (File?) -> T,
+): T {
+    if (!requested) return extract(null)
+    var paused = !cookiesEnabled()
+    return try {
+        if (paused || vault == null || !vault.hasCookies()) extract(null)
+        else vault.useScopedTempFile(cacheDir, url, { cookiesEnabled().also { paused = !it } }, extract)
+    } catch (error: NativeExtractorException) {
+        throw if (paused) CookiesPausedException(error) else error
+    }
+}
 
 /** Native extraction stays behind this boundary so the provider can be replaced. */
 interface DownloadEngine {
@@ -88,6 +118,7 @@ data class DownloadedVideo(
 class YtDlpEngine(
     private val context: Context,
     private val cookieVault: CookieVault? = null,
+    private val cookiesEnabled: () -> Boolean = { true },
     private val maxConcurrency: () -> Int = { 2 },
 ) : DownloadEngine {
     private val extractor = NativeExtractor(context)
@@ -143,7 +174,6 @@ class YtDlpEngine(
 
     private suspend fun downloadStandard(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo =
         withTimeout(60 * 60 * 1000L) {
-            val vault = cookieVault
             val runWithCookie: suspend (File?) -> DownloadedVideo = { cookieFile ->
                 runInterruptible(Dispatchers.IO) {
                     PublicNetworkGuard.requirePublicUrl(job.url)
@@ -197,13 +227,7 @@ class YtDlpEngine(
                 }
             }
 
-            if (job.useCookies && vault != null && vault.hasCookies()) {
-                vault.useScopedTempFile(context.cacheDir, job.url) { tempCookie ->
-                    runWithCookie(tempCookie)
-                }
-            } else {
-                runWithCookie(null)
-            }
+            withCookies(job.url, job.useCookies, cookieVault, context.cacheDir, cookiesEnabled, runWithCookie)
         }
 
     suspend fun inspect(url: String, playlistCap: Int = 50, useCookies: Boolean = false): AvailableQualities =
@@ -281,13 +305,8 @@ class YtDlpEngine(
             }
 
             withTimeout(90_000L) {
-                val vault = cookieVault
-                if (useCookies && vault != null && vault.hasCookies()) {
-                    vault.useScopedTempFile(context.cacheDir, url) { cookieFile ->
-                        runInterruptible(Dispatchers.IO) { runInspect(cookieFile) }
-                    }
-                } else {
-                    runInterruptible(Dispatchers.IO) { runInspect(null) }
+                withCookies(url, useCookies, cookieVault, context.cacheDir, cookiesEnabled) { cookieFile ->
+                    runInterruptible(Dispatchers.IO) { runInspect(cookieFile) }
                 }
             }
         }
@@ -323,7 +342,7 @@ class YtDlpEngine(
     }
 }
 
-private class ConcurrencyGate(private val maxPermits: () -> Int) {
+internal class ConcurrencyGate(private val maxPermits: () -> Int) {
     private val lock = Mutex()
     private var active = 0
     private var exclusive = false
@@ -344,10 +363,7 @@ private class ConcurrencyGate(private val maxPermits: () -> Int) {
         return try {
             block()
         } finally {
-            lock.withLock {
-                active--
-                wakeAll()
-            }
+            release { active-- }
         }
     }
 
@@ -366,16 +382,15 @@ private class ConcurrencyGate(private val maxPermits: () -> Int) {
         return try {
             block()
         } finally {
-            lock.withLock {
-                exclusive = false
-                wakeAll()
-            }
+            release { exclusive = false }
         }
     }
 
-    private fun wakeAll() {
-        while (waiters.isNotEmpty()) {
-            waiters.removeFirst().complete(Unit)
+    /** A cancelled download must still give its permit back when the lock is busy. */
+    private suspend fun release(change: () -> Unit) = withContext(NonCancellable) {
+        lock.withLock {
+            change()
+            while (waiters.isNotEmpty()) waiters.removeFirst().complete(Unit)
         }
     }
 }

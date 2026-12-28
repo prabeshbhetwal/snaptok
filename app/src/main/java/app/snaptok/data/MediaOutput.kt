@@ -3,7 +3,8 @@ package app.snaptok.data
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class MediaOutput(val uri: String, val mimeType: String, val label: String)
+/** [unfinished] marks a file published by an attempt that has not been Saved, unlike one kept from an earlier save. */
+data class MediaOutput(val uri: String, val mimeType: String, val label: String, val unfinished: Boolean = false)
 
 internal fun fallbackMimeType(audioOnly: Boolean, container: String, audioFormat: String): String =
     if (audioOnly) {
@@ -37,7 +38,7 @@ internal fun parseMediaOutputs(
         val json = JSONArray(outputsJson)
         (0 until json.length()).map { index ->
             json.getJSONObject(index).let {
-                MediaOutput(it.getString("uri"), it.getString("mimeType"), it.getString("label"))
+                MediaOutput(it.getString("uri"), it.getString("mimeType"), it.getString("label"), it.optBoolean("unfinished"))
             }
         }
     }.getOrDefault(emptyList())
@@ -64,6 +65,18 @@ fun DownloadJob.outputs(): List<MediaOutput> = parseMediaOutputs(
     container = container,
     audioFormat = audioFormat,
 )
+/**
+ * The only files that may be offered as partial files to delete. The rest of an unsaved entry's files may be good ones
+ * from an earlier save, and entries written before this was recorded count as such.
+ */
+fun DownloadJob.unfinishedOutputs(): List<MediaOutput> = when {
+    status == JobStatus.SAVED -> emptyList()
+    requestKey.startsWith("export:") -> outputs()
+    else -> outputs().filter { it.unfinished }
+}
 fun encodeOutputs(values: List<MediaOutput>): String = JSONArray().apply {
-    values.forEach { put(JSONObject().put("uri", it.uri).put("mimeType", it.mimeType).put("label", it.label)) }
+    values.forEach {
+        val json = JSONObject().put("uri", it.uri).put("mimeType", it.mimeType).put("label", it.label)
+        put(if (it.unfinished) json.put("unfinished", true) else json)
+    }
 }.toString()
