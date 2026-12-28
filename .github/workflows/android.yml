@@ -37,7 +37,8 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Install Android build tools
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
 
       # The APK needs CPython, FFmpeg and QuickJS built from source (docs/android-native-source.md).
       # They are not in Git, so build them once and cache them until a build input changes.
@@ -61,7 +62,7 @@ jobs:
         env:
           SNAPTOK_BUILD_PYTHON: ${{ steps.host-python.outputs.python-path }}
         run: |
-          sdkmanager 'ndk;27.3.13750724'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;27.3.13750724'
           mkdir -p work/native-build/media work/native-build/python
           for abi in arm64-v8a armeabi-v7a x86_64; do
             bash scripts/build-android-native-components.sh "$ANDROID_HOME/ndk/27.3.13750724" "work/native-build/media/$abi" "$abi"
@@ -126,7 +127,8 @@ jobs:
           distribution: temurin
           java-version: '17'
       - name: Install Android build tools
-        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
       - name: Restore native components
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
