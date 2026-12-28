@@ -44,7 +44,7 @@ SnapTok keeps account cookies only if you import or paste a cookies.txt file you
 - Cookies are stored encrypted (AES-256-GCM) with a key held in Android Keystore. A separate, unencrypted list on the device holds the site names, how many cookies each has, expiry dates and whether each is enabled.
 - While cookie use is on, they are used for video, audio and playlist downloads and link checks, and only for the site they belong to (YouTube links can also use google.com cookies). Expired and disabled cookies are skipped. Photo posts do not use them.
 - Other public websites receive cookies only if you also turn on “Allow cookies on other public websites”. Cookies for the main social sites are never sent to those other websites.
-- The cookie switch is checked again when each download or link check starts. A request already running may finish with cookies.
+- SnapTok checks the cookie switch again when it is about to read cookies for a download or link check, so turning it off also covers work that is still waiting. A request that already has its cookies may finish with them.
 - A request uses a temporary readable copy in private storage. SnapTok tries to overwrite and delete it afterwards, and clears leftovers at the next start.
 - **Clear Cookies Vault** deletes the stored cookies and resets the key.
 - Overwriting, deleting and resetting the key are best effort. They do not guarantee that no trace remains on the device.
@@ -68,13 +68,13 @@ The Floating Save button needs Android’s permission to display over other apps
 ### Where files are saved
 
 - Finished files go to Movies/SnapTok (video), Music/SnapTok (audio), Pictures/SnapTok (images) and Download/SnapTok (subtitles), or to a folder you choose. If you set it, they are grouped into a subfolder for each site or creator.
-- While SnapTok saves to a folder you chose, a partly written file can appear there, and it can be left behind if saving is interrupted. A chosen folder may belong to a cloud provider, which can upload what is in it.
+- While SnapTok saves to a folder you chose, a partly written file can appear there under a temporary name, and it can be left behind if saving is interrupted. SnapTok keeps a private record of that file and tries to remove it when the same download is saved to that folder again. A chosen folder may belong to a cloud provider, which can upload what is in it.
 - Temporary working files stay in the app’s cache. An engine update is held in SnapTok’s private storage while it is checked, and the installed engine stays there.
 - If you share a saved file, the app you choose gets access to it.
 
 ### Removing data
 
-You can remove Library entries and separately delete their files. Clearing the app’s cache removes temporary files. Uninstalling SnapTok removes its private data; saved files stay until you delete them.
+You can remove Library entries and separately delete their files. Clearing the app’s cache removes temporary working files. Uninstalling SnapTok removes its private data. Saved files, and any partly written file left in a folder you chose, stay until you delete them.
 
 ## Report a concern
 

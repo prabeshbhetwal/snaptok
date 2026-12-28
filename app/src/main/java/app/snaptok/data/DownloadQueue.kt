@@ -35,6 +35,7 @@ class DownloadQueue(
     internal val attempts = JobAttempts()
     val jobs = dao.observeAll()
 
+    /** Cancelling while this waits for the queue or looks the link up writes nothing. Once writing starts it finishes. */
     suspend fun enqueue(text: String, requested: DownloadOptions? = null): String = lock.withLock {
         val link = VideoLink.parse(
             text = text,
@@ -51,11 +52,14 @@ class DownloadQueue(
 
         val key = downloadRequestKey(link.url, options)
         val existing = dao.findRequest(key)
+        // Nothing may suspend between this check and the first write below; the file check repeats it.
+        currentCoroutineContext().ensureActive()
         if (existing != null) {
             if (existing.status == JobStatus.SAVED) {
                 val available = withContext(Dispatchers.IO) {
                     existing.outputs().let { outputs -> outputs.isNotEmpty() && outputs.all { fileExists(it.uri) } }
                 }
+                currentCoroutineContext().ensureActive()
                 if (available && skipDuplicates()) return@withLock ALREADY_SAVED
                 if (available) {
                     // User disabled skipDuplicates: enqueue a distinct copy with a fresh requestKey suffix.
@@ -64,8 +68,8 @@ class DownloadQueue(
                     insertAndSchedule(copyJob)
                     return@withLock "Queued — you can keep scrolling"
                 }
-                dao.requestOptions(existing.id, options.unmetered, options.charging, options.maxSizeMb)
                 requeue(existing.id) {
+                    dao.requestOptions(existing.id, options.unmetered, options.charging, options.maxSizeMb)
                     // Older entries hold their file only in mediaUri, which missing() clears.
                     dao.outputs(existing.id, encodeOutputs(existing.outputs()))
                     dao.missing(existing.id)
@@ -73,11 +77,13 @@ class DownloadQueue(
                 return@withLock "Saved file missing — downloading again"
             }
             if (existing.status in listOf(JobStatus.FAILED, JobStatus.CANCELLED)) {
-                dao.requestOptions(existing.id, options.unmetered, options.charging, options.maxSizeMb)
-                requeue(existing.id) { dao.reset(existing.id) }
+                requeue(existing.id) {
+                    dao.requestOptions(existing.id, options.unmetered, options.charging, options.maxSizeMb)
+                    dao.reset(existing.id)
+                }
                 return@withLock "Queued again"
             }
-            schedule(existing.id)
+            withContext(NonCancellable) { schedule(existing.id) }
             return@withLock "Already queued"
         }
 
@@ -113,8 +119,9 @@ class DownloadQueue(
         for (itemUrl in bounded) {
             currentCoroutineContext().ensureActive()
             val result = try {
-                withContext(NonCancellable) { enqueue(itemUrl, requested) }
+                enqueue(itemUrl, requested)
             } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
                 failed++
                 continue
             }

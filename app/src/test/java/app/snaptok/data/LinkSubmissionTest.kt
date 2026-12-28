@@ -3,8 +3,13 @@ package app.snaptok.data
 import android.app.Application
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import app.snaptok.awaitOrFail
 import app.snaptok.overlay.badge
+import app.snaptok.runBounded
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
@@ -15,6 +20,7 @@ import org.junit.Assert.*
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.concurrent.CountDownLatch
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -29,6 +35,8 @@ class LinkSubmissionTest {
     private var cancelWhileReading = false
     private var schedulingFails: (Int) -> Boolean = { false }
     private var onSchedule: suspend () -> Unit = {}
+    private var onLookedUp: () -> Unit = {}
+    private var onOptions: () -> Unit = {}
     private var scheduleCalls = 0
     private var scheduled = 0
     private val requestedCaps = mutableListOf<Int>()
@@ -44,8 +52,16 @@ class LinkSubmissionTest {
             }
             override suspend fun cancel(id: String) = Unit
         }
+        val stored = dao
+        val watched = object : DownloadDao by stored {
+            override suspend fun findRequest(key: String) = stored.findRequest(key).also { onLookedUp() }
+            override suspend fun requestOptions(id: String, unmetered: Boolean, charging: Boolean, limit: Int) {
+                onOptions()
+                stored.requestOptions(id, unmetered, charging, limit)
+            }
+        }
         submission = LinkSubmission(
-            queue = DownloadQueue(dao, scheduler, skipDuplicates = { settings.skipDuplicates }),
+            queue = DownloadQueue(watched, scheduler, skipDuplicates = { settings.skipDuplicates }),
             settings = { settings },
             optionsFor = { DownloadOptions() },
             playlistItems = { _, cap, _ ->
@@ -201,6 +217,69 @@ class LinkSubmissionTest {
         running.join()
         assertEquals(1, dao.all().size)
         assertEquals(1, scheduled)
+    }
+
+    /** Runs [save] until it waits behind another save that holds the queue, cancels it, then lets the other one finish. */
+    private suspend fun CoroutineScope.cancelBehindAnotherSave(save: suspend () -> Unit) {
+        val holding = CountDownLatch(1)
+        val release = CompletableDeferred<Unit>()
+        onSchedule = { holding.countDown(); release.await() }
+        val holder = launch { submission.save(video(90), DownloadOptions()) }
+        holding.awaitOrFail("the first save held the queue")
+        // Unconfined runs up to the first suspension, which is the wait for the queue.
+        val waiting = launch(Dispatchers.Unconfined) { save() }
+        assertTrue(waiting.isActive)
+        waiting.cancel()
+        release.complete(Unit)
+        holder.join()
+        waiting.join()
+    }
+
+    @Test fun cancellingAPlaylistBehindAnotherSaveQueuesNoneOfIt() = runBounded {
+        whole()
+        cancelBehindAnotherSave { tap(PLAYLIST) }
+        assertEquals(listOf(50), requestedCaps)
+        assertEquals(listOf(video(90)), dao.all().map { it.url })
+        assertEquals(1, scheduled)
+    }
+
+    @Test fun aSingleLinkCancelledBehindAnotherSaveIsStillScheduled() = runBounded {
+        cancelBehindAnotherSave { tap(video(1)) }
+        assertEquals(setOf(video(90), video(1)), dao.all().map { it.url }.toSet())
+        assertEquals(2, scheduled)
+    }
+
+    @Test fun cancellingAPlaylistJustBeforeTheWriteChangesNothing() = runBounded {
+        whole()
+        playlist = listOf(video(1))
+        lateinit var running: Job
+        suspend fun cancelledAfterTheLookup() {
+            running = launch(start = CoroutineStart.LAZY) { tap(PLAYLIST) }
+            onLookedUp = { running.cancel() }
+            running.join()
+        }
+        cancelledAfterTheLookup()
+        assertTrue(dao.all().isEmpty())
+        onLookedUp = {}
+        tap(PLAYLIST)
+        dao.failed(dao.all().single().id, JobStatus.FAILED, "Fixture")
+        val failed = dao.all().single()
+        cancelledAfterTheLookup()
+        assertEquals(failed, dao.all().single())
+        assertEquals(1, scheduled)
+    }
+
+    @Test fun aPlaylistItemWhoseWriteHasStartedIsQueuedAgainWhenCancelled() = runBounded {
+        whole()
+        playlist = listOf(video(1))
+        tap(PLAYLIST)
+        dao.failed(dao.all().single().id, JobStatus.FAILED, "Fixture")
+        lateinit var running: Job
+        onOptions = { running.cancel() }
+        running = launch(start = CoroutineStart.LAZY) { tap(PLAYLIST) }
+        running.join()
+        assertEquals(JobStatus.QUEUED, dao.all().single().status)
+        assertEquals(2, scheduled)
     }
 
     @Test fun batchLimitCoversEveryPlaylistAndPastedLinkTogether() = runBlocking {
