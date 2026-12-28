@@ -66,7 +66,7 @@ class ShareActivity : ComponentActivity() {
         if (texts == null) {
             accept(intent)
         } else {
-            val sheetUrls = savedInstanceState.getStringArrayList(STATE_SHEET_URLS).orEmpty()
+            val sheetUrls = savedInstanceState?.getStringArrayList(STATE_SHEET_URLS).orEmpty()
             texts.forEachIndexed { index, text ->
                 val url = sheetUrls.getOrNull(index)?.ifEmpty { null }
                 add(PendingShare(text, url, url ?: parsedUrl(text)))
