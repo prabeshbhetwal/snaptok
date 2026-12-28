@@ -48,7 +48,10 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalCoroutinesApi::class)
 private val albumDecodeDispatcher = Dispatchers.IO.limitedParallelism(2)
 
-/** The saved items in the order of the source. A slideshow is made from the photos, so it is not one of them. */
+/**
+ * The saved items in the order of the source. A slideshow is made from the photos, so it is not one of them.
+ * The player, the Library and the Save tab all decide here whether an entry is an album.
+ */
 internal class AlbumMedia(outputs: List<MediaOutput>) {
     private val media = outputs.filter { it.isVideo || it.mimeType.startsWith("image/") }
     val slideshow: MediaOutput? = media.firstOrNull()?.takeIf { first ->
@@ -56,6 +59,15 @@ internal class AlbumMedia(outputs: List<MediaOutput>) {
     }
     val pages: List<MediaOutput> = media - setOfNotNull(slideshow)
     val isAlbum = media.size > 1 || media.any { !it.isVideo }
+    val hasVideos = pages.any { it.isVideo }
+    val openLabel = if (hasVideos) "Open album" else "Open photos"
+    val actionsLabel = if (hasVideos) "Album actions" else "Photo album actions"
+    val countLabel = when {
+        pages.all { it.isVideo } -> "${pages.size} videos"
+        hasVideos -> "${pages.size} items"
+        pages.size == 1 -> "Photo"
+        else -> "${pages.size} photos"
+    }
 
     private companion object {
         val mixedPostTitle = Regex("^[0-9]+ items · ")

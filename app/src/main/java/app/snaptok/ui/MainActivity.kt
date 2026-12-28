@@ -234,7 +234,16 @@ private fun SnapTokScreen(
         }
     }
 
-    BackHandler(enabled = (tab != 0 || settingsSubpage != null) && player == null) {
+    model.deleteNotice?.let { notice ->
+        AlertDialog(
+            onDismissRequest = { model.deleteNotice = null },
+            title = { Text("Download changed") },
+            text = { Text(notice) },
+            confirmButton = { TextButton(onClick = { model.deleteNotice = null }) { Text("OK") } },
+        )
+    }
+
+    BackHandler(enabled = tab != 0 && player == null) {
         when {
             tab == 2 && settingsSubpage != null -> settingsSubpage = null
             tab == 1 && focusedDownloadId != null -> dismissDownload(focusedDownloadId)

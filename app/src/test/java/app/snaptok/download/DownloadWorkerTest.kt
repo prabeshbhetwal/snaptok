@@ -180,12 +180,12 @@ class DownloadWorkerTest {
         assertEquals(failed.outputs(), failed.unfinishedOutputs())
         assertEquals(0, db.downloads().removeFinished(job.id))
         try {
-            StorageManager(context, db.downloads(), failPublisher).delete(failed)
+            StorageManager(context, db.downloads(), DownloadQueue(db.downloads(), AndroidDownloadScheduler(context, db.downloads())), failPublisher).delete(failed)
             fail("Denied cleanup must retain the receipt")
         } catch (_: SecurityException) { }
         assertEquals(listOf(uri), db.downloads().get(job.id)!!.outputs().map { it.uri })
         allowCleanup = true
-        StorageManager(context, db.downloads(), failPublisher).delete(failed)
+        StorageManager(context, db.downloads(), DownloadQueue(db.downloads(), AndroidDownloadScheduler(context, db.downloads())), failPublisher).delete(failed)
         assertEquals(listOf(uri), removed)
         assertNull(db.downloads().get(job.id))
     }
@@ -443,7 +443,7 @@ class DownloadWorkerTest {
                 removed += uri
             }
         }
-        val storage = StorageManager(context, db.downloads(), cleanupPublisher)
+        val storage = StorageManager(context, db.downloads(), DownloadQueue(db.downloads(), AndroidDownloadScheduler(context, db.downloads())), cleanupPublisher)
         try {
             storage.delete(db.downloads().get(job.id)!!)
             fail("Cleanup must report denied access")

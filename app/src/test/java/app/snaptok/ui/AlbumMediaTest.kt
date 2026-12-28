@@ -22,6 +22,9 @@ class AlbumMediaTest {
         val album = AlbumMedia(videos + MediaOutput("subtitle", "application/x-subrip", "2/2 · Post (SRT)"))
         assertTrue(album.isAlbum)
         assertEquals(videos, album.pages)
+        assertEquals(listOf("2 videos", "Open album", "Album actions"), listOf(album.countLabel, album.openLabel, album.actionsLabel))
+        val mixed = AlbumMedia(videos + photo("3/3 · Post"))
+        assertEquals(listOf("3 items", "Open album"), listOf(mixed.countLabel, mixed.openLabel))
         assertFalse(AlbumMedia(listOf(video("Clip"), MediaOutput("subtitle", "text/vtt", "Clip (VTT)"))).isAlbum)
     }
 
@@ -30,6 +33,8 @@ class AlbumMediaTest {
         val album = AlbumMedia(listOf(video("2 photos · Slideshow · Post")) + photos)
         assertEquals("2 photos · Slideshow · Post", album.slideshow?.label)
         assertEquals(photos, album.pages)
+        assertEquals(listOf("2 photos", "Open photos", "Photo album actions"), listOf(album.countLabel, album.openLabel, album.actionsLabel))
+        assertEquals("Photo", AlbumMedia(photos.take(1)).countLabel)
         assertTrue(AlbumMedia(photos.take(1)).isAlbum)
 
         val kept = video("3 photos · Slideshow · Post").copy(kept = true)
