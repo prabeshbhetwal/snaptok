@@ -3,6 +3,7 @@ package app.snaptok.download
 import android.app.Application
 import app.snaptok.core.FailurePolicy
 import app.snaptok.data.DownloadJob
+import app.snaptok.data.FIRST_ITEM_ONLY
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -46,7 +47,7 @@ class CarouselTest {
     }
 
     @Test fun postOfPhotosIsLeftToThePhotoAlbumRoute() {
-        val photos = assertThrows(PhotoOnlyPostException::class.java) { collect("ppp") }.post
+        val photos = requireNotNull(assertThrows(PhotoOnlyPostException::class.java) { collect("ppp") }.post)
         assertEquals("Fixture", photos.id)
         assertEquals("Fixture caption", photos.caption)
         assertEquals(listOf(1, 2, 3).map { "$CDN/$it-full.jpg" }, photos.images.map { it.first() })
@@ -61,7 +62,7 @@ class CarouselTest {
     }
 
     @Test fun failedPhotoIsNamedAndTheOthersAreKept() {
-        val post = collect("vpp", savePhoto = { if (it.number == 2) throw PhotoHttpException(403, "Instagram") else photo(it) })
+        val post = collect("vpp", savePhoto = { item, _ -> if (item.number == 2) throw PhotoHttpException(403, "Instagram") else photo(item) })
         assertEquals(listOf("video-001.mp4", "photo-3.jpg"), post.files())
         val incomplete = requireNotNull(post.incomplete)
         assertTrue(incomplete.message, incomplete.message.startsWith("2 of 3 items were saved. Missing: item 2. "))
@@ -79,9 +80,92 @@ class CarouselTest {
 
     @Test fun coverOfAWithheldVideoIsNeverSavedAsAPhoto() {
         val photos = mutableListOf<Int>()
-        val post = collect("pn", savePhoto = { photos += it.number; photo(it) })
+        val post = collect("pn", savePhoto = { item, _ -> photos += item.number; photo(item) })
         assertEquals(listOf(1), photos)
         assertEquals("1 of 2 items were saved. Missing: item 2. Instagram did not provide this video.", post.incomplete?.message)
+    }
+
+    @Test fun videoWithNeitherFormatsNorDurationIsNotAPhoto() {
+        val post = collect("vw")
+        assertEquals(listOf("video-001.mp4"), post.files())
+        assertEquals("1 of 2 items were saved. Missing: item 2. Instagram did not provide this video.", post.incomplete?.message)
+        val unknown = requireNotNull(collect("vu").incomplete)
+        assertTrue(unknown.message, unknown.message.endsWith("Instagram did not say whether this item is a photo or a video."))
+    }
+
+    @Test fun itemThatTheSourceLeftOutKeepsItsPlaceAndIsMissing() {
+        val post = collect("p0v")
+        assertEquals(listOf("photo-1.jpg", "video-003.mp4"), post.files())
+        assertEquals(listOf(1, 3), post.all().map { it.position })
+        assertEquals("2 of 3 items were saved. Missing: item 2. Instagram did not provide this item.", post.incomplete?.message)
+    }
+
+    @Test fun postWithAnUnknownNumberOfItemsIsNeverComplete() {
+        val post = collect("vv", counted = false)
+        assertEquals(2, post.all().size)
+        assertEquals("2 items were saved. Instagram did not say how many items this post has. Open the original post to check.", post.incomplete?.message)
+        val declared = collect("vv", count = 3)
+        assertTrue(declared.incomplete!!.message, declared.incomplete!!.message.startsWith("2 of 3 items were saved. Missing: item 3. "))
+    }
+
+    @Test fun photoAlbumNeedsProofThatEveryItemIsAPhoto() {
+        val embedded = PhotoPost("1", "Embed", "", "", List(3) { listOf("$CDN/$it.jpg") })
+        fun photos(kinds: String, counted: Boolean = true) =
+            assertThrows(PhotoOnlyPostException::class.java) { collect(kinds, counted = counted) }
+        assertNotNull(photos("ppp").album(null))
+        for (unproven in listOf(photos("p0p"), photos("puu"), photos("ppp", counted = false))) {
+            assertNull(unproven.album(null))
+            assertSame("The embed lists only photos", embedded, unproven.album(embedded))
+            assertNull("A shorter embed proves nothing", unproven.album(embedded.copy(images = embedded.images.take(2))))
+        }
+        val partial = photos("p0p").savePartly()
+        assertEquals(listOf("photo-1.jpg", "photo-3.jpg"), partial.files())
+        assertTrue(partial.incomplete!!.message.startsWith("2 of 3 items were saved. Missing: item 2. "))
+    }
+
+    @Test fun pausedCookiesExplainAWithheldItemButNotAFailedTransfer() {
+        val reason = "Cookies Vault is paused"
+        assertTrue(reason in collect("vw", cookiesPaused = true).incomplete!!.message)
+        assertFalse(reason in collect("vw").incomplete!!.message)
+        assertFalse(reason in collect("vx", stderr = "ERROR: HTTP Error 503: Service Unavailable", cookiesPaused = true).incomplete!!.message)
+    }
+
+    @Test fun subtitlesStayWithTheirItem() {
+        val directory = write("pvv")
+        for (name in listOf("video-002.en.srt", "video-003.en.vtt", "video-003.en-US.vtt", "video-003.en-GB.vtt")) File(directory, name).writeText("subtitle")
+        File(directory, "video-002.en-GB.srt").createNewFile()
+        val post = collect(requireNotNull(readCarousel(directory)))
+        assertEquals(listOf("photo-1.jpg", "video-002.mp4", "video-002.en.srt", "video-003.mp4", "video-003.en-GB.vtt", "video-003.en-US.vtt"), post.files())
+        assertEquals(listOf(1, 2, 102, 3, 103, 203), post.all().map { it.position })
+        assertEquals(listOf("video-002.en.srt", "video-003.en-GB.vtt", "video-003.en-US.vtt"), post.all().filter { it.subtitle }.map { it.file.name })
+        assertTrue(post.extraOutputs[1].title.startsWith("2/3 · ") && post.extraOutputs[1].title.endsWith("(SRT)"))
+        assertNull(post.incomplete)
+    }
+
+    @Test fun oneSizeLimitCoversTheWholePost() {
+        val directory = write("pvvp")
+        File(directory, "video-002.mp4").writeText("x".repeat(60))
+        File(directory, "video-003.mp4").writeText("x".repeat(50))
+        val limits = mutableListOf<Long>()
+        val post = collect(requireNotNull(readCarousel(directory)), maxBytes = 100, savePhoto = { item, limit ->
+            limits += limit
+            File(directory, "photo-${item.number}.jpg").apply { writeText("x".repeat(30)) }
+        })
+        assertEquals(listOf(40L, 10L), limits)
+        assertEquals(listOf("photo-1.jpg", "video-002.mp4", "photo-4.jpg"), post.files())
+        assertFalse("A file over the limit must not stay in staging", File(directory, "video-003.mp4").exists())
+        assertTrue(post.incomplete!!.message, "Missing: item 3. The media exceeds your file size limit." in post.incomplete!!.message)
+    }
+
+    @Test fun pickerOffersTheWholePostFirstAndKeepsSourcePositions() {
+        fun entries(vararg formats: Int) = JSONArray(formats.map { count ->
+            JSONObject().put("title", "Item").put("formats", JSONArray(List(count) { JSONObject() }))
+        })
+        val choices = wholePostChoices(entries(1, 0, 2), job.url)
+        assertEquals(listOf("Whole post", "Item", "Item"), choices.map { it.title })
+        assertEquals(listOf(null, 1, 3), choices.map { it.position })
+        assertEquals(listOf(1, FIRST_ITEM_ONLY, 3), choices.map { it.index })
+        assertEquals(1, wholePostChoices(entries(1), job.url).size)
     }
 
     @Test fun itemWithoutAnyMetadataStillCountsAsMissing() {
@@ -99,11 +183,11 @@ class CarouselTest {
     }
 
     @Test fun interruptionIsNeverMistakenForAMissingItem() {
-        assertThrows(InterruptedIOException::class.java) { collect("vp", savePhoto = { throw InterruptedIOException() }) }
+        assertThrows(InterruptedIOException::class.java) { collect("vp", savePhoto = { _, _ -> throw InterruptedIOException() }) }
     }
 
     @Test fun photoUsesItsLargestUncroppedImageFromInstagramOnly() {
-        val item = items("pv").first()
+        val item = post("pv").items.first()
         assertEquals(listOf("$CDN/1-full.jpg", "$CDN/1-small.jpg"), item.photoUrls)
     }
 
@@ -121,6 +205,10 @@ class CarouselTest {
         assertEquals("1:", whole.value("--playlist-items"))
         assertTrue("--ignore-no-formats-error" in whole && "--no-abort-on-error" in whole)
         assertEquals("video%(playlist_index&-{:03d}|)s.%(ext)s", File(whole.value("-o")).name)
+
+        val first = nativeDownloadOptions(job.copy(itemIndex = FIRST_ITEM_ONLY), directory)
+        assertEquals("1", first.value("--playlist-items"))
+        assertEquals("video.%(ext)s", File(first.value("-o")).name)
 
         // Snapshots of queued jobs keep their meaning: a chosen later item, audio and every other source stay single.
         for (single in listOf(job.copy(itemIndex = 3), job.copy(audioOnly = true), job.copy(url = "https://www.tiktok.com/@fixture/video/1234567890"))) {
@@ -142,20 +230,25 @@ class CarouselTest {
     private fun DownloadedVideo.all() = listOf(this) + extraOutputs
     private fun DownloadedVideo.files() = all().map { it.file.name }
     private fun photo(item: CarouselItem) = File("photo-${item.number}.jpg")
-    private fun items(kinds: String) = requireNotNull(readCarousel(write(kinds)))
+    private fun post(kinds: String) = requireNotNull(readCarousel(write(kinds)))
 
     private fun collect(
         kinds: String, stdout: String = "", stderr: String = "",
-        savePhoto: (CarouselItem) -> File = ::photo, verify: (File) -> Unit = {},
-    ) = collect(items(kinds), stdout, stderr, savePhoto, verify)
+        savePhoto: (CarouselItem, Long) -> File = { item, _ -> photo(item) }, verify: (File) -> Unit = {},
+        counted: Boolean = true, count: Int = kinds.length, cookiesPaused: Boolean = false,
+    ) = collect(requireNotNull(readCarousel(write(kinds, if (counted) count else 0))), stdout, stderr, savePhoto, verify, cookiesPaused = cookiesPaused)
 
     private fun collect(
-        items: List<CarouselItem>, stdout: String = "", stderr: String = "",
-        savePhoto: (CarouselItem) -> File = ::photo, verify: (File) -> Unit = {},
-    ) = collectCarousel(items, stdout, stderr, savePhoto) { file, _ -> verify(file) }
+        post: SourcePost, stdout: String = "", stderr: String = "",
+        savePhoto: (CarouselItem, Long) -> File = { item, _ -> photo(item) }, verify: (File) -> Unit = {},
+        maxBytes: Long = 1_000_000, cookiesPaused: Boolean = false,
+    ) = collectCarousel(post, stdout, stderr, maxBytes, savePhoto, { file, _ -> verify(file) }, cookiesPaused)
 
-    /** p: photo, v: saved video, x: video whose download failed, n: video without any formats. */
-    private fun write(kinds: String): File {
+    /**
+     * p: photo, v: saved video, x: video whose download failed, n: video without any formats, w: the same without a duration,
+     * u: item of an unknown kind, 0: item that the source left out. A [count] of 0 stands for a source that gave none.
+     */
+    private fun write(kinds: String, count: Int = kinds.length): File {
         val directory = folder.newFolder()
         kinds.forEachIndexed { index, kind ->
             val number = index + 1
@@ -163,10 +256,14 @@ class CarouselTest {
                 JSONObject().put("url", "$host/$number-$name.jpg").put("width", width).put("height", height)
             val info = JSONObject().put("id", "item$number").put("title", "Post by fixture").put("uploader", "Fixture")
                 .put("description", "Fixture caption").put("playlist_id", "Fixture").put("playlist_count", kinds.length)
-                .put("duration", if (kind == 'p') JSONObject.NULL else 2.0)
+                .put("duration", if (kind in "pwu0") JSONObject.NULL else 2.0)
                 .put("formats", JSONArray().apply { if (kind == 'v' || kind == 'x') put(JSONObject().put("format_id", "0")) })
                 .put("thumbnails", JSONArray().put(image("small", 640, 800)).put(image("crop", 1440, 1440))
                     .put(image("full", 1080, 1350)).put(image("foreign", 4000, 5000, "https://media.invalid/v")))
+            if (count > 0) {
+                val name = when (kind) { 'p' -> "photo"; 'u' -> "unknown"; '0' -> "unavailable"; else -> "video" }
+                info.put("snaptok_kind", name).put("snaptok_count", count)
+            }
             File(directory, "video-00$number.info.json").writeText(info.toString())
             if (kind == 'v') File(directory, "video-00$number.mp4").writeText("video")
         }

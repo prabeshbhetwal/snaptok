@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import app.snaptok.data.DownloadJob
+import app.snaptok.security.PublicNetworkGuard
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONException
@@ -12,6 +13,7 @@ import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
@@ -124,9 +126,10 @@ object PhotoMetadata {
 /** Public post metadata only. No account, cookies, third-party API or profile scraping. */
 class PhotoDownloader internal constructor(
     private val context: Context,
+    private val resolver: (String) -> Array<InetAddress>,
     private val openConnection: (URL) -> HttpURLConnection
 ) {
-    constructor(context: Context) : this(context, { it.openConnection() as HttpURLConnection })
+    constructor(context: Context) : this(context, InetAddress::getAllByName, { it.openConnection() as HttpURLConnection })
 
     suspend fun downloadIfPhoto(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo? =
         downloadTikTokPost(job, directory, null, progress)
@@ -331,6 +334,8 @@ class PhotoDownloader internal constructor(
             if (!valid) throw PhotoPostException("The source redirected outside its supported media hosts.")
             // A validated canonical post location identifies the post without another GET to its landing page.
             if (hop > 0) onRedirect(uri)?.let { return it }
+            // A supported host name can still resolve to a local address, on every hop.
+            PublicNetworkGuard.requirePublicHost(host, resolver)
             val c = openConnection(URL(value))
             c.connectTimeout = 15000; c.readTimeout = 20000; c.instanceFollowRedirects = false
             val userAgent = if (source == PhotoSource.INSTAGRAM) "Mozilla/5.0" else PHOTO_BROWSER_USER_AGENT

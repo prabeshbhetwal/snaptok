@@ -1,5 +1,6 @@
 package app.snaptok.download
 
+import app.snaptok.security.PublicNetworkGuard
 import org.json.JSONException
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -37,6 +38,7 @@ internal object InstagramPhotoPost {
     }
 
     private suspend fun readEmbed(address: String): String? = photoIo {
+        PublicNetworkGuard.requirePublicUrl(address)
         val connection = URL(address).openConnection() as HttpURLConnection
         try {
             connection.connectTimeout = 8000
@@ -64,7 +66,7 @@ internal object InstagramPhotoPost {
         } finally { connection.disconnect() }
     }
 
-    private fun shortcode(url: String): String? = runCatching {
+    internal fun shortcode(url: String): String? = runCatching {
         val uri = URI(url)
         if (uri.scheme != "https" || uri.host != "www.instagram.com" || uri.port != -1 ||
             uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null) return@runCatching null

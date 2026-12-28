@@ -235,6 +235,41 @@ class DownloadWorkerTest {
         assertTrue(gallery.removed.isEmpty())
         assertEquals("Its files stay tracked", 0, db.downloads().removeFinished(job.id))
     }
+    @Test fun incompleteResaveKeepsTheEarlierFilesAndNamesItemsByTheirPlace() = runBlocking {
+        val earlier = MediaOutput("content://media/external/video/media/old", "video/mp4", "Earlier save")
+        db.downloads().outputs(job.id, encodeOutputs(listOf(earlier)))
+        val names = mutableListOf<String>()
+        val gallery = object : VideoPublisher {
+            var failAt = 0
+            val removed = mutableListOf<String>()
+            override suspend fun publish(job: DownloadJob, video: DownloadedVideo): String {
+                names += job.id
+                if (names.size == failAt) throw PhotoPostException("Not saved")
+                return "content://fixture/${job.id}"
+            }
+            override suspend fun remove(uri: String) { removed += uri }
+        }
+        val partial = object : DownloadEngine {
+            override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit) =
+                DownloadedVideo(File(directory, "two.mp4"), "Post", position = 2,
+                    extraOutputs = listOf(DownloadedVideo(File(directory, "four.jpg"), "4/4 · Post", photo = true, position = 4)),
+                    incomplete = IncompletePost("2 of 4 items were saved.", PhotoPostException("Not provided")))
+        }
+        worker().execute(db.downloads(), partial, gallery, false)
+        val failed = db.downloads().get(job.id)!!
+        assertEquals(JobStatus.FAILED, failed.status)
+        assertEquals(listOf("${job.id}-002", "${job.id}-004"), names)
+        assertEquals(listOf(earlier.uri) + names.map { "content://fixture/$it" }, failed.outputs().map { it.uri })
+        assertTrue(gallery.removed.isEmpty())
+
+        // A failure half-way takes back only the new file.
+        db.downloads().outputs(job.id, encodeOutputs(listOf(earlier)))
+        db.downloads().reset(job.id)
+        gallery.failAt = names.size + 2
+        worker().execute(db.downloads(), partial, gallery, false)
+        assertEquals(listOf("content://fixture/${job.id}-002"), gallery.removed)
+        assertEquals(listOf(earlier), db.downloads().get(job.id)!!.outputs())
+    }
     @Test fun incompletePostTriesAgainBeforeItSavesOnlySomeItems() = runBlocking {
         val gallery = CountingPublisher()
         val interrupted = incompleteEngine(IOException("Connection reset"))

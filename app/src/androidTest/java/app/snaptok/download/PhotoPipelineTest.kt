@@ -14,6 +14,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.util.UUID
@@ -68,7 +69,7 @@ class PhotoPipelineTest {
         val red = "$CDN/red.png"
         val blue = "$CDN/blue.png"
         val requests = mutableListOf<String>()
-        val downloader = PhotoDownloader(context) { url ->
+        val downloader = PhotoDownloader(context, publicHost) { url ->
             requests += url.toString()
             when (url.toString()) {
                 PAGE -> Response(url, 200, meta(listOf(listOf(truncated, red), listOf(blue))))
@@ -105,7 +106,7 @@ class PhotoPipelineTest {
         try {
             for (mode in listOf("images", "slideshow", "both")) {
                 val requests = mutableListOf<String>()
-                val downloader = PhotoDownloader(context) { url ->
+                val downloader = PhotoDownloader(context, publicHost) { url ->
                     requests += url.toString()
                     val body = when (url.toString()) {
                         PAGE -> page
@@ -154,7 +155,7 @@ class PhotoPipelineTest {
         try {
             for (status in listOf(403, 408, 429, 500, 502, 503, 504)) {
                 requests.clear()
-                val downloader = PhotoDownloader(context) { url -> requests += url.toString(); Response(url, status) }
+                val downloader = PhotoDownloader(context, publicHost) { url -> requests += url.toString(); Response(url, status) }
                 val error = requireNotNull(runCatching { downloader.downloadIfPhoto(job, root) {} }.exceptionOrNull())
                 assertEquals(listOf(PAGE), requests)
                 assertEquals(status, (error as PhotoHttpException).status)
@@ -164,7 +165,7 @@ class PhotoPipelineTest {
             val shortened = job.copy(url = short)
             for (status in listOf(403, 429)) {
                 requests.clear()
-                val downloader = PhotoDownloader(context) { url ->
+                val downloader = PhotoDownloader(context, publicHost) { url ->
                     requests += url.toString()
                     when (url.toString()) {
                         short -> Response(url, 302, location = "$POST?tracking=1")
@@ -179,7 +180,7 @@ class PhotoPipelineTest {
             for (location in listOf(PAGE, POST.replace("www.tiktok.com", "www.tiktok.com.evil.test"),
                 POST.replace("www.tiktok.com", "www.tiktok.com:443"), POST.replace("https://", "https://fixture@"))) {
                 requests.clear()
-                val downloader = PhotoDownloader(context) { url ->
+                val downloader = PhotoDownloader(context, publicHost) { url ->
                     requests += url.toString()
                     check(url.toString() == short)
                     Response(url, 302, location = location)
@@ -190,7 +191,7 @@ class PhotoPipelineTest {
             val photo = png(Color.GREEN)
             for (status in listOf(404, 503, null)) {
                 requests.clear()
-                val downloader = PhotoDownloader(context) { url ->
+                val downloader = PhotoDownloader(context, publicHost) { url ->
                     requests += url.toString()
                     when (url.toString()) {
                         PAGE -> Response(url, 200, meta(listOf(listOf(image)), music))
@@ -254,6 +255,8 @@ class PhotoPipelineTest {
     }
 
     private companion object {
+        /** Fixture hosts are never contacted, so their names must not need a real DNS server either. */
+        val publicHost = { _: String -> arrayOf(InetAddress.getByAddress(byteArrayOf(8, 8, 8, 8))) }
         const val POST = "https://www.tiktok.com/@fixture/photo/1234567890"
         const val PAGE = "https://www.tiktok.com/@fixture/video/1234567890"
         const val EMBED = "https://www.tiktok.com/embed/v2/1234567890"

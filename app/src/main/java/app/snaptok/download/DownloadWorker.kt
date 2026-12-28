@@ -125,7 +125,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     val sharedUris = dao.savedOutputRefsExcept(jobId)
                         .flatMap { it.outputs().map { output -> output.uri } }
                         .toSet()
-                    val published = job.outputs().filter { it.uri !in sharedUris }.toMutableList()
+                    // An incomplete post must not cost the files of an earlier save, so they stay on record beside the new ones.
+                    val earlier = if (video.incomplete != null) job.outputs() else emptyList()
+                    val published = (job.outputs() - earlier.toSet()).filter { it.uri !in sharedUris }.toMutableList()
                     try {
                         // Retry tracked partial outputs without deleting an existing Saved alias.
                         published.toList().forEach { output ->
@@ -161,13 +163,13 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                                 }
                         }
                         val outputs = duplicate?.outputs() ?: assets.mapIndexed { index, asset ->
-                            val target = if (assets.size == 1 && !asset.photo) job else job.copy(
-                                id = "${job.id}-${(index + 1).toString().padStart(3, '0')}"
+                            val target = if (assets.size == 1 && !asset.photo && asset.position == null) job else job.copy(
+                                id = "${job.id}-${(asset.position ?: (index + 1)).toString().padStart(3, '0')}"
                             )
                             MediaOutput(publisher.publish(target, asset), asset.mimeType, asset.title).also { output ->
-                                if (output.uri !in sharedUris) {
+                                if (output.uri !in sharedUris && earlier.none { it.uri == output.uri }) {
                                     published += output
-                                    dao.outputs(jobId, encodeOutputs(published))
+                                    dao.outputs(jobId, encodeOutputs(earlier + published))
                                 }
                             }
                         }
@@ -199,7 +201,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                                 if (cleanup !== error) error.addSuppressed(cleanup)
                             }
                         }
-                        dao.outputs(jobId, encodeOutputs(published))
+                        dao.outputs(jobId, encodeOutputs(earlier + published))
                         if (published.isNotEmpty()) throw PublicationCleanupException(error)
                         throw error
                     }

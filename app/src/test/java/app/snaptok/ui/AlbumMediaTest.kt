@@ -1,0 +1,35 @@
+package app.snaptok.ui
+
+import app.snaptok.data.MediaOutput
+import org.junit.Assert.*
+import org.junit.Test
+
+class AlbumMediaTest {
+    private fun photo(name: String) = MediaOutput(name, "image/jpeg", name)
+    private fun video(name: String, type: String = "video/mp4") = MediaOutput(name, type, name)
+
+    @Test fun mixedPostShowsEveryItemInOrderAndHasNoSlideshow() {
+        val outputs = listOf(video("3 items · Post"), photo("2/3 · Post"), video("3/3 · Post", "video/webm"))
+        assertEquals(outputs, AlbumMedia(outputs).pages)
+        assertNull(AlbumMedia(outputs).slideshow)
+        val oneVideo = listOf(video("2 items · Post"), photo("2/2 · Post"))
+        assertEquals(oneVideo, AlbumMedia(oneVideo).pages)
+        assertNull("A video of the post is not a slideshow", AlbumMedia(oneVideo).slideshow)
+    }
+
+    @Test fun postOfVideosOpensAsAnAlbumAndIgnoresSubtitles() {
+        val videos = listOf(video("2 items · Post"), video("2/2 · Post"))
+        val album = AlbumMedia(videos + MediaOutput("subtitle", "application/x-subrip", "2/2 · Post (SRT)"))
+        assertTrue(album.isAlbum)
+        assertEquals(videos, album.pages)
+        assertFalse(AlbumMedia(listOf(video("Clip"), MediaOutput("subtitle", "text/vtt", "Clip (VTT)"))).isAlbum)
+    }
+
+    @Test fun slideshowOfAPhotoPostStaysApartFromItsPhotos() {
+        val photos = listOf(photo("1/2 · Post"), photo("2/2 · Post"))
+        val album = AlbumMedia(listOf(video("2 photos · Slideshow · Post")) + photos)
+        assertEquals("2 photos · Slideshow · Post", album.slideshow?.label)
+        assertEquals(photos, album.pages)
+        assertTrue(AlbumMedia(photos.take(1)).isAlbum)
+    }
+}

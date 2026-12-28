@@ -399,20 +399,20 @@ fun SaveScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
-                            TextButton(onClick = { selected = result.items.map { it.index }.toSet() }, enabled = !busy) { Text("Select all") }
+                            TextButton(onClick = { selected = result.selectAll() }, enabled = !busy) { Text("Select all") }
                             TextButton(onClick = { selected = emptySet() }, enabled = !busy) { Text("Clear") }
                         }
                         result.items.forEach { item ->
                             Row(
                                 Modifier.fillMaxWidth().heightIn(min = SnapTokLayout.TouchTarget)
                                     .toggleable(item.index in selected, enabled = !busy, role = Role.Checkbox) {
-                                        selected = if (it) selected + item.index else selected - item.index
+                                        selected = result.select(selected, item.index, it)
                                     },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Checkbox(checked = item.index in selected, onCheckedChange = null, enabled = !busy)
                                 Spacer(Modifier.width(SnapTokLayout.ItemGap))
-                                Text("${item.index}. ${item.title}", style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(item.position?.let { "$it. ${item.title}" } ?: item.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }

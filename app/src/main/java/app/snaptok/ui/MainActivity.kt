@@ -243,7 +243,7 @@ private fun SnapTokScreen(
     }
 
     player?.let {
-        if (it.outputs().any { output -> output.mimeType.startsWith("image/") }) {
+        if (AlbumMedia(it.outputs()).isAlbum) {
             PhotoAlbumScreen(it, model::closePlayer)
         } else {
             PlayerScreen(it, model::closePlayer)

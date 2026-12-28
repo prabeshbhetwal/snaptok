@@ -1,6 +1,7 @@
 package app.snaptok.data
 
 import android.content.Context
+import androidx.core.content.edit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,7 +13,9 @@ const val DEFAULT_DESTINATION = "Gallery · Movies/SnapTok"
 val DOWNLOAD_PLATFORMS = listOf("TikTok", "X", "Instagram", "YouTube", "Facebook", "Reddit", "Twitch", "Other HTTPS")
 val DOWNLOAD_SIZE_LIMITS = listOf(50, 100, 250, 500, 1024, 2048, 4096)
 val PLAYLIST_CAPS = listOf(25, 50, 100)
-val VIDEO_CONTAINERS = listOf("mp4", "mkv")
+val VIDEO_CONTAINERS = listOf("auto", "mp4", "mkv")
+/** Chooses item 1 on its own. An item index of 1 is the default of every job, and saves an Instagram post whole. */
+const val FIRST_ITEM_ONLY = 0
 val AUDIO_FORMATS = listOf("m4a", "original")
 
 data class PlatformPreset(val qualityHeight: Int, val destinationTreeUri: String?, val destinationLabel: String)
@@ -67,6 +70,12 @@ data class DownloadSettings(
 
 class DownloadPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("download-settings", Context.MODE_PRIVATE)
+    init {
+        // Only a new install starts with the best quality. Someone who already used SnapTok keeps getting MP4.
+        if (prefs.all.isEmpty() && !context.getDatabasePath(DOWNLOAD_DATABASE).exists()) {
+            prefs.edit { putString("container", "auto") }
+        }
+    }
     private val lock = Mutex()
     private val mutable = MutableStateFlow(
         DownloadSettings(

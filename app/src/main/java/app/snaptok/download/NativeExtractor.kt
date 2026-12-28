@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Build
 import android.os.Process
 import app.snaptok.BuildConfig
+import app.snaptok.R
+import app.snaptok.data.DownloadJob
 import app.snaptok.security.PublicNetworkGuard
 import java.io.File
 import java.io.IOException
@@ -20,6 +22,7 @@ internal class NativeExtractor(private val context: Context) {
     private val nativeDirectory by lazy { File(context.applicationInfo.nativeLibraryDir) }
     private val extractor = File(context.noBackupFilesDir, "snaptok-extractor/ytdlp")
     private val runtimeDirectory = File(context.noBackupFilesDir, "snaptok-runtime-${BuildConfig.VERSION_CODE}")
+    private val pluginDirectory = File(runtimeDirectory, "snaptok-plugins")
     private val python by lazy { File(nativeDirectory, "libsnaptok_python.so") }
     private val quickjs by lazy { File(nativeDirectory, "libqjs.so") }
     private val ffmpeg by lazy { File(nativeDirectory, "libffmpeg.so") }
@@ -38,10 +41,26 @@ internal class NativeExtractor(private val context: Context) {
             val installed = version()
             val candidate = EngineRelease().downloadIfNewer(installed, staged) ?: return installed
             if (run(staged, listOf("--version")).trim() != candidate) throw IOException("The verified engine could not start.")
+            if (!acceptsPlugins(staged)) throw IOException("The new engine does not work with this version of SnapTok.")
             Files.move(staged.toPath(), extractor.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             return candidate
         } finally {
             staged.delete()
+        }
+    }
+
+    /** Every video download uses SnapTok's plugins, so an engine that cannot run them must not be installed. */
+    internal fun acceptsPlugins(payload: File = extractor): Boolean {
+        prepare()
+        val sample = File.createTempFile("engine-check-", ".json", context.cacheDir)
+        try {
+            sample.writeText("""{"id":"check","title":"check","extractor":"generic","extractor_key":"Generic","formats":[
+                {"format_id":"check","url":"https://media.invalid/v.mp4","ext":"mp4","vcodec":"avc1","acodec":"aac"}]}""")
+            val options = nativeDownloadOptions(DownloadJob("check", "check"), context.cacheDir) +
+                listOf("--simulate", "--print", "format_id", "--load-info-json", sample.absolutePath)
+            return run(payload, options).trim() == "check"
+        } finally {
+            sample.delete()
         }
     }
 
@@ -56,6 +75,7 @@ internal class NativeExtractor(private val context: Context) {
             if (!runtimeDirectory.isDirectory) installRuntime()
             pruneStaleRuntimes()
             ensurePythonNetworkGuard()
+            installPlugins()
             BundledExtractor.install(context, extractor)
             runtimeReady = true
         }
@@ -100,6 +120,23 @@ internal class NativeExtractor(private val context: Context) {
         val existing = if (guardFile.isFile) runCatching { guardFile.readText() }.getOrNull() else null
         if (existing != null && PublicNetworkGuard.PYTHON_GUARD_VERSION in existing) return
         installPythonNetworkGuard(runtimeDirectory)
+    }
+
+    private fun installPlugins() {
+        for ((resource, path) in plugins) {
+            val target = File(pluginDirectory, "snaptok/yt_dlp_plugins/$path")
+            val content = context.resources.openRawResource(resource).use { it.readBytes() }
+            if (target.isFile && target.readBytes().contentEquals(content)) continue
+            val folder = requireNotNull(target.parentFile)
+            check(folder.isDirectory || folder.mkdirs()) { "Could not create the plugin directory" }
+            val staged = File.createTempFile("plugin-", ".tmp", folder)
+            try {
+                staged.writeBytes(content)
+                Files.move(staged.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                staged.delete()
+            }
+        }
     }
 
     private fun installPythonNetworkGuard(root: File) {
@@ -231,7 +268,7 @@ internal class NativeExtractor(private val context: Context) {
     private fun run(payload: File, arguments: List<String>, progress: (Int) -> Unit = {}): String {
         val command = listOf(
             python.absolutePath, payload.absolutePath,
-            "--ignore-config", "--no-plugin-dirs", "--no-allow-unplayable-formats", "--no-cache-dir", "--no-color",
+            "--ignore-config", "--no-plugin-dirs", "--plugin-dirs", pluginDirectory.absolutePath, "--no-allow-unplayable-formats", "--no-cache-dir", "--no-color",
             "--ffmpeg-location", ffmpeg.absolutePath, "--js-runtimes", "quickjs:${quickjs.absolutePath}",
         ) + arguments
         val caBundlePath = File(runtimeDirectory, "android-ca.pem").absolutePath
@@ -323,6 +360,10 @@ internal class NativeExtractor(private val context: Context) {
         const val MAX_RUNTIME_ENTRIES = 16_000
         const val MAX_LOG_CHARS = 8 * 1024 * 1024L
         const val MAX_STDERR_CHARS = 256 * 1024L
+        val plugins = mapOf(
+            R.raw.snaptok_instagram to "extractor/snaptok_instagram.py",
+            R.raw.snaptok_plan to "postprocessor/snaptok_plan.py",
+        )
         val bit64Abis = setOf("arm64-v8a", "x86_64")
         val invalidPathSegments = setOf("", ".", "..")
         val certificateName = Regex("[a-f0-9]{8}\\.[0-9]+")

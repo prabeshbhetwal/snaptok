@@ -3,6 +3,7 @@ package app.snaptok.download
 import android.app.Application
 import app.snaptok.core.VideoLink
 import app.snaptok.data.DownloadJob
+import app.snaptok.security.PublicNetworkBlockedException
 import app.snaptok.data.DownloadOptions
 import app.snaptok.data.downloadRequestKey
 import org.json.JSONArray
@@ -17,6 +18,7 @@ import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.URL
 
 @RunWith(RobolectricTestRunner::class)
@@ -50,7 +52,7 @@ class PhotoMetadataTest {
     @Test fun cutOffPageIsRetryableWithoutAnEmbedOrMediaRequest() {
         val requested = mutableListOf<String>()
         val context = RuntimeEnvironment.getApplication()
-        val downloader = PhotoDownloader(context) { url ->
+        val downloader = PhotoDownloader(context, publicHost) { url ->
             requested += url.toString()
             // Even a parseable body is incomplete when the provider advertised additional bytes.
             response(url, html(), missing = 20)
@@ -69,7 +71,7 @@ class PhotoMetadataTest {
         val embed = """<script id="__FRONTITY_CONNECT_STATE__">{"source":{"data":{"/embed/v2/123456789":{"videoData":{
             "itemInfos":{"id":"123456789"},"imagePostInfo":{"displayImages":[{"urlList":["https://p16.tiktokcdn.com/first.jpg"]}]}
             }}}}}</script>"""
-        val downloader = PhotoDownloader(context) { url ->
+        val downloader = PhotoDownloader(context, publicHost) { url ->
             requested += url.toString()
             response(url, if (url.toString() == PAGE) partial else embed)
         }
@@ -85,12 +87,37 @@ class PhotoMetadataTest {
         for (body in listOf(html().replace("\"itemInfo\":", "\"statusCode\":10216,\"itemInfo\":"),
             html().replace("\"desc\":", "\"privateItem\":true,\"desc\":"))) {
             val requested = mutableListOf<String>()
-            val downloader = PhotoDownloader(context) { url -> requested += url.toString(); response(url, body) }
+            val downloader = PhotoDownloader(context, publicHost) { url -> requested += url.toString(); response(url, body) }
             val error = assertThrows(PhotoPostException::class.java) {
                 runBlocking { downloader.downloadIfPhoto(DownloadJob("photos", POST), context.cacheDir) {} }
             }
             assertFalse(app.snaptok.core.FailurePolicy.classify(error).retryable)
             assertEquals(listOf(PAGE), requested)
+        }
+    }
+
+    @Test fun everyHopMustResolveToAPublicAddress() {
+        val context = RuntimeEnvironment.getApplication()
+        val local = InetAddress.getByAddress(byteArrayOf(10, 0, 0, 1))
+        val album = html(JSONArray().put(image("first")))
+        // The page itself, a photo, and the target of a redirect.
+        for ((blocked, allowed) in listOf("www.tiktok.com" to emptyList<String>(), "p16.tiktokcdn.com" to listOf(PAGE), "m.tiktok.com" to listOf(PAGE))) {
+            val requested = mutableListOf<String>()
+            val downloader = PhotoDownloader(context, { host -> if (host == blocked) arrayOf(local) else publicHost(host) }) { url ->
+                requested += url.toString()
+                if (blocked == "m.tiktok.com") object : HttpURLConnection(url) {
+                    override fun getResponseCode() = 302
+                    override fun getHeaderField(name: String?) = "https://m.tiktok.com/@creator/video/123456789"
+                    override fun connect() {}
+                    override fun disconnect() {}
+                    override fun usingProxy() = false
+                } else response(url, album)
+            }
+            val folder = java.io.File(context.cacheDir, "guard").apply { mkdirs() }
+            assertThrows(blocked, PublicNetworkBlockedException::class.java) {
+                runBlocking { downloader.downloadIfPhoto(DownloadJob("photos", POST), folder) {} }
+            }
+            assertEquals("Nothing was requested from $blocked", allowed, requested)
         }
     }
 
@@ -118,6 +145,7 @@ class PhotoMetadataTest {
     }
 
     private companion object {
+        val publicHost = { _: String -> arrayOf(InetAddress.getByAddress(byteArrayOf(8, 8, 8, 8))) }
         const val POST = "https://www.tiktok.com/@creator/photo/123456789"
         const val PAGE = "https://www.tiktok.com/@creator/video/123456789"
     }

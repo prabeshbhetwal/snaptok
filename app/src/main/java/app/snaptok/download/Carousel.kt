@@ -17,15 +17,35 @@ internal fun savesWholePost(job: DownloadJob) =
 /** Some items of a post could not be saved. [cause] decides whether another attempt could still get them. */
 class IncompletePost(val message: String, val cause: Exception)
 
-/** The native engine lists photos but cannot save them, so a post without videos takes the photo album route. */
-internal class PhotoOnlyPostException(val post: PhotoPost) : IOException("This post contains only photos.")
+/**
+ * No item is known to be a video, so the photo album route may save this post as a real album.
+ * [post] is set only when the source confirmed that every one of its [count] items is a photo.
+ */
+internal class PhotoOnlyPostException(val count: Int, val post: PhotoPost?, val savePartly: () -> DownloadedVideo) :
+    IOException("This post contains only photos.") {
+    /** The public embed confirms on its own that it lists only photos, but it must not be shorter than the post. */
+    fun album(embedded: PhotoPost?): PhotoPost? = embedded?.takeIf { it.images.size >= count } ?: post
+}
+
+/** The items of a post. [counted] is false when the source did not say how many there are. */
+internal class SourcePost(val items: List<CarouselItem>, val counted: Boolean)
 
 /** One entry of a post, numbered from 1 in the order of the source. */
-internal class CarouselItem(val number: Int, val metadata: JSONObject?, val media: File?) {
+internal class CarouselItem(val number: Int, val metadata: JSONObject?, val media: File?, val subtitles: List<File> = emptyList()) {
+    /** What the source called this item. The snaptok_instagram plugin records it. */
+    private val kind = metadata?.opt("snaptok_kind") as? String
     private val hasFormats = (metadata?.optJSONArray("formats")?.length() ?: 0) > 0
-    /** A video that the source withheld still has a duration. Its cover must not pass for a photo. */
-    val isPhoto = metadata != null && media == null && !hasFormats && metadata.isNull("duration")
-    val withheld = metadata != null && media == null && !hasFormats && !isPhoto
+    val isVideo = media != null || hasFormats || kind == "video" || metadata?.isNull("duration") == false
+    /** A withheld video also has a cover and no formats, so only the source can say that an item is a photo. */
+    val isPhoto = kind == "photo" && !isVideo
+
+    /** Why the source gave nothing to download, or null when it did. */
+    val withheld = when {
+        metadata == null || media != null || hasFormats || isPhoto -> null
+        isVideo -> "Instagram did not provide this video."
+        kind == "unavailable" -> "Instagram did not provide this item."
+        else -> "Instagram did not say whether this item is a photo or a video."
+    }
 
     /** Largest first. Instagram mixes square crops into the sizes of a photo that is not square. */
     val photoUrls: List<String> by lazy {
@@ -53,90 +73,138 @@ internal class CarouselItem(val number: Int, val metadata: JSONObject?, val medi
 }
 
 private val itemInfo = Regex("video-([0-9]{3,})\\.info\\.json")
+private val itemSubtitle = Regex("video-([0-9]{3,})\\..+\\.(?:srt|vtt)")
 private val itemStart = Regex("(?m)^\\[download] Downloading item ([0-9]+) of [0-9]+\\s*$")
 
 /** Reads the numbered files of a native post download, or null when the source returned a single video. */
-internal fun readCarousel(directory: File): List<CarouselItem>? {
-    val metadata = directory.listFiles().orEmpty().mapNotNull { file ->
-        val number = itemInfo.matchEntire(file.name)?.groupValues?.get(1)?.toIntOrNull() ?: return@mapNotNull null
+internal fun readCarousel(directory: File): SourcePost? {
+    val files = directory.listFiles().orEmpty()
+    fun number(name: Regex, file: File) = name.matchEntire(file.name)?.groupValues?.get(1)?.toIntOrNull()
+    val metadata = files.mapNotNull { file ->
+        val number = number(itemInfo, file) ?: return@mapNotNull null
         runCatching { JSONObject(file.readText()) }.getOrNull()?.let { number to it }
     }.toMap()
     if (metadata.isEmpty()) return null
-    val count = maxOf(metadata.keys.max(), metadata.values.maxOf { it.optInt("playlist_count") })
-    return (1..count).map { number ->
+    // yt-dlp counts only the items it could read. The plugin records how many the source has.
+    val declared = metadata.values.maxOf { it.optInt("snaptok_count") }
+    val count = maxOf(metadata.keys.max(), declared, metadata.values.maxOf { it.optInt("playlist_count") })
+    val items = (1..count).map { number ->
         val name = "video-${number.toString().padStart(3, '0')}"
-        CarouselItem(number, metadata[number], listOf("mp4", "webm", "mkv").map { File(directory, "$name.$it") }.firstOrNull(File::isFile))
+        CarouselItem(
+            number,
+            metadata[number],
+            listOf("mp4", "webm", "mkv").map { File(directory, "$name.$it") }.firstOrNull(File::isFile),
+            files.filter { number(itemSubtitle, it) == number && it.length() > 0 }.sortedBy { it.name }.take(2),
+        )
     }
+    return SourcePost(items, counted = declared > 0)
 }
 
 /**
  * Collects every item in order. Photos are fetched here because the native engine saves only videos.
  * A missing item is reported through [DownloadedVideo.incomplete] and never dropped silently.
+ *
+ * [maxBytes] covers the whole post. [cookiesPaused] tells the user why the source may have withheld an item.
  */
 internal fun collectCarousel(
-    items: List<CarouselItem>,
+    post: SourcePost,
     stdout: String,
     stderr: String,
-    savePhoto: (CarouselItem) -> File,
+    maxBytes: Long,
+    savePhoto: (item: CarouselItem, limit: Long) -> File,
     verifyVideo: (File, JSONObject?) -> Unit,
+    cookiesPaused: Boolean = false,
 ): DownloadedVideo {
+    val items = post.items
     val details = items.firstNotNullOf { it.metadata }
     fun text(key: String, limit: Int) = (details.opt(key) as? String).orEmpty().take(limit)
     val title = text("title", 160).ifBlank { "Instagram post" }
     val creator = text("uploader", 200)
     val caption = text("description", 4000)
     val id = text("playlist_id", 200)
-    if (items.all { it.isPhoto }) {
-        throw PhotoOnlyPostException(PhotoPost(id, caption.take(100).ifBlank { title }, creator, caption, items.map { it.photoUrls }))
+    val sourceId = if (id.isBlank()) "" else "Instagram:$id"
+
+    fun collect(): DownloadedVideo {
+        val saved = mutableListOf<DownloadedVideo>()
+        val subtitles = mutableMapOf<Int, List<DownloadedVideo>>()
+        val missing = mutableListOf<Pair<CarouselItem, Exception>>()
+        // The videos are staged already, so they count first and the photos share what is left.
+        var left = maxBytes
+        val oversized = items.filter { item ->
+            val bytes = item.media?.length() ?: 0
+            (bytes > left).also { tooLarge -> if (tooLarge) item.media?.delete() else left -= bytes }
+        }
+        for (item in items) {
+            try {
+                val file = when {
+                    item in oversized -> error("Video exceeds the selected file size limit")
+                    item.media != null -> item.media.also { verifyVideo(it, item.metadata) }
+                    item.isPhoto -> savePhoto(item, left).also { left -= it.length() }
+                    else -> throw missingVideo(item, stdout, stderr, cookiesPaused)
+                }
+                val output = DownloadedVideo(
+                    file = file,
+                    title = "${item.number}/${items.size} · $title",
+                    creator = creator,
+                    caption = caption,
+                    sourceId = sourceId,
+                    photo = item.isPhoto,
+                    verified = !item.isPhoto,
+                    position = item.number,
+                )
+                saved += output
+                subtitles[item.number] = item.subtitles.mapIndexed { index, subtitle ->
+                    output.copy(
+                        file = subtitle,
+                        title = "${output.title} (${subtitle.extension.uppercase()})",
+                        subtitle = true,
+                        verified = false,
+                        // Item 3 has its subtitles at 103 and 203, so their names stay apart and never shift.
+                        position = (index + 1) * 100 + item.number,
+                    )
+                }
+            } catch (error: IOException) {
+                if (error is InterruptedIOException && error !is SocketTimeoutException) throw error
+                missing += item to error
+            } catch (error: IllegalStateException) {
+                missing += item to error
+            }
+        }
+        val failures = missing.map { (_, error) -> error to FailurePolicy.classify(error) }
+        val cause = (failures.firstOrNull { it.second.retryable } ?: failures.firstOrNull())?.first
+        if (saved.isEmpty()) throw checkNotNull(cause)
+        val uncounted = if (post.counted) "" else "Instagram did not say how many items this post has. Open the original post to check."
+        val incomplete = if (cause != null) {
+            val numbers = missing.joinToString { (item, _) -> item.number.toString() }
+            IncompletePost(
+                "${saved.size} of ${items.size} items were saved. Missing: ${if (missing.size == 1) "item" else "items"} $numbers. " +
+                    (failures.map { it.second.message } + uncounted).filter(String::isNotEmpty).distinct().joinToString(" "),
+                cause,
+            )
+        } else if (!post.counted) {
+            IncompletePost("${if (saved.size == 1) "1 item was" else "${saved.size} items were"} saved. $uncounted", PhotoPostException(uncounted))
+        } else null
+        val outputs = saved.flatMap { listOf(it) + subtitles[it.position].orEmpty() }
+        return outputs.first().copy(title = "${items.size} items · $title", extraOutputs = outputs.drop(1), incomplete = incomplete)
     }
 
-    val saved = mutableListOf<DownloadedVideo>()
-    val missing = mutableListOf<Pair<CarouselItem, Exception>>()
-    for (item in items) {
-        try {
-            val file = when {
-                item.media != null -> item.media.also { verifyVideo(it, item.metadata) }
-                item.isPhoto -> savePhoto(item)
-                else -> throw missingVideo(item, stdout, stderr)
-            }
-            saved += DownloadedVideo(
-                file = file,
-                title = "${item.number}/${items.size} · $title",
-                creator = creator,
-                caption = caption,
-                sourceId = if (id.isBlank()) "" else "Instagram:$id",
-                photo = item.isPhoto,
-                verified = !item.isPhoto,
-            )
-        } catch (error: IOException) {
-            if (error is InterruptedIOException && error !is SocketTimeoutException) throw error
-            missing += item to error
-        } catch (error: IllegalStateException) {
-            missing += item to error
-        }
-    }
-    val failures = missing.map { (_, error) -> error to FailurePolicy.classify(error) }
-    val cause = (failures.firstOrNull { it.second.retryable } ?: failures.firstOrNull())?.first
-    if (saved.isEmpty()) throw checkNotNull(cause)
-    val incomplete = cause?.let {
-        val numbers = missing.joinToString { (item, _) -> item.number.toString() }
-        IncompletePost(
-            "${saved.size} of ${items.size} items were saved. Missing: ${if (missing.size == 1) "item" else "items"} $numbers. " +
-                failures.map { failure -> failure.second.message }.distinct().joinToString(" "),
-            it,
-        )
-    }
-    return saved.first().copy(title = "${items.size} items · $title", extraOutputs = saved.drop(1), incomplete = incomplete)
+    if (items.any { it.isVideo }) return collect()
+    val confirmed = post.counted && items.all { it.isPhoto && it.photoUrls.isNotEmpty() }
+    val album = if (confirmed) PhotoPost(id, caption.take(100).ifBlank { title }, creator, caption, items.map { it.photoUrls }) else null
+    throw PhotoOnlyPostException(items.size, album, ::collect)
 }
 
-private fun missingVideo(item: CarouselItem, stdout: String, stderr: String): Exception {
+private const val COOKIES_PAUSED =
+    "Cookies Vault is paused, so this download ran without your sign-in cookies. Turn on Use cookies with downloads, then retry."
+
+private fun missingVideo(item: CarouselItem, stdout: String, stderr: String, cookiesPaused: Boolean): Exception {
     val starts = itemStart.findAll(stdout).toList()
     val start = starts.indexOfFirst { it.groupValues[1].toIntOrNull() == item.number }
     if (start >= 0) {
         val end = starts.getOrNull(start + 1)?.range?.first ?: stdout.length
         DownloadDiagnostics.skipReason(stdout.substring(starts[start].range.last + 1, end))?.let { return IllegalStateException(it) }
     }
-    if (item.withheld) return PhotoPostException("Instagram did not provide this video.")
+    item.withheld?.let { return PhotoPostException(if (cookiesPaused) "$it $COOKIES_PAUSED" else it) }
     // Every photo also produces a "no formats" error. Only the remaining errors can explain a missing video.
     val errors = stderr.lineSequence()
         .filter { it.trimStart().startsWith("ERROR:", ignoreCase = true) && "No video formats found!" !in it }

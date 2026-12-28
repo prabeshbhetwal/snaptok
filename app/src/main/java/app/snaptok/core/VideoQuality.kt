@@ -3,43 +3,20 @@ package app.snaptok.core
 /** Use the shorter edge so portrait 1080×1920 videos are labelled 1080p. */
 object VideoQuality {
     val defaults = listOf(0, 2160, 1440, 1080, 720, 480, 360, 240)
-    /**
-     * Lower bounds for the shorter edge, largest first. Each is a fifth below the last, while standard sizes of one
-     * video differ by at least a quarter. Two of them therefore never share a step, even for ultrawide video.
-     */
-    private val steps = generateSequence(4320) { it * 4 / 5 }.takeWhile { it >= 144 }.toList()
-
     fun label(height: Int) = if (height == 0) "Best available" else "${height}p"
 
     /**
-     * Resolution decides first and the container second. MP4 is preferred within a step, so a video whose best size
-     * exists only as VP9 or AV1 in WebM is saved as WebM instead of as a smaller MP4.
+     * yt-dlp ranks the formats by [sort] and this takes the best of them. Sound comes before silence.
+     * Its bare "best" also accepts audio-only posts. Formats with unknown codecs stay eligible for direct MP4 links.
      */
-    fun selector(height: Int): String {
-        val limits = if (height == 0) listOf("") else listOf("[height<=$height]", "[width<=$height]")
-        val stepped = steps.filter { height == 0 || it <= height }.flatMap { step ->
-            // Some sources report only a height. Formats without any size are left to the last group.
-            limits.map { limit -> withSound("[height>=$step][width>=?$step]$limit") }
-        }
-        // Exhaust formats with sound before choosing a genuinely silent stream.
-        return (stepped + withSound("") + "bestvideo").joinToString("/")
-    }
+    const val SELECTOR = "bestvideo*+bestaudio/best[vcodec!=?none][acodec!=?none]/bestvideo*"
 
-    private fun withSound(filter: String): String {
-        // yt-dlp's bare "best" also accepts audio-only posts. Keep unknown codecs eligible for direct MP4 links.
-        val combined = "best[vcodec!=?none][acodec!=?none]"
-        return listOf(
-            "bestvideo[ext=mp4]$filter+bestaudio[ext=m4a]",
-            "$combined[ext=mp4]$filter",
-            "bestvideo[ext=mp4]$filter+bestaudio",
-            "bestvideo[ext=webm]$filter+bestaudio[ext=webm]",
-            "bestvideo$filter+bestaudio",
-            "$combined$filter",
-        ).joinToString("/")
-    }
-
-    /** Equal sizes prefer the higher frame rate, then H.264, which more phones can play than AV1. */
-    fun sort(height: Int): String = (if (height == 0) "res" else "res:$height") + ",fps,+vcodec:h264"
+    /**
+     * Resolution decides first. yt-dlp compares the shorter edge, takes the largest size within the limit, and takes
+     * the smallest one above it when nothing fits. Equal sizes prefer the higher frame rate, then MP4, then H.264,
+     * which more phones can play than AV1.
+     */
+    fun sort(height: Int): String = (if (height == 0) "res" else "res:$height") + ",fps,vext,hasaud,+vcodec:h264"
     fun format(extension: String, height: Int, width: Int, videoCodec: String?, audioCodec: String?) =
         VideoFormat(extension, height, videoCodec != "none" && (height > 0 || width > 0 || videoCodec != null), audioCodec != "none", width)
     fun heights(formats: List<VideoFormat>): List<Int> {
@@ -50,11 +27,23 @@ object VideoQuality {
 data class VideoFormat(val extension: String, val height: Int, val hasVideo: Boolean, val hasAudio: Boolean, val width: Int = height) {
     val resolution: Int get() = if (width > 0) minOf(width, height) else height
 }
-data class MediaChoice(val index: Int, val title: String, val url: String = "")
+/** [index] is stored with the job. [position] is shown to the user, and is null for a choice that covers every item. */
+data class MediaChoice(val index: Int, val title: String, val url: String = "", val position: Int? = index)
 data class AvailableQualities(
     val url: String,
     val title: String,
     val heights: List<Int>,
     val items: List<MediaChoice> = emptyList(),
     val isPlaylist: Boolean = false,
-)
+) {
+    private val everything = items.firstOrNull { it.position == null }?.index
+
+    fun selectAll(): Set<Int> = everything?.let(::setOf) ?: items.map { it.index }.toSet()
+
+    /** The whole post already contains its items, so it is never combined with one of them. */
+    fun select(selected: Set<Int>, index: Int, chosen: Boolean): Set<Int> = when {
+        !chosen -> selected - index
+        index == everything -> setOf(index)
+        else -> selected - setOfNotNull(everything) + index
+    }
+}

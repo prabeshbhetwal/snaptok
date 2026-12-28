@@ -8,6 +8,7 @@ import app.snaptok.core.VideoLink
 import app.snaptok.core.VideoQuality
 import app.snaptok.core.hostMatches
 import app.snaptok.data.DownloadJob
+import app.snaptok.data.FIRST_ITEM_ONLY
 import app.snaptok.security.CookieVault
 import app.snaptok.security.CustomArgsPolicy
 import app.snaptok.security.PublicNetworkGuard
@@ -20,6 +21,7 @@ import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.URI
@@ -44,6 +46,8 @@ data class DownloadedVideo(
     val extraOutputs: List<DownloadedVideo> = emptyList(),
     val subtitle: Boolean = false,
     val verified: Boolean = false,
+    /** The place in the source post. It names the published file, so an item keeps its name when others are missing. */
+    val position: Int? = null,
     /** Set when the post has items that are not among these outputs. Such a download must never be marked Saved. */
     val incomplete: IncompletePost? = null,
 ) {
@@ -122,8 +126,8 @@ class YtDlpEngine(
                         currentCoroutineContext().ensureActive()
                         null
                     }
-                    val post = embedded?.takeIf { it.images.size == photos.post.images.size } ?: photos.post
-                    photoDownloader.downloadAlbum(job, post, directory, PhotoSource.INSTAGRAM, progress)
+                    val album = photos.album(embedded) ?: return@withTimeout photoIo { photos.savePartly() }
+                    photoDownloader.downloadAlbum(job, album, directory, PhotoSource.INSTAGRAM, progress)
                 }
             } catch (error: NativeExtractorException) {
                 currentCoroutineContext().ensureActive()
@@ -180,18 +184,18 @@ class YtDlpEngine(
                         failure = error
                         error.stdout
                     }
-                    if (savesWholePost(job)) readCarousel(directory)?.let { items ->
+                    if (savesWholePost(job)) readCarousel(directory)?.let { post ->
                         return@runInterruptible collectCarousel(
-                            items, output, failure?.message.orEmpty(),
-                            savePhoto = { photoDownloader.downloadPhoto(it.photoUrls, directory, it.number, maxBytes, PhotoSource.INSTAGRAM) },
-                            verifyVideo = { file, metadata -> verifyNativeOutput(file, false, maxBytes, metadata, "") },
+                            post, output, failure?.message.orEmpty(), maxBytes,
+                            savePhoto = { item, limit -> photoDownloader.downloadPhoto(item.photoUrls, directory, item.number, limit, PhotoSource.INSTAGRAM) },
+                            verifyVideo = { file, metadata -> verifyNativeOutput(file, false, maxBytes, metadata, "", job.container) },
                         )
                     }
                     failure?.let { throw it }
                     val file = resolveDownloadedMediaFile(directory, job)
                     val info = File(directory, "video.info.json")
                     val metadata = runCatching { JSONObject(info.readText()) }.getOrNull()
-                    verifyNativeOutput(file, job.audioOnly, maxBytes, metadata, output)
+                    verifyNativeOutput(file, job.audioOnly, maxBytes, metadata, output, job.container)
                     val title = metadata?.optString("title")?.takeUnless { it == "null" }?.take(160).orEmpty().ifBlank { "Video" }
                     val creator = metadata?.optString("uploader")?.takeUnless { it == "null" }.orEmpty().take(200)
                     val caption = metadata?.optString("description")?.takeUnless { it == "null" }.orEmpty().take(4000)
@@ -299,9 +303,10 @@ class YtDlpEngine(
                             format.optString("acodec").takeIf { it.isNotBlank() && it != "null" },
                         )
                     }
-                    // The items of an Instagram post are saved together, so there is nothing to pick.
-                    val choices = if (entries == null || wholePost) {
+                    val choices = if (entries == null) {
                         listOf(MediaChoice(1, video.optString("title", "Video"), url))
+                    } else if (wholePost) {
+                        wholePostChoices(entries, url)
                     } else {
                         (0 until entries.length()).mapNotNull { i ->
                             entries.optJSONObject(i)?.let {
@@ -406,6 +411,17 @@ private class ConcurrencyGate(private val maxPermits: () -> Int) {
     }
 }
 
+/** An Instagram post is saved whole unless one of its videos is picked. Photos on their own cannot be picked. */
+internal fun wholePostChoices(entries: JSONArray, url: String): List<MediaChoice> {
+    val videos = (0 until entries.length()).mapNotNull { index ->
+        val entry = entries.optJSONObject(index)?.takeIf { (it.optJSONArray("formats")?.length() ?: 0) > 0 } ?: return@mapNotNull null
+        val position = index + 1
+        MediaChoice(if (position == 1) FIRST_ITEM_ONLY else position, entry.optString("title", "Video"), url, position)
+    }
+    val whole = MediaChoice(1, "Whole post", url, position = null)
+    return if (entries.length() > 1) listOf(whole) + videos else listOf(whole)
+}
+
 private fun resolvePlaylistEntryUrl(parentUrl: String, entry: JSONObject): String {
     val direct = entry.optString("webpage_url").takeUnless { it.isBlank() || it == "null" }
         ?: entry.optString("url").takeUnless { it.isBlank() || it == "null" }
@@ -424,14 +440,15 @@ internal fun resolveDownloadedMediaFile(directory: File, job: DownloadJob): File
     val preferred = when {
         job.audioOnly && job.audioFormat == "m4a" -> File(directory, "video.m4a")
         job.audioOnly -> null
-        job.container == "mkv" -> File(directory, "video.mkv")
-        else -> File(directory, "video.webm").takeIf(File::isFile) ?: File(directory, "video.mp4")
+        job.container == "auto" -> File(directory, "video.webm").takeIf(File::isFile) ?: File(directory, "video.mp4")
+        else -> File(directory, "video.${job.container}")
     }
     if (preferred != null && preferred.isFile) return preferred
 
     val ignoredExtensions = setOf("json", "part", "ytdl", "srt", "vtt", "jpg", "jpeg", "png", "webp", "txt")
     return directory.listFiles().orEmpty()
-        .filter { it.isFile && it.name.startsWith("video.") && it.extension.lowercase() !in ignoredExtensions }
+        // A second dot marks a stream that was never merged, such as video.f137.mp4.
+        .filter { it.isFile && it.nameWithoutExtension == "video" && it.extension.lowercase() !in ignoredExtensions }
         .maxByOrNull { it.length() }
         ?: preferred
         ?: File(directory, if (job.audioOnly) "video.m4a" else "video.mp4")
@@ -448,7 +465,7 @@ internal fun nativeDownloadOptions(job: DownloadJob, directory: File, cookieFile
     }
     // SnapTok-enforced security and media contracts follow optional user flags so they cannot be overridden.
     val wholePost = savesWholePost(job)
-    addAll(listOf("--no-playlist", "--match-filter", "!is_live", "--playlist-items", if (wholePost) "1:" else job.itemIndex.toString()))
+    addAll(listOf("--no-playlist", "--match-filter", "!is_live", "--playlist-items", if (wholePost) "1:" else maxOf(1, job.itemIndex).toString()))
     // Record the photos of a mixed post, and let one failed item leave the others intact.
     if (wholePost) addAll(listOf("--ignore-no-formats-error", "--no-abort-on-error"))
     addAll(listOf("--no-mtime", "--newline", "--abort-on-unavailable-fragments", "--downloader", "native", "--max-filesize", "${job.maxSizeMb}M"))
@@ -460,9 +477,13 @@ internal fun nativeDownloadOptions(job: DownloadJob, directory: File, cookieFile
             addAll(listOf("-f", "bestaudio/best", "--extract-audio", "--audio-format", "m4a"))
         }
     } else {
-        // MP4 is the default, but VP9 and Opus belong in WebM. Android documents no MP4 support for VP9.
-        val (merged, remuxed) = if (job.container == "mkv") "mkv" to "mkv" else "webm/mp4" to "webm>webm/mp4"
-        addAll(listOf("-f", VideoQuality.selector(job.qualityHeight), "--merge-output-format", merged, "--remux-video", remuxed))
+        val (merged, remuxed) = when (job.container) {
+            // VP9 and Opus belong in WebM. Android documents no MP4 support for VP9.
+            "auto" -> "webm/mp4" to "webm>webm/mp4"
+            else -> job.container to job.container
+        }
+        addAll(listOf("-f", VideoQuality.SELECTOR, "--merge-output-format", merged, "--remux-video", remuxed))
+        addAll(listOf("--use-postprocessor", "SnapTokPlan:when=pre_process;container=${job.container}"))
     }
     if (job.embedMetadata) {
         add("--embed-metadata")

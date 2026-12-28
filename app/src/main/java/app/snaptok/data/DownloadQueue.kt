@@ -40,7 +40,7 @@ class DownloadQueue(
         }
         validateOptions(options)
 
-        val key = downloadRequestKey(link.url, options)
+        val key = dao.requestKeyFor(link.url, options)
         val existing = dao.findRequest(key)
         if (existing != null) {
             if (existing.status == JobStatus.SAVED) {
@@ -195,7 +195,7 @@ class DownloadQueue(
     }
 
     private fun validateOptions(options: DownloadOptions) {
-        require(options.itemIndex in 1..100 && options.maxSizeMb in 10..4096) { "Invalid download options" }
+        require(options.itemIndex in FIRST_ITEM_ONLY..100 && options.maxSizeMb in 10..4096) { "Invalid download options" }
         require(options.photoMode in listOf("images", "slideshow", "both") && options.slideSeconds in 2..10) {
             "Invalid photo-post options"
         }

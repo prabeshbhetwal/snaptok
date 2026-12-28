@@ -1,5 +1,6 @@
 package app.snaptok.download
 
+import app.snaptok.security.PublicNetworkGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -134,6 +135,7 @@ internal object XPhotoPost {
         var url = URI("https://x.com/i/status/$id")
         repeat(5) {
             if (route(url.toString()) != Route(id, "", 0)) return null
+            PublicNetworkGuard.requirePublicUrl(url.toString())
             val connection = url.toURL().openConnection() as HttpURLConnection
             try {
                 connection.instanceFollowRedirects = false
