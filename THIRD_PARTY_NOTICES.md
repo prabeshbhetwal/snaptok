@@ -11,6 +11,7 @@ This project depends on the following projects. Their licences remain applicable
 | AndroidX Media3 1.6.1 | Apache-2.0 | https://github.com/androidx/media |
 | AndroidX / Jetpack | Apache-2.0 | https://android.googlesource.com/platform/frameworks/support/ |
 | Kotlin / kotlinx.coroutines | Apache-2.0 | https://github.com/JetBrains/kotlin |
+| Bouncy Castle OpenPGP 1.87 (bcpg, bcprov and bcutil) | MIT | [Licence shipped in the Android package](app/src/main/assets/open-source/bouncy-castle.txt) · [Source](https://github.com/bcgit/bc-java/tree/r1rv87) |
 | ZIPFoundation 0.9.20 (iOS photo packages) | MIT | https://github.com/weichsel/ZIPFoundation/tree/0.9.20 |
 
 The Android package includes native component notices under `assets/open-source/`. SnapTok is an independent project.
