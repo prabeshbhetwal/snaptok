@@ -4,7 +4,7 @@ The original SnapTok Android app and its build tooling are licensed under [GPL�
 
 ## About
 
-SnapTok **v2.0.0 Titanium Edition** is a private, commercial-grade Android media downloader and personal offline library built with Kotlin, Jetpack Compose, Room, WorkManager, Media3, and on-device `yt-dlp` + LGPL-2.1 FFmpeg 7.1.5 + CPython + QuickJS. It features a serene **Titanium Monochrome** design system (`Dark`, `AMOLED`, `Light`, plus optional Android 12+ dynamic colour) paired with **Apple + ColorOS 17 Living Flow** motion physics.
+SnapTok **2.1.1** is a private, commercial-grade Android media downloader and personal offline library built with Kotlin, Jetpack Compose, Room, WorkManager, Media3, and on-device `yt-dlp` + LGPL-2.1 FFmpeg 7.1.5 + CPython + QuickJS. It features a serene **Titanium Monochrome** design system (`Dark`, `AMOLED`, `Light`, plus optional Android 12+ dynamic colour) paired with **Apple + ColorOS 17 Living Flow** motion physics.
 
 SnapTok has no accounts, no remote backend, no analytics, and no advertising. Built for Android 10–15+ (`arm64-v8a`, `armeabi-v7a`, `x86_64`, and universal APK) across phones, foldables, and tablets.
 
@@ -14,7 +14,7 @@ SnapTok has no accounts, no remote backend, no analytics, and no advertising. Bu
 - **1-Tap Floating Capture & Instant Share:** Optional floating Titanium shutter with live size/visibility ColorOS pill sliders, damped spring edge-docking, instant browser URL-bar capture (Chrome, Brave, Firefox, Samsung Internet, Edge, Opera, Vivaldi, DuckDuckGo, Arc, Kiwi), and Share Sheet integration (`Instant background save` or compact `Quick options sheet`).
 - **2-Tier Settings Architecture:**
   - **Everyday Settings:** Floating Save customisation, share behaviour, save folder & subfolder grouping, default quality, photo defaults, download notifications, Titanium theme (`System`/`Dark`/`AMOLED`/`Light`), independent `yt-dlp` engine updates, app updates, and storage cleanup.
-  - **Advanced Settings (Power Users):** Per-platform presets, parallel downloads (`1–3`, auto-clamped to `1` on low-RAM devices), unmetered/charging/size limits, playlist mode & cap (`25/50/100`), `MP4`/`MKV` containers, `M4A (AAC)`/`Original` audio, lossless metadata embedding, sidecar `.srt`/`.vtt` subtitles, deterministic filename templates, AES-256-GCM **Cookies Vault**, guarded custom `yt-dlp` flags, and OEM battery reliability guide.
+  - **Advanced Settings (Power Users):** Per-platform presets, parallel downloads (`1–3`, auto-clamped to `1` on low-RAM devices), unmetered/charging/size limits, playlist mode & cap (`25/50/100`), `Best quality (MP4 or WebM)`/`MP4`/`MKV` formats, `M4A (AAC)`/`Original` audio, lossless metadata embedding, sidecar `.srt`/`.vtt` subtitles, deterministic filename templates, AES-256-GCM **Cookies Vault**, guarded custom `yt-dlp` flags, and OEM battery reliability guide.
 - **Personal Media Library:** Search, favourites, collections, list/grid views, integrated Media3 player, non-destructive trim/audio export, and targeted one-tap failure recovery.
 - **Sub-45-Second 3-Step Setup:** Optional Titanium onboarding sheet with endowed progress bar for instant first-run configuration.
 
@@ -47,7 +47,7 @@ Do not run two Gradle builds concurrently against the same checkout. Never commi
 
 ## Release status
 
-**Android 2.0.0 Titanium Edition, build 23** unifies SnapTok into one flagship Android downloader with Titanium Monochrome (`Dark`, `AMOLED`, `Light`, optional dynamic colour), Apple + ColorOS 17 Living Flow motion, multi-platform 1-tap floating capture, open public HTTPS + playlist support, Room v5 parallel download engine, AES-256-GCM Cookies Vault, guarded custom `yt-dlp` flags, 3-step onboarding, and 2-tier Everyday / Advanced Settings. Verified with **188 JVM/Robolectric unit tests**, **0 Preview lint errors**, and **32 offline Android 15 instrumentation tests** (`MigrationTest` v1→v5, `NativeEngineTest`, `MediaPipelineTest`, `ManualInputTest`, `LibraryFeatureTest`, `ShareActivityTest`, `FloatingSaveTest`, `RecoveryFlowTest`, `DownloadNavigationTest`, and more).
+**Android 2.1.1, build 25** is a reliability update to the Titanium design introduced in 2.0.0. It saves whole Instagram posts, picks the best available resolution, protects saved files during repeat saves and deletes, and applies the playlist setting to every way of saving a link. [Changelog](CHANGELOG.md) GitHub Actions runs the unit tests, Preview lint and assembly, and **54 offline Android 15 instrumentation tests**. [Android validation](docs/android-ci.md)
 
 A separate local `ios/` implementation remains paused and is outside this Android update.
 
