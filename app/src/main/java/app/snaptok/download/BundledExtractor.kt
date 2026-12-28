@@ -28,7 +28,7 @@ internal object BundledExtractor {
             (trusted != null && readVersion(target)?.let { !isNewerVersion(VERSION, it) } == true)
         ) return
         val directory = requireNotNull(target.parentFile)
-        check(directory.isDirectory || directory.mkdirs()) { "Could not create the extractor directory" }
+        Files.createDirectories(directory.toPath())
         val staged = File.createTempFile("bundled-", ".tmp", directory)
         try {
             context.resources.openRawResource(R.raw.ytdlp).use { input ->
