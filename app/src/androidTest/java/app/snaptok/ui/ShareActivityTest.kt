@@ -137,7 +137,7 @@ class ShareActivityTest {
                 destinationTreeUri = queued.destinationTreeUri, destinationLabel = queued.destinationLabel,
                 unmetered = queued.unmetered, charging = queued.charging, maxSizeMb = queued.maxSizeMb,
                 itemIndex = queued.itemIndex, audioOnly = queued.audioOnly, photoMode = queued.photoMode,
-                slideSeconds = queued.slideSeconds, slideMusic = queued.slideMusic))
+                slideSeconds = queued.slideSeconds, slideMusic = queued.slideMusic, container = queued.container))
             val work = WorkManager.getInstance(context).getWorkInfosForUniqueWork("download-${queued.id}").get().single()
             assertEquals(WorkInfo.State.ENQUEUED, work.state)
         } finally {
