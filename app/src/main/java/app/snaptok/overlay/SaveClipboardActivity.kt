@@ -136,11 +136,9 @@ class SaveClipboardActivity : ComponentActivity() {
             lifecycleScope.launch {
                 val capture = ticket ?: return@launch
                 val clipboard = getSystemService(ClipboardManager::class.java)
-                val initialTimestamp = runCatching { clipboard.primaryClipDescription?.timestamp ?: 0L }.getOrDefault(0L)
                 val clipEvents = Channel<Unit>(Channel.CONFLATED)
                 val listener = ClipboardManager.OnPrimaryClipChangedListener { clipEvents.trySend(Unit) }
                 runCatching { clipboard.addPrimaryClipChangedListener(listener) }
-                var liveClipObserved = false
                 var lastReadTimestamp = Long.MIN_VALUE
                 try {
                     val deadline = minOf(capture.expiresAt, SystemClock.elapsedRealtime() + 4_500L)
@@ -153,22 +151,19 @@ class SaveClipboardActivity : ComponentActivity() {
                         ) break
 
                         // Inspect ClipDescription metadata first so we avoid triggering Android 12+ paste toasts on stale data.
+                        // Only Android's own copy time shows a clip is newer than the press on Copy link. A clip
+                        // without one is never read, and the capture ends as a failure below.
                         val descTimestamp = runCatching { clipboard.primaryClipDescription?.timestamp ?: 0L }.getOrDefault(0L)
-                        val freshByTimestamp = descTimestamp >= capture.clickedAt
-                        val freshByLiveChange = liveClipObserved && descTimestamp != initialTimestamp
-                        if ((freshByTimestamp || freshByLiveChange) && descTimestamp != lastReadTimestamp) {
+                        if (descTimestamp >= capture.clickedAt && descTimestamp != lastReadTimestamp) {
                             lastReadTimestamp = descTimestamp
                             val clip = runCatching { clipboard.primaryClip }.getOrNull()
                             val text = if (clip?.itemCount == 1) clip.getItemAt(0).text?.toString() else null
-                            val rawCopiedAt = clip?.description?.timestamp ?: descTimestamp
-                            val effectiveCopiedAt = if (rawCopiedAt >= capture.clickedAt) rawCopiedAt
-                            else if (freshByLiveChange) capture.clickedAt else rawCopiedAt
-                            val now = maxOf(System.currentTimeMillis(), effectiveCopiedAt)
                             val link = CurrentPostRules.freshLink(
                                 text = text,
-                                copiedAt = effectiveCopiedAt,
+                                // The clip just read, which can differ from the one described above.
+                                copiedAt = clip?.description?.timestamp ?: 0L,
                                 clickedAt = capture.clickedAt,
-                                now = now,
+                                now = System.currentTimeMillis(),
                                 sourcePackage = capture.sourcePackage,
                                 allowAnyHttps = settings.allowAnyHttps,
                                 allowPlaylists = settings.playlistMode != "off",
@@ -182,9 +177,7 @@ class SaveClipboardActivity : ComponentActivity() {
 
                         val remaining = deadline - SystemClock.elapsedRealtime()
                         if (remaining <= 0L) break
-                        if (withTimeoutOrNull(minOf(250L, remaining)) { clipEvents.receive() } != null) {
-                            liveClipObserved = true
-                        }
+                        withTimeoutOrNull(minOf(250L, remaining)) { clipEvents.receive() }
                     }
                 } finally {
                     runCatching { clipboard.removePrimaryClipChangedListener(listener) }
@@ -250,13 +243,14 @@ class SaveClipboardActivity : ComponentActivity() {
         }
         submission = job
         if (floatingTap && readingPlaylist) {
-            FloatingPlaylistRead.job = job
+            FloatingPlaylistReads.add(job)
             job.invokeOnCompletion { error -> if (error is CancellationException) runOnUiThread { finish() } }
         }
     }
 
     override fun onDestroy() {
-        if (isFinishing) submission?.cancel()
+        // A recreated reader closes itself, so nothing would be left to stop a playlist read.
+        if (isFinishing || readingPlaylist) submission?.cancel()
         ticket?.let { CurrentPostAccessibilityService.finishCapture(it.token) }
         super.onDestroy()
     }

@@ -79,12 +79,48 @@ class CurrentPostServiceTest {
         CurrentPostAccessibilityService.stopCapture()
         assertEquals(SaveOutcome.FAILED, FloatingFeedback.latest.value.outcome)
     }
+    private fun box(height: Int, action: (() -> Boolean)? = null) = node(action = action).apply {
+        @Suppress("DEPRECATION") setBoundsInScreen(android.graphics.Rect(0, 0, 400, height))
+    }
+    private fun assertNeverPressed(container: AccessibilityNodeInfo) {
+        service.tree = tree(container)
+        CurrentPostAccessibilityService.startCapture(); advance(1000)
+        assertTrue(clicks.isEmpty()); assertNull(shadowOf(service).nextStartedActivity)
+        CurrentPostAccessibilityService.stopCapture()
+    }
+    @Test fun anUnrelatedClickableAncestorIsNeverPressed() {
+        // A post that opens when tapped, with a Share label that is not a button.
+        assertNeverPressed(box(1200) { true }.apply { shadowOf(this).addChild(node("Share")) })
+        // A comment that says "Share", beside its author.
+        assertNeverPressed(box(80) { true }.apply {
+            shadowOf(this).addChild(node("Someone")); shadowOf(this).addChild(node("Share"))
+        })
+        // A row described as something else.
+        assertNeverPressed(box(80) { true }.apply {
+            contentDescription = "Open profile"; shadowOf(this).addChild(node("Share"))
+        })
+        // A row that also holds another button.
+        assertNeverPressed(box(80) { true }.apply {
+            shadowOf(this).addChild(node("Share")); shadowOf(this).addChild(node(action = { true }))
+        })
+    }
+    @Test fun aButtonAroundAShareIconAndItsCountIsPressed() {
+        val sheet = tree(node("Copy link", action = { service.tree = tree(); true }))
+        val button = box(80) { service.tree = sheet; true }.apply {
+            shadowOf(this).addChild(node().apply { contentDescription = "Share video" })
+            shadowOf(this).addChild(node("25.1K"))
+        }
+        service.tree = tree(button)
+        CurrentPostAccessibilityService.startCapture(); advance(1200)
+        assertEquals(listOf("", "Copy link"), clicks)
+        assertNotNull(shadowOf(service).nextStartedActivity)
+    }
     @Test fun aPasswordParentIsNeverPressed() {
         val label = node("Share")
         val container = node()
         shadowOf(container).addChild(label)
         // The walk skips password fields, so this stands for a parent that changes between reads.
-        val field = node("Password row", action = { true }).apply { text = ""; isPassword = true }
+        val field = box(80) { true }.apply { isPassword = true }
         shadowOf(field).addChild(label)
         service.tree = tree(container)
         CurrentPostAccessibilityService.startCapture(); advance(1000)

@@ -13,8 +13,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 internal data class SaveFeedback(val text: String, val outcome: SaveOutcome, val time: Long = System.currentTimeMillis())
 internal object FloatingFeedback { val latest = MutableStateFlow(SaveFeedback("", SaveOutcome.WORKING, 0)) }
 
-/** A playlist read started by tapping the floating button. Turning Floating Save off cancels it. */
-internal object FloatingPlaylistRead { var job: Job? = null }
+/** Playlist reads started by tapping the floating button. Turning Floating Save off cancels all of them. */
+internal object FloatingPlaylistReads {
+    private val jobs = mutableSetOf<Job>()
+
+    fun add(job: Job) {
+        synchronized(jobs) { jobs += job }
+        job.invokeOnCompletion { synchronized(jobs) { jobs -= job } }
+    }
+
+    fun cancelAll() = synchronized(jobs) { jobs.toList() }.forEach { it.cancel() }
+}
 
 /** The one-character mark on the floating button. Chosen from the outcome, not the message. */
 internal fun SaveOutcome.badge() = when (this) {

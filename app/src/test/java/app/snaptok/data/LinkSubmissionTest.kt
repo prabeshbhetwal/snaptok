@@ -118,6 +118,16 @@ class LinkSubmissionTest {
         assertEquals("Queued 7 playlist items (playlist limit 10)", tap(PLAYLIST).message)
     }
 
+    @Test fun limitIsReportedWhenNothingReadWasUsable() = runBlocking {
+        whole(10)
+        playlist = emptyList()
+        capReached = true
+        val result = tap(PLAYLIST)
+        assertEquals(SaveOutcome.FAILED, result.outcome)
+        assertEquals("No downloadable items found in this playlist (playlist limit 10)", result.message)
+        assertTrue(submission.saveBatch(listOf(PLAYLIST)) { DownloadOptions() }.message.contains("Playlist limit 10 reached"))
+    }
+
     @Test fun emptyPlaylistIsNotSavedAsASingleLink() = runBlocking {
         whole()
         playlist = emptyList()
@@ -142,12 +152,20 @@ class LinkSubmissionTest {
         assertTrue(requestedCaps.isEmpty())
     }
 
-    @Test fun singleSettingAndVideoOpenedFromAPlaylistQueueOneJob() = runBlocking {
+    @Test fun aPlaylistLinkAsksInSingleModeToo() = runBlocking {
         settings = DownloadSettings(playlistMode = "single")
-        tap(PLAYLIST)
-        assertEquals(1, dao.incomplete().size)
-        settings = DownloadSettings(playlistMode = "ask")
-        tap("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf")
+        listOf(true, false).forEach { mayExpand ->
+            assertEquals(SaveOutcome.NEEDS_ACTION, submission.submit(PLAYLIST, mayExpand).outcome)
+        }
+        assertTrue(dao.all().isEmpty())
+        assertTrue(requestedCaps.isEmpty())
+    }
+
+    @Test fun aVideoOpenedFromAPlaylistIsOneJobUnlessWholePlaylistsAreChosen() = runBlocking {
+        listOf("single" to "dQw4w9WgXcQ", "ask" to "aQw4w9WgXcQ").forEach { (mode, id) ->
+            settings = DownloadSettings(playlistMode = mode)
+            assertEquals(SaveOutcome.QUEUED, tap("https://www.youtube.com/watch?v=$id&list=PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf").outcome)
+        }
         assertEquals(2, dao.incomplete().size)
         assertTrue(requestedCaps.isEmpty())
     }
@@ -195,6 +213,28 @@ class LinkSubmissionTest {
         assertEquals(setOf(video(1), video(10), video(11), video(12)), dao.incomplete().map { it.url }.toSet())
         assertEquals(listOf("$PLAYLIST-third"), result.leftover)
         assertTrue(result.message.contains("Playlist limit 5 reached"))
+    }
+
+    @Test fun pastedLinksAreNeverDroppedEvenPastTheLimit() = runBlocking {
+        whole(5)
+        val pasted = (1..6).map(::video)
+        val result = submission.saveBatch(listOf(PLAYLIST) + pasted) { DownloadOptions() }
+        assertEquals(pasted.toSet(), dao.incomplete().map { it.url }.toSet())
+        assertTrue(requestedCaps.isEmpty())
+        assertEquals(listOf(PLAYLIST), result.leftover)
+        assertEquals(
+            "6 links processed. Existing saves were kept. · The links you pasted already use the playlist limit of 5. · " +
+                "1 playlist link was not read.",
+            result.message,
+        )
+    }
+
+    // Pasting in SnapTok is a deliberate choice under the Single item setting, unlike a one-tap save.
+    @Test fun batchInSingleModeStillSavesOneItemPerPlaylist() = runBlocking {
+        settings = DownloadSettings(playlistMode = "single")
+        submission.saveBatch(listOf(video(1), PLAYLIST)) { DownloadOptions() }
+        assertEquals(setOf(video(1), PLAYLIST), dao.incomplete().map { it.url }.toSet())
+        assertTrue(requestedCaps.isEmpty())
     }
 
     @Test fun batchKeepsPlaylistsThatNeedAChoice() = runBlocking {

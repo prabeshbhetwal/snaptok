@@ -436,6 +436,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                         }
                         if (target != null) {
                             if (canClick(target) && !target.isPassword && target.isEnabled && target.isVisibleToUser && target.packageName?.toString() == rootPkg &&
+                                (depth == 0 || wrapsOnly(target, matches)) &&
                                 found.none { sameControlNode(it.node, target) && it.actionId == AccessibilityNodeInfo.ACTION_CLICK }
                             ) {
                                 found += Control(target, AccessibilityNodeInfo.ACTION_CLICK)
@@ -458,6 +459,40 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                 return ControlLookup.TreeTruncated
             }
             return found.singleOrNull()?.let(ControlLookup::Found) ?: ControlLookup.NotFound
+        } finally {
+            queue.forEach(::recycle)
+        }
+    }
+
+    /**
+     * True when [target] is just the button around a matching label: about the size of one button, with
+     * nothing else in it that is labelled or clickable. A post or a row that merely contains the label is not.
+     */
+    private fun wrapsOnly(target: AccessibilityNodeInfo, matches: (CharSequence?) -> Boolean): Boolean {
+        val bounds = Rect().also { target.getBoundsInScreen(it) }
+        if (bounds.isEmpty || bounds.height() > MAX_BUTTON_HEIGHT_DP * resources.displayMetrics.density) return false
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        @Suppress("DEPRECATION")
+        queue.add(AccessibilityNodeInfo.obtain(target))
+        var visited = 0
+        try {
+            while (queue.isNotEmpty()) {
+                if (visited == MAX_BUTTON_NODES) return false
+                val node = queue.removeFirst()
+                val isTarget = visited == 0
+                visited++
+                try {
+                    if (!isTarget && !node.isVisibleToUser) continue
+                    if (node.isPassword) return false
+                    val labels = listOf(node.text, node.contentDescription).filterNot { it.isNullOrBlank() }
+                    if (labels.any { !matches(it) && !CurrentPostRules.isCount(it) }) return false
+                    if (!isTarget && canClick(node) && labels.none(matches)) return false
+                    for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+                } finally {
+                    recycle(node)
+                }
+            }
+            return true
         } finally {
             queue.forEach(::recycle)
         }
@@ -495,6 +530,8 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val MAX_BUTTON_HEIGHT_DP = 120
+        private const val MAX_BUTTON_NODES = 24
         private var instance: CurrentPostAccessibilityService? = null
         internal val connected = MutableStateFlow(false)
 

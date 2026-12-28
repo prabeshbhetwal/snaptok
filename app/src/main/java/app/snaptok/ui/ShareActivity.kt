@@ -7,6 +7,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,7 +34,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import app.snaptok.SnapTokApplication
 import app.snaptok.core.VideoLink
 import app.snaptok.core.VideoQuality
@@ -42,12 +44,13 @@ import app.snaptok.core.usesPhotoPostRoute
 import app.snaptok.core.videoPlatform
 import app.snaptok.data.DownloadOptions
 import app.snaptok.data.DownloadSettings
+import app.snaptok.data.JobStatus
 import app.snaptok.data.PlaylistStep
 import app.snaptok.data.SaveOutcome
 import app.snaptok.data.SaveResult
 import app.snaptok.data.downloadRequestKey
 import app.snaptok.data.linkSubmission
-import app.snaptok.data.playlistStep
+import app.snaptok.data.oneTapStep
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -62,23 +65,39 @@ internal class PendingShare(val text: String, val link: String?, val sheet: Bool
     /** A playlist read is running and can still be cancelled. */
     var reading by mutableStateOf(false)
     var error by mutableStateOf<String?>(null)
-    /** Handed over before the screen was recreated, and the queue has no record of it. */
+    /** Handed over before the app was closed, and nothing shows that it was added. */
     var unconfirmed by mutableStateOf(false)
     /** The key of a single submitted job, to ask the queue about it later. */
     var requestKey: String? = null
     var job: Job? = null
 }
 
-class ShareActivity : ComponentActivity() {
+/** Keeps the waiting links, and the work already running for them, while the screen is recreated. */
+internal class PendingShares : ViewModel() {
     // Newest last. The last entry is on screen; older ones wait until saved or dismissed.
-    private val pending = mutableStateListOf<PendingShare>()
+    val entries = mutableStateListOf<PendingShare>()
+    /** The screen showing the entries now. */
+    var screen: ShareActivity? = null
+
+    /** The screen is gone for good. Playlist reads stop; a single link handed over is still queued. */
+    override fun onCleared() = entries.forEach { if (it.reading) it.job?.cancel() }
+}
+
+class ShareActivity : ComponentActivity() {
+    private val shares by viewModels<PendingShares>()
+    private val pending get() = shares.entries
     private val container get() = (application as SnapTokApplication).container
 
     internal val pendingShares: List<PendingShare> get() = pending
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState?.containsKey(STATE_TEXTS) == true) restore(savedInstanceState) else accept(intent)
+        shares.screen = this
+        when {
+            pending.isNotEmpty() -> Unit
+            savedInstanceState?.containsKey(STATE_TEXTS) == true -> restore(savedInstanceState)
+            else -> accept(intent)
+        }
 
         setContent {
             val settings = remember { container.preferences.snapshot() }
@@ -116,8 +135,7 @@ class ShareActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        // Stops playlist reads. A single link already handed over is still queued.
-        if (isFinishing) pending.forEach { it.job?.cancel() }
+        if (shares.screen === this) shares.screen = null
         super.onDestroy()
     }
 
@@ -139,13 +157,18 @@ class ShareActivity : ComponentActivity() {
         if (pending.isEmpty()) finish()
     }
 
-    /** The answer was lost with the old screen: ask the queue, and otherwise let the user decide. */
+    /**
+     * The answer was lost with the old process. A stored job alone proves nothing: it is stored before it
+     * is scheduled, and it may be an older one that failed. Unless it ran or was saved, the user decides.
+     */
     private fun confirm(entry: PendingShare) {
         entry.submitting = true
         entry.error = null
-        lifecycleScope.launch {
-            if (entry.requestKey?.let { container.dao.findRequest(it) } != null) {
-                saved(entry, "Already in your Library")
+        val shares = shares
+        val dao = container.dao
+        shares.viewModelScope.launch {
+            if (entry.requestKey?.let { dao.findRequest(it) }?.status in CONFIRMED) {
+                shares.screen?.saved(entry, "Already in your Library")
             } else {
                 entry.submitting = false
                 entry.unconfirmed = true
@@ -171,7 +194,7 @@ class ShareActivity : ComponentActivity() {
         val link = parsedUrl(text)
         // A shared playlist is never expanded without the sheet showing the choice and the limit.
         val sheet = link != null && (settings.shareMode == "sheet" || forceOptionsSheet ||
-            playlistStep(link, settings.playlistMode) != PlaylistStep.SINGLE)
+            oneTapStep(link, settings.playlistMode) != PlaylistStep.SINGLE)
         add(PendingShare(text, link, sheet))
     }
 
@@ -192,14 +215,15 @@ class ShareActivity : ComponentActivity() {
 
     private fun submitInstant(entry: PendingShare) {
         val key = entry.link?.let { singleKey(it, container.preferences.optionsFor(it)) }
-        handOver(entry, key, playlist = false) { container.linkSubmission().submit(entry.text) }
+        val submission = container.linkSubmission()
+        handOver(entry, key, playlist = false) { submission.submit(entry.text) }
     }
 
     internal fun saveFromSheet(entry: PendingShare, chosen: DownloadOptions, wholePlaylist: Boolean) {
         val link = entry.link ?: return
         if (entry.submitting) return
+        val submission = container.linkSubmission()
         handOver(entry, if (wholePlaylist) null else singleKey(link, chosen), wholePlaylist) {
-            val submission = container.linkSubmission()
             if (wholePlaylist) submission.savePlaylist(link, chosen) else submission.save(link, chosen)
         }
     }
@@ -211,30 +235,31 @@ class ShareActivity : ComponentActivity() {
         entry.unconfirmed = false
         entry.error = null
         entry.requestKey = requestKey
+        val shares = shares
+        val app = applicationContext
         entry.job = container.scope.launch(Dispatchers.Main.immediate, CoroutineStart.UNDISPATCHED) {
             val result = save()
-            val failed = result.outcome == SaveOutcome.FAILED || result.outcome == SaveOutcome.NEEDS_ACTION
-            // A replaced screen must not touch the entries of the one that took over.
-            if (isDestroyed) {
-                if (!failed) toast(result.message)
-                return@launch
-            }
             entry.submitting = false
             entry.reading = false
-            val index = pending.indexOf(entry)
-            when {
-                result.outcome == SaveOutcome.NEEDS_ACTION && !entry.sheet && index >= 0 ->
-                    pending[index] = PendingShare(entry.text, entry.link, sheet = true)
-                failed -> entry.error = result.message
-                else -> saved(entry, result.message)
-            }
+            // The screen may have been recreated since, so the one showing the entry now gets the answer.
+            val screen = shares.screen
+            if (screen != null) screen.answer(entry, result)
+            else if (!result.failed) Toast.makeText(app, result.message, Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun toast(message: String) = Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+    private fun answer(entry: PendingShare, result: SaveResult) {
+        val index = pending.indexOf(entry)
+        when {
+            result.outcome == SaveOutcome.NEEDS_ACTION && !entry.sheet && index >= 0 ->
+                pending[index] = PendingShare(entry.text, entry.link, sheet = true)
+            result.failed -> entry.error = result.message
+            else -> saved(entry, result.message)
+        }
+    }
 
     private fun saved(entry: PendingShare, message: String) {
-        toast(message)
+        Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
         done(entry)
     }
 
@@ -511,6 +536,8 @@ class ShareActivity : ComponentActivity() {
         private const val STATE_HANDED_OVER = "pendingHandedOver"
         private const val STATE_KEYS = "pendingKeys"
         private const val STATE_ERRORS = "pendingErrors"
+        /** A job in one of these states has been scheduled. */
+        private val CONFIRMED = setOf(JobStatus.DOWNLOADING, JobStatus.SAVING, JobStatus.RETRYING, JobStatus.SAVED)
         internal const val UNCONFIRMED = "SnapTok couldn’t confirm this was added. Check Library before saving it again."
 
         /** Opens the options sheet for a link, for a one-tap save that needs a choice. */
@@ -520,6 +547,8 @@ class ShareActivity : ComponentActivity() {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 }
+
+private val SaveResult.failed get() = outcome == SaveOutcome.FAILED || outcome == SaveOutcome.NEEDS_ACTION
 
 private fun Intent.sharedPostText(): String {
     val extra = getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()

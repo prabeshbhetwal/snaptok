@@ -665,7 +665,7 @@ class FloatingSaveService : Service() {
         activeTracker?.recycle()
         activeTracker = null
         if (CurrentPostCapture.busy.value) CurrentPostAccessibilityService.stopCapture()
-        FloatingPlaylistRead.job?.cancel()
+        FloatingPlaylistReads.cancelAll()
         val wasAttached = button?.isAttachedToWindow == true
         button?.let { runCatching { manager.removeView(it) } }
         button = null

@@ -32,6 +32,15 @@ fun playlistStep(url: String, mode: String): PlaylistStep = when {
     else -> PlaylistStep.SINGLE
 }
 
+/**
+ * The rule for a share, the clipboard and shortcuts. There the user has not seen what the link holds, so
+ * a link to a whole playlist asks even when the setting is one item.
+ */
+fun oneTapStep(url: String, mode: String): PlaylistStep = when (val step = playlistStep(url, mode)) {
+    PlaylistStep.SINGLE -> playlistStep(url, "ask")
+    else -> step
+}
+
 class LinkSubmission(
     private val queue: DownloadQueue,
     private val settings: () -> DownloadSettings,
@@ -49,7 +58,7 @@ class LinkSubmission(
      */
     suspend fun submit(text: String, mayExpand: Boolean = false, onReadingPlaylist: () -> Unit = {}): SaveResult = guarded {
         val url = parse(text)
-        val step = playlistStep(url, settings().playlistMode)
+        val step = oneTapStep(url, settings().playlistMode)
         when {
             step == PlaylistStep.SINGLE -> save(url, optionsFor(url))
             step == PlaylistStep.EXPAND && mayExpand -> {
@@ -72,7 +81,7 @@ class LinkSubmission(
         val cap = limit
         val expansion = expand(url, options, cap)
         if (!expansion.limited) expansion.result
-        else expansion.result.copy(message = "${expansion.result.message} (playlist limit $cap)")
+        else expansion.result.copy(message = "${expansion.result.message.removeSuffix(".")} (playlist limit $cap)")
     }
 
     /**
@@ -115,7 +124,8 @@ class LinkSubmission(
         if (singles == 1 && urls.size == 1) parts += last
         else if (singles > 0) parts += "$singles link${if (singles == 1) "" else "s"} processed. Existing saves were kept."
         parts += playlists.distinct()
-        if (limited || noRoom.isNotEmpty()) parts += "Playlist limit $cap reached."
+        if (noRoom.isNotEmpty() && singles >= cap) parts += "The links you pasted already use the playlist limit of $cap."
+        else if (limited || noRoom.isNotEmpty()) parts += "Playlist limit $cap reached."
         if (noRoom.isNotEmpty()) {
             parts += "${noRoom.size} playlist link${if (noRoom.size == 1) " was" else "s were"} not read."
         }
@@ -126,7 +136,8 @@ class LinkSubmission(
     }
 
     private suspend fun expand(url: String, options: DownloadOptions, room: Int): Expansion {
-        fun failed(message: String) = Expansion(SaveResult(SaveOutcome.FAILED, message), 0, false)
+        fun failed(message: String, limited: Boolean = false) =
+            Expansion(SaveResult(SaveOutcome.FAILED, message), 0, limited)
         val found = try {
             playlistItems(url, room, options.useCookies)
         } catch (_: TimeoutCancellationException) {
@@ -138,7 +149,7 @@ class LinkSubmission(
             return failed(playlistFailure(error))
         }
         val items = found.urls.filter(String::isNotBlank).distinct()
-        if (items.isEmpty()) return failed(EMPTY_PLAYLIST)
+        if (items.isEmpty()) return failed(EMPTY_PLAYLIST, found.capReached)
         val taken = items.take(room)
         val queued = queue.enqueuePlaylistForResult(taken, options.copy(itemIndex = 1), cap = room)
         return Expansion(SaveResult(queued.outcome, queued.message), taken.size, found.capReached || items.size >= room)

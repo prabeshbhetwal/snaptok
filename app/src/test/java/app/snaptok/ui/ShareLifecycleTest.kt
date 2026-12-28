@@ -7,6 +7,15 @@ import android.os.Bundle
 import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.View
+import android.view.ViewGroup
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.testing.SynchronousExecutor
@@ -15,11 +24,14 @@ import app.snaptok.SnapTokApplication
 import app.snaptok.data.DownloadOptions
 import app.snaptok.data.DownloadQueue
 import app.snaptok.data.DownloadScheduler
+import app.snaptok.data.JobStatus
 import app.snaptok.data.LinkSubmission
 import app.snaptok.data.PlaylistItems
 import app.snaptok.data.SaveOutcome
 import app.snaptok.data.linkSubmissionFactory
+import app.snaptok.overlay.CaptureFailureReason
 import app.snaptok.overlay.CurrentPostCapture
+import app.snaptok.overlay.CurrentPostRules
 import app.snaptok.overlay.FloatingFeedback
 import app.snaptok.overlay.FloatingSaveService
 import app.snaptok.overlay.SaveClipboardActivity
@@ -34,8 +46,13 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowToast
+import org.robolectric.util.ReflectionHelpers
+import org.robolectric.util.ReflectionHelpers.ClassParameter
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Leaving, returning to and recreating the save screens, with a stand-in for the extractor. */
 @RunWith(RobolectricTestRunner::class)
@@ -45,8 +62,10 @@ class ShareLifecycleTest {
     private val container get() = application.container
     private val original = linkSubmissionFactory
     private val items = CompletableDeferred<List<String>>()
-    @Volatile private var reading = false
-    @Volatile private var cancelled = false
+    private val reads = AtomicInteger()
+    private val cancelledReads = AtomicInteger()
+    private val reading get() = reads.get() > 0
+    private val cancelled get() = cancelledReads.get() > 0
     @Volatile private var scheduleCalls = 0
     private var schedulingFails = false
     private var hold: CompletableDeferred<Unit>? = null
@@ -71,11 +90,11 @@ class ShareLifecycleTest {
                 settings = { container.preferences.snapshot() },
                 optionsFor = { container.preferences.optionsFor(it) },
                 playlistItems = { _, _, _ ->
-                    reading = true
+                    reads.incrementAndGet()
                     try {
                         PlaylistItems(items.await())
                     } catch (error: CancellationException) {
-                        cancelled = true
+                        cancelledReads.incrementAndGet()
                         throw error
                     }
                 },
@@ -90,6 +109,7 @@ class ShareLifecycleTest {
         container.scope.cancel()
         CurrentPostCapture.tickets.clear()
         CurrentPostCapture.busy.value = false
+        CurrentPostCapture.clearDiagnostic()
         WorkManagerTestInitHelper.closeWorkDatabase()
         container.database.close()
     }
@@ -120,15 +140,61 @@ class ShareLifecycleTest {
             .let { if (state == null) it.setup() else it.setup(state) }
             .also { settle() }
 
-    private fun readClipboard(text: String, floatingTap: Boolean): SaveClipboardActivity {
-        application.getSystemService(ClipboardManager::class.java)
-            .setPrimaryClip(ClipData.newPlainText("Post", text))
+    private val clipboard get() = application.getSystemService(ClipboardManager::class.java)
+
+    private fun openReader(floatingTap: Boolean = false, token: String? = null): ActivityController<SaveClipboardActivity> {
         val intent = Intent(application, SaveClipboardActivity::class.java)
         if (floatingTap) intent.putExtra(SaveClipboardActivity.EXTRA_FLOATING_TAP, true)
+        if (token != null) intent.putExtra(CurrentPostCapture.EXTRA_TOKEN, token)
         val controller = Robolectric.buildActivity(SaveClipboardActivity::class.java, intent).setup()
         controller.windowFocusChanged(true)
         settle()
-        return controller.get()
+        return controller
+    }
+
+    private fun readClipboard(text: String, floatingTap: Boolean): SaveClipboardActivity {
+        clipboard.setPrimaryClip(ClipData.newPlainText("Post", text))
+        return openReader(floatingTap).get()
+    }
+
+    /** Presses what a finger would reach: the control labelled [text], or the area around the card. */
+    private fun press(activity: ComponentActivity, text: String?) {
+        settle()
+        val root = views(activity.window.decorView).filterIsInstance<RootForTest>().first()
+        val controls = root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
+            .filter { it.config.getOrNull(SemanticsActions.OnClick) != null }
+        val control: SemanticsNode = if (text == null) controls.maxBy { it.size.width * it.size.height }
+        else controls.single { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == text } }
+        control.config[SemanticsActions.OnClick].action?.invoke()
+        settle()
+    }
+
+    private fun views(view: View): List<View> =
+        listOf(view) + ((view as? ViewGroup)?.let { group -> (0 until group.childCount).flatMap { views(group.getChildAt(it)) } }).orEmpty()
+
+    /** Stands for a press on Copy link at [clickedAt], with the reader now waiting for the clip. */
+    private fun capture(clickedAt: Long): SaveClipboardActivity {
+        application.getSharedPreferences(FloatingSaveService.PREFS, 0).edit()
+            .putBoolean(CurrentPostRules.MODE, true).putBoolean(CurrentPostRules.CONSENT, true).commit()
+        CurrentPostCapture.clearDiagnostic()
+        CurrentPostCapture.busy.value = true
+        CurrentPostCapture.tickets.issue("capture", clickedAt, SystemClock.elapsedRealtime())
+        return openReader(token = "capture").get()
+    }
+
+    /** Puts a link on the clipboard as if Android had recorded it at [copiedAt]. */
+    private fun copied(copiedAt: Long) {
+        clipboard.setPrimaryClip(ClipData.newPlainText("Post", VIDEO))
+        ReflectionHelpers.callInstanceMethod<Any?>(clipboard.primaryClip!!.description, "setTimestamp",
+            ClassParameter.from(Long::class.javaPrimitiveType!!, copiedAt))
+    }
+
+    private fun assertCaptureFails(activity: SaveClipboardActivity) {
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
+        assertEquals(CaptureFailureReason.CLIPBOARD_TIMEOUT, CurrentPostCapture.lastDiagnostic.value?.reason)
+        assertEquals(SaveOutcome.FAILED, FloatingFeedback.latest.value.outcome)
+        assertTrue(activity.isFinishing)
+        assertTrue(jobs().isEmpty())
     }
 
     private fun assertReadCancelled() {
@@ -147,11 +213,46 @@ class ShareLifecycleTest {
         assertTrue(activity.isFinishing)
     }
 
-    @Test fun turningFloatingSaveOffCancelsItsPlaylistRead() {
+    @Test fun cancelAndATapOutsideStopAClipboardPlaylistRead() {
         settings(playlistMode = "whole")
-        readClipboard(PLAYLIST, floatingTap = true)
-        await("the playlist read") { reading }
+        listOf("Cancel", null).forEachIndexed { index, control ->
+            val activity = readClipboard(PLAYLIST, floatingTap = true)
+            await("playlist read $index") { reads.get() == index + 1 }
+            press(activity, control)
+            await("read $index to be cancelled") { cancelledReads.get() == index + 1 }
+            assertTrue(activity.isFinishing)
+        }
+        assertReadCancelled()
+    }
+
+    @Test fun cancelAndATapOutsideStopASharedPlaylistRead() {
+        settings(playlistMode = "whole")
+        listOf("Cancel", null).forEachIndexed { index, control ->
+            val activity = open(share(PLAYLIST)).get()
+            activity.saveFromSheet(activity.pendingShares.single(), DownloadOptions(), wholePlaylist = true)
+            await("playlist read $index") { reads.get() == index + 1 }
+            press(activity, control)
+            await("read $index to be cancelled") { cancelledReads.get() == index + 1 }
+            assertTrue(activity.isFinishing)
+        }
+        assertReadCancelled()
+    }
+
+    @Test fun turningFloatingSaveOffCancelsEveryPlaylistRead() {
+        settings(playlistMode = "whole")
+        repeat(2) { readClipboard(PLAYLIST, floatingTap = true) }
+        await("both playlist reads") { reads.get() == 2 }
         Robolectric.buildService(FloatingSaveService::class.java).create().destroy()
+        await("both reads to be cancelled") { cancelledReads.get() == 2 }
+        assertReadCancelled()
+    }
+
+    @Test fun aRecreatedClipboardReaderStopsItsPlaylistRead() {
+        settings(playlistMode = "whole")
+        clipboard.setPrimaryClip(ClipData.newPlainText("Post", PLAYLIST))
+        val controller = openReader(floatingTap = true)
+        await("the playlist read") { reading }
+        controller.recreate()
         assertReadCancelled()
     }
 
@@ -163,6 +264,50 @@ class ShareLifecycleTest {
         assertFalse(reading)
     }
 
+    @Test fun aPlaylistLinkOpensTheSheetInSingleModeToo() {
+        settings(playlistMode = "single")
+        listOf(true, false).forEach { floatingTap ->
+            val activity = readClipboard(PLAYLIST, floatingTap)
+            await("the sheet") { activity.isFinishing }
+            assertEquals(ShareActivity::class.java.name, shadowOf(activity).nextStartedActivity?.component?.className)
+        }
+        assertTrue(open(share(PLAYLIST)).get().pendingShares.single().sheet)
+        assertTrue(jobs().isEmpty())
+        val video = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf"
+        val single = open(share(video))
+        await("the video") { single.get().isFinishing }
+        assertEquals(listOf(video), jobs().map { it.url })
+    }
+
+    @Test fun aClipCopiedAfterThePressIsSaved() {
+        val now = System.currentTimeMillis()
+        copied(now - 500)
+        val activity = capture(clickedAt = now - 1000)
+        await("the job") { activity.isFinishing }
+        assertEquals(listOf(VIDEO), jobs().map { it.url })
+    }
+
+    @Test fun aClipboardChangeDoesNotMakeAnOlderClipFresh() {
+        val now = System.currentTimeMillis()
+        copied(now - 60_000)
+        val activity = capture(clickedAt = now - 1000)
+        // Robolectric stamps a new clip with time since boot, so the change carries an old time.
+        clipboard.setPrimaryClip(ClipData.newPlainText("Post", VIDEO))
+        assertTrue(clipboard.primaryClip!!.description.timestamp < now - 60_000)
+        assertCaptureFails(activity)
+    }
+
+    @Test fun aClipFromTheFutureIsRejected() {
+        val now = System.currentTimeMillis()
+        copied(now + 60_000)
+        assertCaptureFails(capture(clickedAt = now - 1000))
+    }
+
+    @Test fun aClipWithoutATimeIsACaptureFailure() {
+        copied(0)
+        assertCaptureFails(capture(clickedAt = System.currentTimeMillis() - 1000))
+    }
+
     @Test fun emptyClipboardPublishesItsOutcome() {
         FloatingFeedback.latest.value = SaveFeedback("", SaveOutcome.WORKING, 0)
         readClipboard("", floatingTap = true)
@@ -172,10 +317,16 @@ class ShareLifecycleTest {
 
     @Test fun aLeftOverCaptureReaderLeavesTheNewerCaptureAlone() {
         CurrentPostCapture.busy.value = true
-        CurrentPostCapture.tickets.issue("newer", System.currentTimeMillis(), SystemClock.elapsedRealtime())
+        fun issue(token: String) =
+            CurrentPostCapture.tickets.issue(token, System.currentTimeMillis(), SystemClock.elapsedRealtime())
+        issue("older")
         val intent = Intent(application, SaveClipboardActivity::class.java)
             .putExtra(CurrentPostCapture.EXTRA_TOKEN, "older")
-        Robolectric.buildActivity(SaveClipboardActivity::class.java, intent).create().destroy()
+        val older = Robolectric.buildActivity(SaveClipboardActivity::class.java, intent).create()
+        assertFalse(older.get().isFinishing)
+        assertNull(CurrentPostCapture.tickets.take("older", SystemClock.elapsedRealtime()))
+        issue("newer")
+        older.destroy()
         assertTrue(CurrentPostCapture.busy.value)
         assertTrue(CurrentPostCapture.tickets.owns("newer"))
     }
@@ -205,18 +356,84 @@ class ShareLifecycleTest {
         assertEquals(1, scheduleCalls)
     }
 
-    @Test fun aShareThatReachedTheQueueIsNotOfferedAgainAfterRecreation() {
+    @Test fun aPlaylistReadCanStillBeStoppedAfterRecreation() {
+        settings(playlistMode = "whole")
+        val controller = open(share(PLAYLIST))
+        controller.get().saveFromSheet(controller.get().pendingShares.single(), DownloadOptions(), wholePlaylist = true)
+        await("the playlist read") { reading }
+        controller.recreate()
+        settle()
+        val activity = controller.get()
+        val entry = activity.pendingShares.single()
+        assertTrue(entry.reading)
+        assertNull(entry.error)
+        activity.saveFromSheet(entry, DownloadOptions(), wholePlaylist = true)
+        settle()
+        assertEquals(1, reads.get())
+        activity.onBackPressedDispatcher.onBackPressed()
+        assertReadCancelled()
+        assertTrue(activity.isFinishing)
+    }
+
+    @Test fun aRecreatedScreenGetsTheResultOfItsPlaylistRead() {
+        settings(playlistMode = "whole")
+        val controller = open(share(PLAYLIST))
+        controller.get().saveFromSheet(controller.get().pendingShares.single(), DownloadOptions(), wholePlaylist = true)
+        await("the playlist read") { reading }
+        controller.recreate()
+        items.complete(listOf(VIDEO))
+        await("the result") { controller.get().isFinishing }
+        assertEquals(listOf(VIDEO), jobs().map { it.url })
+        assertEquals(1, reads.get())
+    }
+
+    @Test fun aSaveThatFailsAfterRecreationIsNotShownAsSaved() {
+        hold = CompletableDeferred()
+        val controller = open(share(VIDEO))
+        await("the job") { scheduleCalls == 1 }
+        controller.recreate()
+        settle()
+        assertFalse(controller.get().isFinishing)
+        schedulingFails = true
+        hold?.complete(Unit)
+        await("the failure") { controller.get().pendingShares.single().error != null }
+        assertFalse(controller.get().isFinishing)
+        assertNull(ShadowToast.getTextOfLatestToast())
+        assertEquals(1, scheduleCalls)
+    }
+
+    /** Opens the screen as a new process would, with [status] in the database for the link handed over before. */
+    private fun restoreWithJob(status: String): ShareActivity {
         hold = CompletableDeferred()
         val first = open(share(VIDEO))
         await("the job") { scheduleCalls == 1 }
         val state = Bundle()
         first.saveInstanceState(state).pause().stop().destroy()
-        val restored = open(share(VIDEO), state).get()
+        container.database.openHelper.writableDatabase.execSQL("UPDATE downloads SET status = ?", arrayOf(status))
+        return open(share(VIDEO), state).get()
+    }
+
+    @Test fun aStoredJobThatMayNotBeScheduledIsLeftUnconfirmed() {
+        val restored = restoreWithJob(JobStatus.QUEUED)
+        await("the queue check") { restored.pendingShares.single().error != null }
+        assertEquals(ShareActivity.UNCONFIRMED, restored.pendingShares.single().error)
+        assertFalse(restored.isFinishing)
+        assertEquals(1, scheduleCalls)
+    }
+
+    @Test fun anOlderFailedJobIsNotShownAsSaved() {
+        val restored = restoreWithJob(JobStatus.FAILED)
+        await("the queue check") { restored.pendingShares.single().error != null }
+        assertEquals(ShareActivity.UNCONFIRMED, restored.pendingShares.single().error)
+    }
+
+    @Test fun aJobThatHasStartedIsConfirmed() {
+        val restored = restoreWithJob(JobStatus.DOWNLOADING)
         await("the queue check") { restored.isFinishing }
         assertEquals(1, scheduleCalls)
     }
 
-    @Test fun anUnansweredSheetIsLeftForTheUserAfterRecreation() {
+    @Test fun aScreenClosedByAndroidStopsItsPlaylistReadAndAsksTheUser() {
         settings(shareMode = "sheet", playlistMode = "whole")
         val first = open(share(PLAYLIST))
         first.get().saveFromSheet(first.get().pendingShares.single(), DownloadOptions(), wholePlaylist = true)
@@ -227,6 +444,7 @@ class ShareLifecycleTest {
         await("the queue check") { restored.pendingShares.single().error != null }
         assertEquals(ShareActivity.UNCONFIRMED, restored.pendingShares.single().error)
         assertFalse(restored.pendingShares.single().submitting)
+        assertReadCancelled()
     }
 
     @Test fun oneLinkIsPendingOnceHoweverItIsShown() {
