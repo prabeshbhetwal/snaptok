@@ -78,6 +78,7 @@ class AppContainer(context: Context) {
     val engine = YtDlpEngine(
         context = context,
         cookieVault = cookieVault,
+        cookiesEnabled = { preferences.snapshot().options.useCookies },
         maxConcurrency = {
             if (isLowRamDevice) 1 else preferences.snapshot().parallelDownloads.coerceIn(1, 3)
         },
