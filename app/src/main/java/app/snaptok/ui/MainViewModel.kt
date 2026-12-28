@@ -651,15 +651,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (updating.value) return@launch
         updating.value = true
         try {
-            container.engine.update()
-            refreshEngineHealth()
-            message("Download engine is up to date")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: EngineUpdateException) {
-            message("${e.message} Your current engine is still available.")
-        } catch (_: Exception) {
-            message("Engine update failed. Your current engine is still available.")
+            engineUpdateFailure {
+                container.engine.update()
+                refreshEngineHealth()
+                message("Download engine is up to date")
+            }?.let { message(it) }
         } finally {
             updating.value = false
         }
@@ -672,17 +668,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         updating.value = true
         try {
-            message("Updating download engine…")
-            container.engine.update()
-            refreshEngineHealth()
-            container.queue.retry(jobId)
-            message("Engine updated — retrying download")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: EngineUpdateException) {
-            message("${e.message} Your current engine is still available.")
-        } catch (_: Exception) {
-            message("Engine update failed. Your current engine is still available.")
+            engineUpdateFailure {
+                message("Updating download engine…")
+                container.engine.update()
+                refreshEngineHealth()
+                container.queue.retry(jobId)
+                message("Retrying download")
+            }?.let { message(it) }
         } finally {
             updating.value = false
         }
