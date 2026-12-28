@@ -166,8 +166,9 @@ internal fun CurrentPostSettings() {
         title = { Text("Enable 1-Tap Save across apps?") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("Only after you tap SnapTok’s Floating Save button, SnapTok uses Android Accessibility to read the active browser address bar or tap Share and Copy link in supported apps (TikTok, YouTube, Instagram, X, Reddit, Facebook, Twitch, Pinterest, Threads, and Bluesky).")
-                Text("Everything stays on your device. SnapTok never runs in the background while idle, never takes screenshots, and never inspects password fields or messages.")
+                Text("When you tap SnapTok’s Floating Save button, SnapTok uses Android Accessibility to find the link for the post on screen. In a supported browser it reads the address bar. In TikTok, YouTube, Instagram, X, Reddit, Facebook, Twitch, Pinterest, Threads or Bluesky it presses Share and Copy link, and may press Back to close the share menu.")
+                Text("To find those buttons it reads the text and labels visible on that screen, which can include captions, comments or messages. It skips password fields and, apart from the post link, does not save or send what it reads. Copying a link replaces what is on your clipboard.")
+                Text("Android keeps the service connected and tells it when the screen changes in supported apps and browsers. SnapTok reads the screen only after your tap and takes no screenshots. The link is saved on this device, and SnapTok contacts the site to download the post.")
             }
         },
         confirmButton = {

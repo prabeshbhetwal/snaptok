@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import app.snaptok.data.SaveOutcome
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
@@ -67,6 +68,16 @@ class CurrentPostServiceTest {
         CurrentPostAccessibilityService.startCapture(); advance(1000)
         assertTrue(clicks.isEmpty()); assertNull(shadowOf(service).nextStartedActivity)
         assertFalse(CurrentPostCapture.busy.value)
+    }
+    @Test fun captureFeedbackCarriesItsOutcome() {
+        service.tree = tree(pkg = "other.app")
+        CurrentPostAccessibilityService.startCapture()
+        assertEquals(SaveOutcome.NEEDS_ACTION, FloatingFeedback.latest.value.outcome)
+        service.tree = tree()
+        CurrentPostAccessibilityService.startCapture()
+        assertEquals(SaveOutcome.WORKING, FloatingFeedback.latest.value.outcome)
+        CurrentPostAccessibilityService.stopCapture()
+        assertEquals(SaveOutcome.FAILED, FloatingFeedback.latest.value.outcome)
     }
     @Test fun oneTapRunsShareThenCopyAndCreatesSingleUseHandoff() {
         val copied = tree()

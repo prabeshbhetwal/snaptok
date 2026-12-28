@@ -11,6 +11,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import app.snaptok.SnapTokApplication
+import app.snaptok.data.SaveOutcome
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.Locale
 import java.util.UUID
@@ -100,7 +101,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         (application as? SnapTokApplication)?.container?.preferences?.snapshot()?.playlistMode != "off"
 
     private fun begin() {
-        if (CurrentPostCapture.busy.value) { feedback("Capturing this post… Please wait."); return }
+        if (CurrentPostCapture.busy.value) { feedback("Capturing this post… Please wait.", SaveOutcome.WORKING); return }
         handler.removeCallbacksAndMessages(null)
         if (!allowed()) {
             CurrentPostCapture.recordFailure(
@@ -108,7 +109,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                 null,
                 "Enable 1-tap current-post capture in Floating Save settings.",
             )
-            feedback("Enable Save current post in SnapTok’s Floating Save settings.")
+            feedback("Enable Save current post in SnapTok’s Floating Save settings.", SaveOutcome.NEEDS_ACTION)
             return
         }
         val root = rootInActiveWindow
@@ -121,7 +122,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                 null,
                 "Open a supported app or browser first, or use Share → SnapTok.",
             )
-            feedback("Open a supported app or browser page first, or use Share → SnapTok.")
+            feedback("Open a supported app or browser page first, or use Share → SnapTok.", SaveOutcome.NEEDS_ACTION)
             return
         }
         CurrentPostCapture.clearDiagnostic()
@@ -138,7 +139,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
             }
             when (lookup) {
                 is BrowserUrlLookup.Found -> {
-                    feedback("Capturing page…")
+                    feedback("Capturing page…", SaveOutcome.WORKING)
                     handOffDirect(active, lookup.url)
                 }
                 BrowserUrlLookup.AddressBarHidden -> cancel(
@@ -157,7 +158,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
 
         root?.let(::recycle)
         attempt = active
-        feedback("Capturing ${profile.name} post…")
+        feedback("Capturing ${profile.name} post…", SaveOutcome.WORKING)
         inspectSafely()
     }
 
@@ -485,11 +486,11 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         CurrentPostCapture.tickets.clear()
         CurrentPostCapture.busy.value = false
         if (reason != null) CurrentPostCapture.recordFailure(reason, appName, message)
-        feedback(message)
+        feedback(message, SaveOutcome.FAILED)
     }
 
-    private fun feedback(message: String) {
-        FloatingFeedback.latest.value = SaveFeedback(message)
+    private fun feedback(message: String, outcome: SaveOutcome) {
+        FloatingFeedback.latest.value = SaveFeedback(message, outcome)
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 

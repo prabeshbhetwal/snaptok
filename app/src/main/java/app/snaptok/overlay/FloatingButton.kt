@@ -6,10 +6,19 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.widget.ImageButton
+import app.snaptok.data.SaveOutcome
 import kotlinx.coroutines.flow.MutableStateFlow
 
-internal data class SaveFeedback(val text: String, val time: Long = System.currentTimeMillis())
-internal object FloatingFeedback { val latest = MutableStateFlow(SaveFeedback("", 0)) }
+internal data class SaveFeedback(val text: String, val outcome: SaveOutcome, val time: Long = System.currentTimeMillis())
+internal object FloatingFeedback { val latest = MutableStateFlow(SaveFeedback("", SaveOutcome.WORKING, 0)) }
+
+/** The one-character mark on the floating button. Chosen from the outcome, not the message. */
+internal fun SaveOutcome.badge() = when (this) {
+    SaveOutcome.WORKING -> "…"
+    SaveOutcome.QUEUED -> "+"
+    SaveOutcome.SAVED -> "✓"
+    SaveOutcome.NEEDS_ACTION, SaveOutcome.FAILED -> "!"
+}
 
 /**
  * Dual-contrast Titanium floating capture shutter:

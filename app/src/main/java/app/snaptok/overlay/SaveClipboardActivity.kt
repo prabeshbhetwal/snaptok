@@ -2,6 +2,7 @@ package app.snaptok.overlay
 
 import android.app.KeyguardManager
 import android.content.ClipboardManager
+import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
 import android.widget.Toast
@@ -22,7 +23,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -31,8 +35,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import app.snaptok.SnapTokApplication
+import app.snaptok.data.SaveOutcome
+import app.snaptok.data.linkSubmission
 import app.snaptok.ui.LocalSnapTokSemanticColors
+import app.snaptok.ui.ShareActivity
 import app.snaptok.ui.SnapTokTheme
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -42,6 +50,9 @@ class SaveClipboardActivity : ComponentActivity() {
     private var handled = false
     private var ticket: CaptureTicketStore.Ticket? = null
     private var captureRequested = false
+    private var captureReleased = false
+    private var submission: Job? = null
+    private var readingPlaylist by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -65,7 +76,7 @@ class SaveClipboardActivity : ComponentActivity() {
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                        ) { finish() }
+                        ) { cancel() }
                         .padding(24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -86,11 +97,15 @@ class SaveClipboardActivity : ComponentActivity() {
                         ) {
                             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                             Text(
-                                if (captureRequested) "Capturing this post…" else "Saving copied link…",
+                                when {
+                                    readingPlaylist -> "Reading playlist…"
+                                    captureRequested -> "Capturing this post…"
+                                    else -> "Saving copied link…"
+                                },
                                 Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                                 style = MaterialTheme.typography.bodyMedium,
                             )
-                            TextButton(onClick = { finish() }) { Text("Cancel") }
+                            TextButton(onClick = { cancel() }) { Text("Cancel") }
                         }
                     }
                 }
@@ -176,7 +191,7 @@ class SaveClipboardActivity : ComponentActivity() {
                     CurrentPostRules.profileFor(capture.sourcePackage)?.name,
                     message,
                 )
-                FloatingFeedback.latest.value = SaveFeedback(message)
+                FloatingFeedback.latest.value = SaveFeedback(message, SaveOutcome.FAILED)
                 Toast.makeText(this@SaveClipboardActivity, message, Toast.LENGTH_LONG).show()
                 finish()
             }
@@ -196,24 +211,35 @@ class SaveClipboardActivity : ComponentActivity() {
         }
     }
 
+    /** Reading a playlist takes long enough to cancel; a single link is queued at once. */
+    private fun cancel() {
+        if (readingPlaylist) submission?.cancel()
+        finish()
+    }
+
     private fun enqueue(text: String) {
         val app = application as SnapTokApplication
-        app.container.scope.launch {
-            val result = try {
-                app.container.queue.enqueue(text)
-            } catch (e: Exception) {
-                if (e is IllegalArgumentException) e.message.orEmpty() else "Could not queue the link. Open SnapTok and try again."
-            }
+        // The link is in hand, so the capture deadline must not report a timeout while it is queued.
+        if (captureRequested) {
+            captureReleased = true
+            CurrentPostAccessibilityService.finishCapture()
+        }
+        submission = app.container.scope.launch {
+            val result = app.container.linkSubmission().submit(text) { readingPlaylist = true }
             runOnUiThread {
-                FloatingFeedback.latest.value = SaveFeedback(result)
-                Toast.makeText(app, result, Toast.LENGTH_LONG).show()
+                FloatingFeedback.latest.value = SaveFeedback(result.message, result.outcome)
+                if (result.outcome == SaveOutcome.NEEDS_ACTION) {
+                    if (!isFinishing && !isDestroyed) startActivity(ShareActivity.optionsIntent(this@SaveClipboardActivity, text))
+                } else {
+                    Toast.makeText(app, result.message, Toast.LENGTH_LONG).show()
+                }
                 if (!isDestroyed) finish()
             }
         }
     }
 
     override fun onDestroy() {
-        if (captureRequested || ticket != null) CurrentPostAccessibilityService.finishCapture()
+        if (!captureReleased && (captureRequested || ticket != null)) CurrentPostAccessibilityService.finishCapture()
         super.onDestroy()
     }
 }

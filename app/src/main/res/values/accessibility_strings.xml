@@ -1,4 +1,4 @@
 <resources>
     <string name="current_post_accessibility_label">SnapTok — Save current post</string>
-    <string name="current_post_accessibility_description">Only after you tap SnapTok’s Floating Save button, SnapTok reads the active browser address bar or activates Share and Copy link in supported apps (TikTok, YouTube, Instagram, X, Reddit, Facebook, Twitch, Pinterest, Threads, Bluesky) to queue your download. Zero background monitoring, zero screen recording, and never reads passwords or messages.</string>
+    <string name="current_post_accessibility_description">Only after you tap SnapTok’s Floating Save button, SnapTok reads the screen to find the link for the post: the address bar in supported browsers, or the Share and Copy link buttons, which it presses, in TikTok, YouTube, Instagram, X, Reddit, Facebook, Twitch, Pinterest, Threads and Bluesky. Finding those buttons means reading visible text and labels, which can include captions, comments or messages. Password fields are skipped, only the post link is kept, and no screenshots are taken.</string>
 </resources>

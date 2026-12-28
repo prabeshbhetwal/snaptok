@@ -21,7 +21,9 @@
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
         <activity android:name=".ui.ShareActivity" android:exported="true"
-            android:excludeFromRecents="true" android:taskAffinity="" android:theme="@style/Theme.SnapTok.Share">
+            android:excludeFromRecents="true" android:taskAffinity="" android:theme="@style/Theme.SnapTok.Share"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
