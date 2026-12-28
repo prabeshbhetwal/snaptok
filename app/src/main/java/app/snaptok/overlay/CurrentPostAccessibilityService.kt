@@ -481,10 +481,11 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * True for an unlabelled clickable parent that is still clearly the control. Visible text alone never counts,
-     * because a comment can say "Share". Nothing else inside may be labelled or clickable. Two shapes are accepted:
-     * a parent the size of one button around one described icon, with or without a bare count; and, for
-     * [copyRows], a row holding the label both as text and as the description of its icon.
+     * True for a clickable parent that does not carry the label itself but is still clearly the control. Visible
+     * text alone never counts, because a comment can say "Share". Nothing else inside may be labelled or clickable.
+     * Two shapes are accepted: a parent the size of one button around one described icon, with or without one bare
+     * count, which the parent may show itself; and, for [copyRows], an unlabelled row holding the label both as
+     * text and as the description of its icon.
      */
     private fun wrapsControl(target: AccessibilityNodeInfo, copyRows: Boolean, matches: (CharSequence?) -> Boolean): Boolean {
         val bounds = Rect().also { target.getBoundsInScreen(it) }
@@ -509,8 +510,8 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                     val labels = listOf(node.text, node.contentDescription).filterNot { it.isNullOrBlank() }
                     when {
                         labels.isEmpty() -> Unit
-                        isTarget -> return false
                         labels.all(CurrentPostRules::isCount) -> counts++
+                        isTarget -> return false
                         !labels.all(matches) -> return false
                         node.text.isNullOrBlank() && !isTextView(node) -> icons++
                         else -> texts++

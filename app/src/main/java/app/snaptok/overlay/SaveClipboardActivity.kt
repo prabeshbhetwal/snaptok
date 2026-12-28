@@ -235,8 +235,10 @@ class SaveClipboardActivity : ComponentActivity() {
         val job = app.container.scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val result = app.container.linkSubmission().submit(text, mayExpand = floatingTap) { readingPlaylist = true }
             runOnUiThread {
-                FloatingFeedback.latest.value = SaveFeedback(result.message, result.outcome)
-                if (result.outcome == SaveOutcome.NEEDS_ACTION) {
+                val asks = result.outcome == SaveOutcome.NEEDS_ACTION
+                // A playlist left over from an ended session gives a newly shown button nothing to act on.
+                if (!asks || !ended) FloatingFeedback.latest.value = SaveFeedback(result.message, result.outcome)
+                if (asks) {
                     if (!ended && !isFinishing && !isDestroyed) startActivity(ShareActivity.optionsIntent(this@SaveClipboardActivity, text))
                 } else {
                     Toast.makeText(app, result.message, Toast.LENGTH_LONG).show()

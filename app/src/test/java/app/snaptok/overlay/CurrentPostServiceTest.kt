@@ -148,6 +148,14 @@ class CurrentPostServiceTest {
     @Test fun aButtonAroundAShareIconAndItsCountIsPressed() {
         assertShareThenCopy { sheet -> tree(button(icon(), node("25.1K")) { service.tree = sheet; true }) }
     }
+    @Test fun aButtonThatShowsTheCountItselfIsPressed() {
+        assertShareThenCopy { sheet -> tree(button(icon()) { service.tree = sheet; true }.apply { text = "25.1K" }) }
+    }
+    @Test fun aButtonWithOtherTextOrASecondCountIsNeverPressed() {
+        assertNeverPressed(button(icon()).apply { text = "Someone" })
+        assertNeverPressed(button(icon()).apply { text = "25.1K"; contentDescription = "Open profile" })
+        assertNeverPressed(button(icon(), node("12")).apply { text = "25.1K" })
+    }
     @Test fun aFullWidthRowAroundAShareIconIsNeverPressed() {
         assertNeverPressed(button(icon(), width = 400))
         assertNeverPressed(button(icon(), node("25.1K"), width = 400))

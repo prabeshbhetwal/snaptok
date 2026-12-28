@@ -306,6 +306,18 @@ class ShareLifecycleTest {
         assertTrue(jobs().isEmpty())
     }
 
+    @Test fun aPlaylistReaderFromAnEndedSessionLeavesTheButtonAlone() {
+        listOf("whole", "ask").forEach { mode ->
+            settings(playlistMode = mode)
+            listOf(false, true).forEach { backOn ->
+                val shown = SaveFeedback("", SaveOutcome.WORKING, 0)
+                FloatingFeedback.latest.value = shown
+                readAfterFloatingSaveIsOff(PLAYLIST, backOn)
+                assertEquals(shown, FloatingFeedback.latest.value)
+            }
+        }
+    }
+
     @Test fun aSingleLinkTappedBeforeFloatingSaveIsTurnedOffIsStillSaved() {
         readAfterFloatingSaveIsOff(VIDEO)
         assertEquals(listOf(VIDEO), jobs().map { it.url })
