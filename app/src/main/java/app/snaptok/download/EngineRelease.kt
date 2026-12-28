@@ -16,6 +16,18 @@ import java.util.Locale
 
 internal class EngineUpdateException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
+internal class EnginePreparationException(cause: IOException) : IOException(
+    if (generateSequence<Throwable>(cause) { it.cause }.any {
+        val detail = it.message.orEmpty()
+        detail.contains("ENOSPC", ignoreCase = true) || detail.contains("no space left", ignoreCase = true)
+    }) {
+        "Could not prepare the download engine. Free up device storage and try again."
+    } else {
+        "Could not prepare the download engine. Restart SnapTok and try again."
+    },
+    cause,
+)
+
 /** Installs stable yt-dlp releases after verifying the publisher's signature and the archive. */
 internal class EngineRelease(
     private val signature: EngineSignature,
@@ -53,6 +65,9 @@ internal class EngineRelease(
             }
             val reportedVersion = try {
                 smokeTest(staged).trim()
+            } catch (error: EngineUpdateException) {
+                // It already says what is wrong.
+                throw error
             } catch (error: IOException) {
                 throw EngineUpdateException("The verified download engine could not start.", error)
             }
@@ -76,7 +91,7 @@ internal class EngineRelease(
                 copyResponseBody(connection, output, limit)
             }
             if (count == 0L || (offer.expectedSize != null && count != offer.expectedSize)) {
-                throw EngineUpdateException("The download engine archive was incomplete.")
+                throw EngineUpdateException("The download engine archive was incomplete. Check your connection and try again.")
             }
         }
     }
@@ -90,7 +105,7 @@ internal class EngineRelease(
     private data class ApiOutcome(val offer: ReleaseOffer?)
 
     private fun fetchApiOffer(installed: String): ApiOutcome? {
-        val connection = connect(metadata.toURL())
+        val connection = transfer { connect(metadata.toURL()) }
         val release = try {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 10_000
@@ -98,12 +113,12 @@ internal class EngineRelease(
             connection.setRequestProperty("User-Agent", "SnapTok-Android")
             connection.setRequestProperty("Accept", "application/vnd.github+json")
             connection.setRequestProperty("Accept-Encoding", "identity")
-            val status = connection.responseCode
+            val status = transfer { connection.responseCode }
             if (status == 403 || status == 429) {
                 // GitHub unauthenticated REST API (60 req/hr per IP) hit rate limit: fall back cleanly.
                 return null
             }
-            if (status != 200) throw IOException("The engine release could not be downloaded.")
+            if (status != 200) throw connectionFailure()
             val output = ByteArrayOutputStream()
             copyResponseBody(connection, output, MAX_METADATA_BYTES)
             JSONObject(output.toString("UTF-8"))
@@ -130,14 +145,14 @@ internal class EngineRelease(
     }
 
     private fun resolveViaRedirect(installed: String): ReleaseOffer? {
-        val connection = connect(latestTagRedirect.toURL())
+        val connection = transfer { connect(latestTagRedirect.toURL()) }
         val version = try {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 10_000
             connection.readTimeout = 15_000
             connection.setRequestProperty("User-Agent", "SnapTok-Android")
-            val status = connection.responseCode
-            if (status !in redirectStatuses) throw IOException("The engine release could not be checked.")
+            val status = transfer { connection.responseCode }
+            if (status !in redirectStatuses) throw connectionFailure()
             val location = connection.getHeaderField("Location").orEmpty()
             val match = latestTagLocation.matchEntire(location)
                 ?: throw IOException("The engine release redirect was invalid.")
@@ -190,17 +205,17 @@ internal class EngineRelease(
     private fun <T> request(initial: URI, read: (HttpURLConnection) -> T): T {
         var address = initial
         repeat(3) {
-            val connection = connect(address.toURL())
+            val connection = transfer { connect(address.toURL()) }
             try {
                 connection.instanceFollowRedirects = false
                 connection.connectTimeout = 10_000
                 connection.readTimeout = 15_000
                 connection.setRequestProperty("User-Agent", "SnapTok-Android")
                 connection.setRequestProperty("Accept-Encoding", "identity")
-                val status = connection.responseCode
+                val status = transfer { connection.responseCode }
                 if (status == 200) return read(connection)
                 if (status == 404 || status == 410) throw MissingAsset()
-                if (status !in redirectStatuses) throw IOException("The engine release could not be downloaded.")
+                if (status !in redirectStatuses) throw connectionFailure()
                 val remote = runCatching { URI(connection.getHeaderField("Location")) }.getOrNull()
                 if (remote == null || remote.scheme != "https" || remote.host !in cdnHosts ||
                     !cdnPath.matches(remote.rawPath.orEmpty()) || remote.port != -1 ||
@@ -220,9 +235,9 @@ internal class EngineRelease(
             it.toLongOrNull()?.takeIf { size -> size in 0..limit }
                 ?: throw EngineUpdateException("The download engine release has an invalid size.")
         }
-        val count = connection.inputStream.use { copyBounded(it, output, limit) }
+        val count = transfer { connection.inputStream }.use { copyBounded(it, output, limit) }
         if (declaredSize != null && count != declaredSize) {
-            throw EngineUpdateException("The download engine release was incomplete.")
+            throw EngineUpdateException("The download engine release was incomplete. Check your connection and try again.")
         }
         return count
     }
@@ -232,13 +247,24 @@ internal class EngineRelease(
         val buffer = ByteArray(64 * 1024)
         while (true) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
-            val count = input.read(buffer)
+            val count = transfer { input.read(buffer) }
             if (count < 0) return total
             total += count
             if (total > limit) throw EngineUpdateException("The download engine release exceeded its size limit.")
             output.write(buffer, 0, count)
         }
     }
+
+    private inline fun <T> transfer(read: () -> T): T = try {
+        read()
+    } catch (error: IOException) {
+        throw connectionFailure(error)
+    }
+
+    private fun connectionFailure(cause: IOException? = null) = EngineUpdateException(
+        "Could not download the engine update. Check your connection and try again.",
+        cause,
+    )
 
     internal companion object {
         const val MAX_METADATA_BYTES = 512 * 1024L

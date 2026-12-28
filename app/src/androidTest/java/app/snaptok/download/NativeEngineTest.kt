@@ -12,7 +12,9 @@ class NativeEngineTest {
         val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bundledBytes).joinToString("") { "%02x".format(it) }
         assertEquals(BundledExtractor.SHA256, digest)
         val extractor = NativeExtractor(context)
+        val initialRevision = extractor.healthRevision.value
         val version = extractor.execute(listOf("--version")).trim()
+        assertEquals(initialRevision + 1, extractor.healthRevision.value)
         assertEquals(extractor.version(), version)
         assertTrue(BundledExtractor.isVersion(version))
         assertTrue(version >= BundledExtractor.VERSION)

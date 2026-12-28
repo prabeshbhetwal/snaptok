@@ -2,6 +2,8 @@ package app.snaptok.download
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import app.snaptok.ui.engineUpdateFailure
+import kotlinx.coroutines.test.runTest
 import org.bouncycastle.bcpg.HashAlgorithmTags
 import org.bouncycastle.bcpg.PublicKeyAlgorithmTags
 import org.bouncycastle.openpgp.PGPSignature
@@ -13,6 +15,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -26,6 +29,7 @@ import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.KeyPairGenerator
@@ -75,6 +79,36 @@ class EngineReleaseTest {
             assertEquals(if (rateLimited) listOf(metadata, latestRedirect) else listOf(metadata), requests)
             assertArrayEquals(installedBytes, installed.readBytes())
         }
+    }
+
+    @Test fun updateAndRetryContinuesWhenNoNewerEngineIsOffered() = runTest {
+        val installed = zip(latest)
+        val archive = zip(BundledExtractor.VERSION)
+        val engine = offer(archive, tag = BundledExtractor.VERSION)
+        var retries = 0
+        val failure = engineUpdateFailure(onSuccess = { retries++ }) {
+            assertEquals(latest, engine.update(installed, unexpectedSmokeTest))
+        }
+        assertNull(failure)
+        assertEquals(1, retries)
+        assertEquals(listOf(metadata), requests)
+    }
+
+    @Test fun recordsTheVerifiedArchiveBeforeAnAtomicMoveFails() {
+        val target = directory.newFolder("installed")
+        val marker = File(target, "keep").apply { writeText("keep") }
+        val record = File(target.parentFile, target.name + ".sha256")
+        val archive = zip(latest)
+        val error = assertThrows(FileSystemException::class.java) {
+            offer(archive).update(target) {
+                assertTrue(!record.exists())
+                latest
+            }
+        }
+        assertEquals(target.path, error.otherFile)
+        assertEquals(BundledExtractor.digest(archive) + "\n", record.readText())
+        assertEquals("keep", marker.readText())
+        assertNoStagedArchive()
     }
 
     @Test fun replacesANewerLegacyEngineWithTheBundledEngine() {
@@ -228,6 +262,21 @@ class EngineReleaseTest {
         }
     }
 
+    @Test fun reportsConnectionProblemsDuringReleaseLookupAndArchiveDownload() {
+        val archive = zip(latest)
+        for (failedAsset in listOf(metadata, cdn)) {
+            val engine = offer(archive) { url ->
+                when (url.toString()) {
+                    metadata -> if (failedAsset == metadata) reply(url, 503) else null
+                    cdn -> reply(url, 200, readFailure = IOException("Connection dropped"))
+                    else -> null
+                }
+            }
+            val error = assertRejected(engine)
+            assertTrue(error.message.orEmpty().contains("Check your connection and try again."))
+        }
+    }
+
     @Test fun rejectsASignedArchiveThatClaimsADifferentVersion() {
         val error = assertRejected(offer(zip(BundledExtractor.VERSION)))
         assertTrue(error.message.orEmpty().contains("version did not match"))
@@ -248,6 +297,11 @@ class EngineReleaseTest {
             engine.update(installed) { "2026.12.04\n" }
         }
         assertTrue(error.message.orEmpty().contains("reported the wrong version"))
+        assertArrayEquals(bytes, installed.readBytes())
+        val incompatible = assertThrows(EngineUpdateException::class.java) {
+            engine.update(installed) { throw EngineUpdateException("Does not work with SnapTok") }
+        }
+        assertEquals("The reason reaches the user", "Does not work with SnapTok", incompatible.message)
         assertArrayEquals(bytes, installed.readBytes())
         assertNoStagedArchive()
     }

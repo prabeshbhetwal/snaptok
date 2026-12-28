@@ -359,6 +359,8 @@ class DownloadWorkerTest {
             }
             override suspend fun remove(uri: String) = Unit
         }
+        // Startup cleanup owns the app's staging folder and does not know these jobs.
+        val staging = File(context.cacheDir, "test-staging-names")
         for ((id, caption) in listOf("aaaaaa" to "A caption", "bbbbbb" to "")) {
             dao.insert(job.copy(id = id, requestKey = id, filenameTemplate = MediaNaming.TEMPLATE_CREATOR_TITLE))
             fun source(firstIsReadable: Boolean) = object : DownloadEngine {
@@ -380,11 +382,12 @@ class DownloadWorkerTest {
             suspend fun attempt(engine: DownloadEngine, expected: String): List<String> {
                 names.clear()
                 TestListenableWorkerBuilder<DownloadWorker>(context, inputData = workDataOf("jobId" to id)).build()
-                    .execute(dao, engine, gallery, false)
+                    .execute(dao, engine, gallery, false, stagingDirectory = staging)
                 assertEquals(expected, dao.get(id)!!.status)
                 return names.toList()
             }
             val partial = attempt(source(firstIsReadable = false), JobStatus.FAILED)
+            assertEquals("2 of 3 items were saved. Missing: item 1. Instagram did not provide this item.", dao.get(id)!!.error)
             assertEquals(1, dao.reset(id))
             val complete = attempt(source(firstIsReadable = true), JobStatus.SAVED)
             val title = caption.ifBlank { "Post by fixture" }
