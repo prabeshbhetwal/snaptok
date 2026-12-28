@@ -71,10 +71,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val updating = MutableStateFlow(false)
     val inspecting = MutableStateFlow(false)
     val qualities = MutableStateFlow<AvailableQualities?>(null)
-    val engineVersion = MutableStateFlow(container.engine.version())
-    val engineStale = MutableStateFlow(container.engine.isStale())
-    val engineAgeDays = MutableStateFlow(container.engine.engineAgeDays())
-    val caRootCount = MutableStateFlow(container.engine.caRootCount())
+    val engineVersion = MutableStateFlow("Checking engine…")
+    val engineStale = MutableStateFlow(false)
+    val engineAgeDays = MutableStateFlow<Long?>(null)
+    val caRootCount = MutableStateFlow(0)
     private var inspection: Job? = null
     val page = MutableStateFlow(0)
     val player = MutableStateFlow<DownloadJob?>(null)
@@ -389,6 +389,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
+            container.engine.healthRevision.collect { refreshEngineHealth() }
+        }
+        viewModelScope.launch {
             var previous: Map<String, String>? = null
             container.queue.jobs.collect { current ->
                 val old = previous
@@ -653,7 +656,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         try {
             engineUpdateFailure {
                 container.engine.update()
-                refreshEngineHealth()
                 message("Download engine is up to date")
             }?.let { message(it) }
         } finally {
@@ -668,22 +670,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         updating.value = true
         try {
-            engineUpdateFailure {
-                message("Updating download engine…")
-                container.engine.update()
-                refreshEngineHealth()
+            engineUpdateFailure(onSuccess = {
                 container.queue.retry(jobId)
                 message("Retrying download")
+            }) {
+                message("Updating download engine…")
+                container.engine.update()
             }?.let { message(it) }
         } finally {
             updating.value = false
         }
     }
 
-    private fun refreshEngineHealth() {
-        engineVersion.value = container.engine.version()
-        engineStale.value = container.engine.isStale()
-        engineAgeDays.value = container.engine.engineAgeDays()
-        caRootCount.value = container.engine.caRootCount()
+    private suspend fun refreshEngineHealth() {
+        val health = withContext(Dispatchers.IO) { container.engine.health() }
+        engineVersion.value = health.version
+        engineStale.value = health.ageDays?.let { it > DownloadDiagnostics.STALE_DAYS } ?: false
+        engineAgeDays.value = health.ageDays
+        caRootCount.value = health.caRootCount
     }
 }
