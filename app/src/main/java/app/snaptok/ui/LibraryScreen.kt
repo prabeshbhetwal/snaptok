@@ -61,7 +61,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.snaptok.core.matchesLibrarySearch
 import app.snaptok.core.videoPlatform
 import app.snaptok.data.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.withContext
 
 private enum class LibraryQueueView(val title: String, val emptyMessage: String) {
     ACTIVE("Active downloads", "No downloads are active."),
@@ -99,34 +101,97 @@ fun LibraryScreen(
     var collection by rememberSaveable { mutableStateOf("") }
     var sort by rememberSaveable { mutableStateOf("Newest") }
     var queueView by rememberSaveable { mutableStateOf<LibraryQueueView?>(null) }
+    var selectionMode by rememberSaveable { mutableStateOf(false) }
     var selectedIds by rememberSaveable(stateSaver = stringSetSaver) { mutableStateOf(emptySet<String>()) }
     var inspectorId by rememberSaveable { mutableStateOf<String?>(null) }
     var metadataTick by remember { mutableIntStateOf(0) }
     val gridState = rememberLazyGridState()
     var collectionsMenu by remember(focusedDownloadId) { mutableStateOf(false) }
     var sortMenu by remember(focusedDownloadId) { mutableStateOf(false) }
-    var manageCollections by remember(focusedDownloadId) { mutableStateOf(false) }
-    var bulkCollectionDialog by remember(focusedDownloadId) { mutableStateOf(false) }
-    var bulkDeleteConfirm by remember(focusedDownloadId) { mutableStateOf(false) }
-    var remove by remember(focusedDownloadId) { mutableStateOf<DownloadJob?>(null) }
-    var delete by remember(focusedDownloadId) { mutableStateOf<DownloadJob?>(null) }
-    var organise by remember(focusedDownloadId) { mutableStateOf<DownloadJob?>(null) }
-    var edit by remember(focusedDownloadId) { mutableStateOf<DownloadJob?>(null) }
-    var adjustLimit by remember(focusedDownloadId) { mutableStateOf<DownloadJob?>(null) }
-    var adjustFolder by remember(focusedDownloadId) { mutableStateOf<DownloadJob?>(null) }
+    var manageCollections by rememberSaveable(focusedDownloadId) { mutableStateOf(false) }
+    var bulkCollectionDialog by rememberSaveable(focusedDownloadId) { mutableStateOf(false) }
+    // The view model holds what the prompt covers: exact across rotation, and gone with the process.
+    var deletePrompt by rememberSaveable(focusedDownloadId) { mutableStateOf(false) }
+    // Job dialogs keep only the job id, so they survive rotation and always show the current row.
+    var removeId by rememberSaveable(focusedDownloadId) { mutableStateOf<String?>(null) }
+    var organiseId by rememberSaveable(focusedDownloadId) { mutableStateOf<String?>(null) }
+    var editId by rememberSaveable(focusedDownloadId) { mutableStateOf<String?>(null) }
+    var adjustLimitId by rememberSaveable(focusedDownloadId) { mutableStateOf<String?>(null) }
+    var adjustFolderId by rememberSaveable(focusedDownloadId) { mutableStateOf<String?>(null) }
     val exporting by model.exporting.collectAsStateWithLifecycle()
     val exportProgress by model.exportProgress.collectAsStateWithLifecycle()
 
-    val selectionMode = selectedIds.isNotEmpty()
     val useTwoPane = layout.isExpanded && queueView == null
 
-    // Prune stale IDs if jobs were deleted externally.
-    LaunchedEffect(jobs) {
-        if (selectedIds.isNotEmpty()) {
-            val valid = jobs.mapTo(HashSet()) { it.id }
-            val pruned = selectedIds.filterTo(HashSet()) { it in valid }
-            if (pruned.size != selectedIds.size) selectedIds = pruned
+    fun exitSelection() {
+        selectionMode = false
+        selectedIds = emptySet()
+    }
+
+    val active = jobs.filter(::activeDownload)
+    val needsAttention = jobs.filter {
+        it.status == JobStatus.FAILED || (it.status == JobStatus.CANCELLED && it.outputs().isNotEmpty())
+    }
+    val filtered = remember(jobs, collection, search, filter, mediaTypeFilter, platformFilter, sort, metadataTick) {
+        jobs.filter { job ->
+            (collection.isEmpty() || job.collection == collection) &&
+                matchesLibrarySearch("${job.title} ${job.creator} ${job.caption} ${job.collection}", job.url, search) &&
+                when (filter) {
+                    "Saved" -> job.status == JobStatus.SAVED
+                    "Favourites" -> job.favourite
+                    else -> true
+                } &&
+                (mediaTypeFilter == "All" || jobMediaType(job) == mediaTypeFilter) &&
+                (platformFilter == "All" || platformDisplayName(videoPlatform(job.url)) == platformFilter)
+        }.let { list ->
+            when (sort) {
+                "Oldest" -> list.sortedBy { it.createdAt }
+                "Title" -> list.sortedBy { it.title.lowercase() }
+                "Creator" -> list.sortedWith(compareBy<DownloadJob> { it.creator.isBlank() }.thenBy { it.creator.lowercase() }.thenByDescending { it.createdAt })
+                "Largest file" -> list.sortedByDescending { it.mediaUri?.let(SavedMediaCache::peek)?.bytes ?: -1L }
+                "Longest" -> list.sortedByDescending { it.mediaUri?.let(SavedMediaCache::peek)?.durationMs ?: -1L }
+                else -> list
+            }
         }
+    }
+
+    // Bulk actions only ever reach items that are both selected and shown in the current list.
+    val shownJobs = when (queueView) {
+        LibraryQueueView.ACTIVE -> active
+        LibraryQueueView.ATTENTION -> needsAttention
+        null -> filtered
+    }
+    val selectedJobs = remember(shownJobs, selectedIds) { shownJobs.filter { it.id in selectedIds } }
+
+    LaunchedEffect(shownJobs) {
+        if (selectedIds.isNotEmpty()) {
+            val pruned = selectedJobs.mapTo(HashSet()) { it.id }
+            if (pruned.size != selectedIds.size) selectedIds = pruned
+            if (pruned.isEmpty()) bulkCollectionDialog = false
+        }
+    }
+    LaunchedEffect(focusedDownloadId, useTwoPane) {
+        if (focusedDownloadId != null && !useTwoPane) exitSelection()
+    }
+
+    fun showQueue(view: LibraryQueueView?) {
+        exitSelection()
+        queueView = view
+    }
+
+    fun askToDelete(jobs: List<DownloadJob>, bulk: Boolean) {
+        val targets = jobs.filter { it.canDelete() }
+        if (targets.isEmpty()) {
+            model.notify("Only finished downloads can be deleted.")
+            return
+        }
+        model.deleteRequest = DeleteRequest(targets, bulk)
+        deletePrompt = true
+    }
+
+    fun closeDeletePrompt() {
+        deletePrompt = false
+        model.deleteRequest = null
     }
 
     // Warm cached file sizes & durations on demand when sorting by Largest file or Longest.
@@ -150,23 +215,26 @@ fun LibraryScreen(
     LaunchedEffect(model) {
         model.scrollTopEvents.filter { it == 1 }.collect {
             when {
-                selectionMode -> selectedIds = emptySet()
-                queueView != null -> queueView = null
+                selectionMode -> exitSelection()
+                queueView != null -> showQueue(null)
                 else -> gridState.animateScrollToItem(0)
             }
         }
     }
 
     BackHandler(enabled = handlesBack && selectionMode) {
-        selectedIds = emptySet()
+        exitSelection()
     }
 
     fun toggleSelection(id: String) {
         selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+        // Queue lists have no Done button, so an empty selection ends there.
+        if (queueView != null && selectedIds.isEmpty()) selectionMode = false
     }
 
     fun enterSelection(id: String) {
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        selectionMode = true
         selectedIds = selectedIds + id
     }
 
@@ -187,7 +255,6 @@ fun LibraryScreen(
             .sorted()
             .toList()
     }
-    val selectedJobs = remember(jobs, selectedIds) { jobs.filter { it.id in selectedIds } }
 
     @Composable
     fun JobCard(
@@ -199,6 +266,22 @@ fun LibraryScreen(
         onSelectCard: (() -> Unit)? = null,
     ) {
         val isSelected = job.id in selectedIds
+        // Grid and list cards offer the same action for a failed or cancelled download.
+        val recover: (DownloadRecoveryAction) -> Unit = { action ->
+            when (action) {
+                DownloadRecoveryAction.WITHOUT_MUSIC -> model.retryWithoutMusic(job.id)
+                DownloadRecoveryAction.RETRY -> model.retry(job.id)
+                DownloadRecoveryAction.CHOOSE_FOLDER -> adjustFolderId = job.id
+                DownloadRecoveryAction.INCREASE_LIMIT -> adjustLimitId = job.id
+                DownloadRecoveryAction.UPDATE_ENGINE -> model.updateEngineAndRetry(job.id)
+                DownloadRecoveryAction.SIGN_IN_COOKIES -> openCookiesVault()
+                DownloadRecoveryAction.EDIT_FLAGS -> openCustomFlags()
+                DownloadRecoveryAction.OPEN_ORIGINAL -> openableOriginalUrl(job.url)?.let { url ->
+                    runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }
+                }
+                DownloadRecoveryAction.DELETE_PARTIAL -> askToDelete(listOf(job), bulk = false)
+            }
+        }
         if (cardSettings.grid && !isDetail) {
             MediaFirstGridCard(
                 job = job,
@@ -217,15 +300,16 @@ fun LibraryScreen(
                 },
                 onLongPress = { enterSelection(job.id) },
                 favourite = { model.favourite(job) },
-                organise = { organise = job },
-                remove = { remove = job },
-                delete = { delete = job },
-                edit = { edit = job },
+                organise = { organiseId = job.id },
+                remove = { removeId = job.id },
+                delete = { askToDelete(listOf(job), bulk = false) },
+                edit = { editId = job.id },
                 retry = { model.retry(job.id) },
                 cancel = { model.cancel(job.id) },
                 retryCurrent = { model.retryInCurrentFolder(job) },
                 defaultsDiffer = currentDefaultsDiffer(job, model.optionsForUrl(job.url)),
                 showDownload = { showDownload(job.id) },
+                recover = recover,
             )
         } else {
             LibraryCard(
@@ -239,23 +323,22 @@ fun LibraryScreen(
                 onLongPress = if (isDetail) null else ({ enterSelection(job.id) }),
                 onInspect = onSelectCard,
                 play = { model.openJob(job.id) },
+                playKept = { kept ->
+                    model.closePlayer()
+                    model.player.value = kept
+                },
                 favourite = { model.favourite(job) },
-                organise = { organise = job },
-                remove = { remove = job },
-                delete = { delete = job },
-                edit = { edit = job },
+                organise = { organiseId = job.id },
+                remove = { removeId = job.id },
+                delete = { askToDelete(listOf(job), bulk = false) },
+                edit = { editId = job.id },
                 retry = { model.retry(job.id) },
                 cancel = { model.cancel(job.id) },
                 retryCurrent = { model.retryInCurrentFolder(job) },
                 defaultsDiffer = currentDefaultsDiffer(job, model.optionsForUrl(job.url)),
                 isDetail = isDetail,
                 showDownload = { showDownload(job.id) },
-                chooseFolder = { adjustFolder = job },
-                increaseLimit = { adjustLimit = job },
-                retrySilent = { model.retryWithoutMusic(job.id) },
-                updateEngineAndRetry = { model.updateEngineAndRetry(job.id) },
-                openCookiesVault = openCookiesVault,
-                openCustomFlags = openCustomFlags,
+                recover = recover,
                 copyDiagnostics = {
                     val report = model.buildSafeDiagnostics(job)
                     runCatching {
@@ -271,52 +354,67 @@ fun LibraryScreen(
         }
     }
 
-    remove?.let { job ->
-        ConfirmDialog("Remove from history?", "The saved file stays in its folder.", "Remove entry", { remove = null }) {
+    jobs.firstOrNull { it.id == removeId }?.let { job ->
+        ConfirmDialog("Remove from history?", "The saved file stays in its folder.", "Remove entry", { removeId = null }) {
             model.removeHistory(job.id)
-            remove = null
+            removeId = null
         }
     }
-    delete?.let { job ->
-        val count = job.outputs().size
-        val partial = job.status != JobStatus.SAVED
-        ConfirmDialog(
-            if (partial) "Delete partial files?" else if (count > 1) "Delete $count saved files?" else "Delete saved file?",
-            if (partial) "This deletes $count files published before the download failed, and removes the incomplete history entry. It cannot be undone here."
-            else if (count > 1) "This deletes all $count saved files belonging to this post from their folders, and removes linked history entries. It cannot be undone here."
-            else "This deletes the file from its folder and removes history entries linked to that file. It cannot be undone here.",
-            if (count > 1) "Delete files" else "Delete file",
-            { delete = null },
-        ) {
-            model.deleteFile(job)
-            delete = null
+    model.deleteRequest?.takeIf { deletePrompt }?.let { request ->
+        val current = if (request.bulk) selectedJobs else jobs
+        val unchanged = request.targets.all { target -> current.any { it.hasSameFilesAs(target) } }
+        LaunchedEffect(request, unchanged) {
+            if (!unchanged) {
+                closeDeletePrompt()
+                model.deleteNotice = "The downloads to delete changed, so nothing was deleted. Check them and try again."
+            }
+        }
+        if (unchanged && request.bulk) {
+            val count = request.targets.size
+            ConfirmDialog(
+                "Delete $count selected ${if (count == 1) "item" else "items"}?",
+                "This deletes the files of the selected downloads from their folders, including any kept from an earlier save, and removes their Library entries. A file that another Library entry uses is kept. It cannot be undone here.",
+                "Delete $count",
+                ::closeDeletePrompt,
+            ) {
+                closeDeletePrompt()
+                exitSelection()
+                model.deleteFilesBulk(request.targets)
+            }
+        } else if (unchanged) {
+            val job = request.targets.single()
+            val unfinished = job.unfinishedOutputs().size
+            val partial = unfinished > 0
+            val count = if (partial) unfinished else job.outputs().size
+            val unsaved = job.status != JobStatus.SAVED
+            val files = if (count == 1) "1 file" else "$count files"
+            ConfirmDialog(
+                if (partial) "Delete partial files?" else if (unsaved) "Delete existing files?" else if (count > 1) "Delete $count saved files?" else "Delete saved file?",
+                if (partial && job.outputs().size > count) "This deletes only $files left by the unfinished download. The entry and its other files are kept. A file that another Library entry uses is also kept. It cannot be undone here."
+                else if (partial) "This deletes $files left by the unfinished download, and also removes its Library entry, because no other files are left. A file that another Library entry uses is kept. It cannot be undone here."
+                else if (unsaved) "This deletes every file still listed for this post, including any kept from an earlier save, and removes its Library entry. A file that another Library entry uses is kept. It cannot be undone here."
+                else if (count > 1) "This deletes all $count saved files belonging to this post from their folders, and removes this Library entry. A file that another Library entry uses is kept. It cannot be undone here."
+                else "This deletes the file from its folder and removes this Library entry. If another Library entry uses the file, the file is kept. It cannot be undone here.",
+                if (count > 1) "Delete files" else "Delete file",
+                ::closeDeletePrompt,
+            ) {
+                closeDeletePrompt()
+                model.deleteFile(job, partialOnly = partial)
+            }
         }
     }
-    if (bulkDeleteConfirm && selectedJobs.isNotEmpty()) {
-        val count = selectedJobs.size
-        ConfirmDialog(
-            "Delete $count selected ${if (count == 1) "item" else "items"}?",
-            "This deletes the saved files for the selected downloads from their folders and removes their Library entries. It cannot be undone here.",
-            "Delete $count",
-            { bulkDeleteConfirm = false },
-        ) {
-            val targets = selectedJobs
-            bulkDeleteConfirm = false
-            selectedIds = emptySet()
-            model.deleteFilesBulk(targets)
-        }
-    }
-    if (bulkCollectionDialog && selectedIds.isNotEmpty()) {
+    if (bulkCollectionDialog && selectedJobs.isNotEmpty()) {
         CollectionPickerDialog(
-            title = "Move ${selectedIds.size} ${if (selectedIds.size == 1) "item" else "items"} to collection",
+            title = "Move ${selectedJobs.size} ${if (selectedJobs.size == 1) "item" else "items"} to collection",
             initialName = "",
             existing = collectionCounts,
             confirmLabel = "Apply collection",
+            bulk = true,
             onDismiss = { bulkCollectionDialog = false },
             onSave = { name ->
-                val targets = selectedIds
+                val targets = selectedJobs.map { it.id }
                 bulkCollectionDialog = false
-                selectedIds = emptySet()
+                exitSelection()
                 model.setCollectionBulk(targets, name)
             },
         )
@@ -340,43 +438,43 @@ fun LibraryScreen(
             onDismiss = { manageCollections = false },
         )
     }
-    organise?.let { job ->
+    jobs.firstOrNull { it.id == organiseId }?.let { job ->
         CollectionPickerDialog(
             title = "Add to collection",
             initialName = job.collection,
             existing = collectionCounts,
             confirmLabel = "Save collection",
-            onDismiss = { organise = null },
+            onDismiss = { organiseId = null },
             onSave = { name ->
                 model.collection(job, name)
-                organise = null
+                organiseId = null
             },
         )
     }
-    edit?.let { job -> ExportDialog(job, { edit = null }) { start, end, audio -> model.exportMedia(job, start, end, audio); edit = null } }
-    adjustLimit?.let { job ->
-        RetrySizeDialog(job, { adjustLimit = null }) { maxSizeMb ->
-            adjustLimit = null
+    jobs.firstOrNull { it.id == editId }?.let { job -> ExportDialog(job, { editId = null }) { start, end, audio -> model.exportMedia(job, start, end, audio); editId = null } }
+    jobs.firstOrNull { it.id == adjustLimitId }?.let { job ->
+        RetrySizeDialog(job, { adjustLimitId = null }) { maxSizeMb ->
+            adjustLimitId = null
             model.retryWithSizeLimit(job, maxSizeMb)
         }
     }
-    adjustFolder?.let { job ->
+    jobs.firstOrNull { it.id == adjustFolderId }?.let { job ->
         AlertDialog(
-            onDismissRequest = { adjustFolder = null },
+            onDismissRequest = { adjustFolderId = null },
             title = { Text("Change save location") },
             text = {
                 Column {
                     Text("Choose a destination for this download.")
                     if (job.destinationTreeUri != null) {
                         TextButton(onClick = {
-                            adjustFolder = null
+                            adjustFolderId = null
                             model.retryWithFolder(job.id, null)
                         }) { Text("Retry in the default location") }
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { adjustFolder = null; chooseRetryFolder(job) }) { Text("Choose folder") } },
-            dismissButton = { TextButton(onClick = { adjustFolder = null }) { Text("Cancel") } },
+            confirmButton = { TextButton(onClick = { adjustFolderId = null; chooseRetryFolder(job) }) { Text("Choose folder") } },
+            dismissButton = { TextButton(onClick = { adjustFolderId = null }) { Text("Cancel") } },
         )
     }
 
@@ -423,14 +521,10 @@ fun LibraryScreen(
         return
     }
 
-    val active = jobs.filter(::activeDownload)
-    val needsAttention = jobs.filter {
-        it.status == JobStatus.FAILED || (it.status == JobStatus.CANCELLED && it.outputs().isNotEmpty())
-    }
     val selectedQueue = queueView
     if (selectedQueue != null) {
-        BackHandler(enabled = handlesBack) { queueView = null }
-        val queued = if (selectedQueue == LibraryQueueView.ACTIVE) active else needsAttention
+        BackHandler(enabled = handlesBack) { showQueue(null) }
+        val queued = shownJobs
         val bottomPad = if (layout.useRail) SnapTokLayout.BottomClearance else SnapTokLayout.PagePadding
         LazyColumn(
             Modifier.fillMaxSize(),
@@ -438,7 +532,7 @@ fun LibraryScreen(
             verticalArrangement = Arrangement.spacedBy(SnapTokLayout.SectionGap),
         ) {
             item {
-                TextButton(onClick = { queueView = null }) { Text("Back to Library") }
+                TextButton(onClick = { showQueue(null) }) { Text("Back to Library") }
                 Text(selectedQueue.title, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
             }
             if (queued.isEmpty()) item { Text(selectedQueue.emptyMessage, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -459,29 +553,6 @@ fun LibraryScreen(
         mediaTypeFilter = "All"
         platformFilter = "All"
         collection = ""
-    }
-
-    val filtered = remember(jobs, collection, search, filter, mediaTypeFilter, platformFilter, sort, metadataTick) {
-        jobs.filter { job ->
-            (collection.isEmpty() || job.collection == collection) &&
-                matchesLibrarySearch("${job.title} ${job.creator} ${job.caption} ${job.collection}", job.url, search) &&
-                when (filter) {
-                    "Saved" -> job.status == JobStatus.SAVED
-                    "Favourites" -> job.favourite
-                    else -> true
-                } &&
-                (mediaTypeFilter == "All" || jobMediaType(job) == mediaTypeFilter) &&
-                (platformFilter == "All" || platformDisplayName(videoPlatform(job.url)) == platformFilter)
-        }.let { list ->
-            when (sort) {
-                "Oldest" -> list.sortedBy { it.createdAt }
-                "Title" -> list.sortedBy { it.title.lowercase() }
-                "Creator" -> list.sortedWith(compareBy<DownloadJob> { it.creator.isBlank() }.thenBy { it.creator.lowercase() }.thenByDescending { it.createdAt })
-                "Largest file" -> list.sortedByDescending { it.mediaUri?.let(SavedMediaCache::peek)?.bytes ?: -1L }
-                "Longest" -> list.sortedByDescending { it.mediaUri?.let(SavedMediaCache::peek)?.durationMs ?: -1L }
-                else -> list
-            }
-        }
     }
 
     // Handle focusedDownloadId when expanded 2-pane is active.
@@ -550,7 +621,7 @@ fun LibraryScreen(
                         ) {
                             Box(Modifier.weight(1f)) {
                                 PageHeading(
-                                    title = "${selectedIds.size} selected",
+                                    title = "${selectedJobs.size} selected",
                                     description = "Tap items to toggle selection",
                                 )
                             }
@@ -565,7 +636,7 @@ fun LibraryScreen(
                                 }) {
                                     Text(if (filtered.isNotEmpty() && filtered.all { it.id in selectedIds }) "Clear all" else "Select all")
                                 }
-                                TextButton(onClick = { selectedIds = emptySet() }) { Text("Done") }
+                                TextButton(onClick = ::exitSelection) { Text("Done") }
                             }
                         }
                     } else {
@@ -585,7 +656,7 @@ fun LibraryScreen(
                                 PageHeading(title = "Library", description = desc)
                             }
                             if (filtered.isNotEmpty()) {
-                                IconButton(onClick = { selectedIds = setOf(filtered.first().id) }) {
+                                IconButton(onClick = { selectionMode = true }) {
                                     Icon(SnapIcons.SelectAll, "Select items", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
@@ -598,7 +669,7 @@ fun LibraryScreen(
                         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
                             if (active.isNotEmpty()) {
                                 OutlinedButton(
-                                    onClick = { queueView = LibraryQueueView.ACTIVE },
+                                    onClick = { showQueue(LibraryQueueView.ACTIVE) },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
                                 ) {
@@ -607,7 +678,7 @@ fun LibraryScreen(
                             }
                             if (needsAttention.isNotEmpty()) {
                                 OutlinedButton(
-                                    onClick = { queueView = LibraryQueueView.ATTENTION },
+                                    onClick = { showQueue(LibraryQueueView.ATTENTION) },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
                                 ) {
@@ -829,20 +900,21 @@ fun LibraryScreen(
                 val allFavourited = selectedJobs.isNotEmpty() && selectedJobs.all { it.favourite }
                 val shareable = selectedJobs.filter { it.status == JobStatus.SAVED && it.outputs().isNotEmpty() }
                 BulkSelectionBar(
-                    count = selectedIds.size,
+                    count = selectedJobs.size,
                     allFavourited = allFavourited,
                     canShare = shareable.isNotEmpty(),
+                    canDelete = selectedJobs.any { it.canDelete() },
                     reduceMotion = settings.reduceMotion,
                     onCollection = { bulkCollectionDialog = true },
                     onShare = {
                         shareSavedMultiple(context, shareable)
-                        selectedIds = emptySet()
+                        exitSelection()
                     },
                     onFavourite = {
-                        model.setFavouriteBulk(selectedIds, !allFavourited)
-                        selectedIds = emptySet()
+                        model.setFavouriteBulk(selectedJobs.map { it.id }, !allFavourited)
+                        exitSelection()
                     },
-                    onDelete = { bulkDeleteConfirm = true },
+                    onDelete = { askToDelete(selectedJobs, bulk = true) },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(horizontal = SnapTokLayout.PagePadding, vertical = 14.dp),
@@ -946,6 +1018,7 @@ private fun BulkSelectionBar(
     count: Int,
     allFavourited: Boolean,
     canShare: Boolean,
+    canDelete: Boolean,
     reduceMotion: Boolean,
     onCollection: () -> Unit,
     onShare: () -> Unit,
@@ -954,6 +1027,7 @@ private fun BulkSelectionBar(
     modifier: Modifier = Modifier,
 ) {
     val semantics = LocalSnapTokSemanticColors.current
+    val enabled = count > 0
     Surface(
         modifier = modifier
             .widthIn(max = 520.dp)
@@ -970,21 +1044,21 @@ private fun BulkSelectionBar(
         ) {
             Text("$count selected", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onCollection, modifier = Modifier.titaniumPressScale(reduceMotion = reduceMotion)) {
+                IconButton(onClick = onCollection, enabled = enabled, modifier = Modifier.titaniumPressScale(enabled = enabled, reduceMotion = reduceMotion)) {
                     Icon(SnapIcons.Collections, "Move selected to collection")
                 }
-                IconButton(onClick = onFavourite, modifier = Modifier.titaniumPressScale(reduceMotion = reduceMotion)) {
+                IconButton(onClick = onFavourite, enabled = enabled, modifier = Modifier.titaniumPressScale(enabled = enabled, reduceMotion = reduceMotion)) {
                     Icon(
                         if (allFavourited) SnapIcons.Favorite else SnapIcons.FavoriteBorder,
                         if (allFavourited) "Remove selected from favourites" else "Favourite selected",
-                        tint = if (allFavourited) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        tint = if (allFavourited) MaterialTheme.colorScheme.primary else LocalContentColor.current,
                     )
                 }
                 IconButton(onClick = onShare, enabled = canShare, modifier = Modifier.titaniumPressScale(enabled = canShare, reduceMotion = reduceMotion)) {
                     Icon(SnapIcons.Share, "Share selected")
                 }
-                IconButton(onClick = onDelete, modifier = Modifier.titaniumPressScale(reduceMotion = reduceMotion)) {
-                    Icon(SnapIcons.Delete, "Delete selected", tint = MaterialTheme.colorScheme.error)
+                IconButton(onClick = onDelete, enabled = canDelete, modifier = Modifier.titaniumPressScale(enabled = canDelete, reduceMotion = reduceMotion)) {
+                    Icon(SnapIcons.Delete, "Delete selected", tint = if (canDelete) MaterialTheme.colorScheme.error else LocalContentColor.current)
                 }
             }
         }
@@ -1012,6 +1086,7 @@ private fun MediaFirstGridCard(
     retryCurrent: () -> Unit,
     defaultsDiffer: Boolean,
     showDownload: () -> Unit,
+    recover: (DownloadRecoveryAction) -> Unit,
 ) {
     val context = LocalContext.current
     val semantics = LocalSnapTokSemanticColors.current
@@ -1023,11 +1098,12 @@ private fun MediaFirstGridCard(
     val active = activeDownload(job)
     val partial = ended && outputs.isNotEmpty()
     val imported = job.requestKey.startsWith("import:") || job.url == "snaptok:import"
-    val canRetry = ended && !partial && !imported && !job.requestKey.startsWith("export:")
+    val canRetry = canRetryDownload(job)
     val recovery = downloadRecovery(job, outputs.isNotEmpty())
     val openOriginal: (() -> Unit)? = openableOriginalUrl(job.url)?.takeUnless { imported }?.let { url ->
         { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }; Unit }
     }
+    val recoveryAction = recovery.action?.takeIf { it != DownloadRecoveryAction.OPEN_ORIGINAL || openOriginal != null }
     val mediaState = rememberSavedMedia(if (saved) job.mediaUri else null)
     val media = mediaState.second
     var menu by remember { mutableStateOf(false) }
@@ -1247,8 +1323,8 @@ private fun MediaFirstGridCard(
                             canRetry = canRetry,
                             defaultsDiffer = defaultsDiffer,
                             isDetail = false,
-                            showRecoveryButton = false,
-                            recoveryAction = recovery.action,
+                            showRecoveryButton = recoveryAction != null,
+                            recoveryAction = recoveryAction,
                             openOriginal = openOriginal,
                             showDownload = showDownload,
                             organise = organise,
@@ -1262,6 +1338,15 @@ private fun MediaFirstGridCard(
                             outputsNotEmpty = outputs.isNotEmpty(),
                         )
                     }
+                }
+            }
+            if (recoveryAction != null && !selectionMode) {
+                val buttonModifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
+                val padding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                if (recoveryAction == DownloadRecoveryAction.DELETE_PARTIAL) {
+                    OutlinedButton({ recover(recoveryAction) }, buttonModifier, shape = RoundedCornerShape(14.dp), contentPadding = padding) { Text(recoveryAction.label) }
+                } else {
+                    FilledTonalButton({ recover(recoveryAction) }, buttonModifier, shape = RoundedCornerShape(14.dp), contentPadding = padding) { Text(recoveryAction.label) }
                 }
             }
         }
@@ -1281,6 +1366,7 @@ private fun LibraryCard(
     onLongPress: (() -> Unit)?,
     onInspect: (() -> Unit)?,
     play: () -> Unit,
+    playKept: (DownloadJob) -> Unit,
     favourite: () -> Unit,
     organise: () -> Unit,
     remove: () -> Unit,
@@ -1292,12 +1378,7 @@ private fun LibraryCard(
     defaultsDiffer: Boolean,
     isDetail: Boolean,
     showDownload: () -> Unit,
-    chooseFolder: () -> Unit,
-    increaseLimit: () -> Unit,
-    retrySilent: () -> Unit,
-    updateEngineAndRetry: () -> Unit = {},
-    openCookiesVault: () -> Unit = {},
-    openCustomFlags: () -> Unit = {},
+    recover: (DownloadRecoveryAction) -> Unit,
     copyDiagnostics: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -1309,26 +1390,20 @@ private fun LibraryCard(
     val active = activeDownload(job)
     val partial = ended && outputs.isNotEmpty()
     val imported = job.requestKey.startsWith("import:") || job.url == "snaptok:import"
-    val canRetry = ended && !partial && !imported && !job.requestKey.startsWith("export:")
+    val canRetry = canRetryDownload(job)
     val recovery = downloadRecovery(job, outputs.isNotEmpty())
     val openOriginal: (() -> Unit)? = openableOriginalUrl(job.url)?.takeUnless { imported }?.let { url ->
         { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }; Unit }
     }
-    val recoveryButton = recovery.action?.let { action ->
-        val onClick = when (action) {
-            DownloadRecoveryAction.WITHOUT_MUSIC -> retrySilent
-            DownloadRecoveryAction.RETRY -> retry
-            DownloadRecoveryAction.CHOOSE_FOLDER -> chooseFolder
-            DownloadRecoveryAction.INCREASE_LIMIT -> increaseLimit
-            DownloadRecoveryAction.UPDATE_ENGINE -> updateEngineAndRetry
-            DownloadRecoveryAction.SIGN_IN_COOKIES -> openCookiesVault
-            DownloadRecoveryAction.EDIT_FLAGS -> openCustomFlags
-            DownloadRecoveryAction.OPEN_ORIGINAL -> openOriginal ?: return@let null
-            DownloadRecoveryAction.DELETE_PARTIAL -> delete
-        }
-        action to onClick
+    val recoveryAction = recovery.action?.takeIf { it != DownloadRecoveryAction.OPEN_ORIGINAL || openOriginal != null }
+    val showRecoveryButton = recoveryAction != null && !settings.grid
+    val keptFiles = rememberKeptFiles(job)
+    val open: (() -> Unit)? = when {
+        saved && job.mediaUri != null -> play
+        keptFiles != null -> ({ playKept(keptFiles) })
+        else -> null
     }
-    val showRecoveryButton = recoveryButton != null && !settings.grid
+    val opensPhotos = if (saved) album else keptFiles?.outputs().orEmpty().any { it.mimeType.startsWith("image/") }
     var menu by remember { mutableStateOf(false) }
 
     val borderWidth = if (selected || highlighted) 2.dp else SnapTokLayout.CardBorder
@@ -1423,17 +1498,17 @@ private fun LibraryCard(
             if (!selectionMode) {
                 Row(verticalAlignment = Alignment.Top) {
                     FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
-                        if (saved && job.mediaUri != null) {
+                        if (open != null) {
                             FilledTonalButton(
-                                onClick = play,
+                                onClick = open,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .titaniumPressScale(reduceMotion = settings.reduceMotion)
-                                    .semanticsLabel("${if (album) "Open photos" else "Play"} ${job.title}"),
+                                    .semanticsLabel("${if (opensPhotos) "Open photos" else "Play"} ${job.title}"),
                             ) {
-                                Icon(if (album) SnapIcons.FolderOpen else SnapIcons.PlayArrow, null, Modifier.size(18.dp))
+                                Icon(if (opensPhotos) SnapIcons.FolderOpen else SnapIcons.PlayArrow, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(if (album) "Open" else "Play", Modifier.clearAndSetSemantics {})
+                                Text(if (opensPhotos) "Open" else "Play", Modifier.clearAndSetSemantics {})
                             }
                         }
                         if (saved && isDetail && outputs.isNotEmpty()) {
@@ -1443,8 +1518,9 @@ private fun LibraryCard(
                                 modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
                             ) { Text("Share") }
                         }
-                        recoveryButton?.let { (action, onClick) ->
-                            if (partial) OutlinedButton(onClick = onClick, shape = RoundedCornerShape(14.dp)) { Text(action.label) }
+                        recoveryAction?.let { action ->
+                            val onClick = { recover(action) }
+                            if (action == DownloadRecoveryAction.DELETE_PARTIAL) OutlinedButton(onClick = onClick, shape = RoundedCornerShape(14.dp)) { Text(action.label) }
                             else FilledTonalButton(
                                 onClick = onClick,
                                 shape = RoundedCornerShape(14.dp),
@@ -1481,7 +1557,7 @@ private fun LibraryCard(
                             defaultsDiffer = defaultsDiffer,
                             isDetail = isDetail,
                             showRecoveryButton = showRecoveryButton,
-                            recoveryAction = recovery.action,
+                            recoveryAction = recoveryAction,
                             openOriginal = openOriginal,
                             showDownload = showDownload,
                             organise = organise,
@@ -1560,8 +1636,11 @@ private fun JobOverflowMenu(
             }
             DropdownMenuItem(text = { Text("Delete file…") }, onClick = { close(delete) })
         }
-        if (partial && !showRecoveryButton) {
-            DropdownMenuItem(text = { Text("Delete partial files…") }, onClick = { close(delete) })
+        if (partial && (!showRecoveryButton || recoveryAction != DownloadRecoveryAction.DELETE_PARTIAL)) {
+            DropdownMenuItem(
+                text = { Text(if (job.unfinishedOutputs().isNotEmpty()) "Delete partial files…" else "Delete existing files…") },
+                onClick = { close(delete) },
+            )
         }
         if (copyDiagnostics != null && (job.status == JobStatus.FAILED || job.status == JobStatus.RETRYING)) {
             DropdownMenuItem(text = { Text("Copy safe diagnostics") }, onClick = { close(copyDiagnostics) })
@@ -1570,6 +1649,22 @@ private fun JobOverflowMenu(
             DropdownMenuItem(text = { Text("Remove history…") }, onClick = { close(remove) })
         }
     }
+}
+
+/** The files an unfinished re-save left readable, ready for the player; null while checking or when none remain. */
+@Composable
+private fun rememberKeptFiles(job: DownloadJob): DownloadJob? {
+    val context = LocalContext.current
+    val ended = job.status == JobStatus.FAILED || job.status == JobStatus.CANCELLED
+    val uris = remember(ended, job.outputsJson, job.mediaUri) { if (ended) job.outputs().map { it.uri } else emptyList() }
+    val readable by produceState(emptySet<String>(), uris) {
+        value = if (uris.isEmpty()) emptySet() else withContext(Dispatchers.IO) {
+            uris.filterTo(HashSet()) { uri ->
+                runCatching { context.contentResolver.openFileDescriptor(uri.toUri(), "r")?.use { true } }.getOrNull() ?: false
+            }
+        }
+    }
+    return keptFiles(job) { it in readable }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1581,8 +1676,11 @@ private fun CollectionPickerDialog(
     confirmLabel: String,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
+    bulk: Boolean = false,
 ) {
-    var name by remember(initialName) { mutableStateOf(initialName) }
+    var name by rememberSaveable(initialName) { mutableStateOf(initialName) }
+    var removeFromCollection by rememberSaveable { mutableStateOf(false) }
+    val choice = if (bulk) bulkCollectionChoice(name, removeFromCollection) else name
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -1590,12 +1688,26 @@ private fun CollectionPickerDialog(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     name,
-                    { name = it.take(60) },
+                    { name = it.take(60); removeFromCollection = false },
                     modifier = Modifier.fillMaxWidth().semanticsLabel("Collection name"),
                     label = { Text("Collection name") },
                     singleLine = true,
                 )
-                Text("Leave blank to remove from a collection.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    if (bulk) "Nothing changes until you choose a collection." else "Leave blank to remove from a collection.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (bulk) {
+                    FilterChip(
+                        selected = removeFromCollection,
+                        onClick = {
+                            removeFromCollection = !removeFromCollection
+                            if (removeFromCollection) name = ""
+                        },
+                        label = { Text("Remove from collection") },
+                    )
+                }
                 if (existing.isNotEmpty()) {
                     FlowRow(
                         modifier = Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState()),
@@ -1605,7 +1717,7 @@ private fun CollectionPickerDialog(
                         existing.forEach { (item, count) ->
                             FilterChip(
                                 selected = name.trim().equals(item, ignoreCase = true),
-                                onClick = { name = item },
+                                onClick = { name = item; removeFromCollection = false },
                                 label = { Text("$item ($count)") },
                             )
                         }
@@ -1613,7 +1725,7 @@ private fun CollectionPickerDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(name) }) { Text(confirmLabel) } },
+        confirmButton = { TextButton(enabled = choice != null, onClick = { choice?.let(onSave) }) { Text(confirmLabel) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
@@ -1628,12 +1740,12 @@ private fun ManageCollectionsSheet(
     onDelete: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var renaming by remember { mutableStateOf<String?>(null) }
-    var deleting by remember { mutableStateOf<String?>(null) }
+    var renaming by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleting by rememberSaveable { mutableStateOf<String?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     renaming?.let { oldName ->
-        var draft by remember(oldName) { mutableStateOf(oldName) }
+        var draft by rememberSaveable(oldName) { mutableStateOf(oldName) }
         AlertDialog(
             onDismissRequest = { renaming = null },
             title = { Text("Rename collection") },

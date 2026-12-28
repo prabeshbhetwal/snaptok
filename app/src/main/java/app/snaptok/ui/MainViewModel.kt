@@ -3,6 +3,9 @@ package app.snaptok.ui
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -80,6 +83,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val player = MutableStateFlow<DownloadJob?>(null)
     private var openingPlayback: Job? = null
     val storage = MutableStateFlow<StorageSummary?>(null)
+    var deleteRequest by mutableStateOf<DeleteRequest?>(null)
+    /** Says that a confirmed delete left something alone. It stays until dismissed; a snackbar can be replaced or lost to rotation. */
+    var deleteNotice by mutableStateOf<String?>(null)
     val exporting = MutableStateFlow(false)
     val exportProgress = MutableStateFlow<Int?>(null)
     val recentCompletedJobId = MutableStateFlow<String?>(null)
@@ -145,41 +151,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteFilesBulk(targets: List<DownloadJob>) = viewModelScope.launch {
-        val finished = targets.filter { it.status in listOf(JobStatus.SAVED, JobStatus.FAILED, JobStatus.CANCELLED) }
+        val finished = targets.filter { it.canDelete() }
         if (finished.isEmpty()) {
             message("Only finished downloads can be deleted.")
             return@launch
         }
-        var deleted = 0
-        var failed = 0
         try {
-            val storageManager = StorageManager(getApplication(), container.dao)
-            container.publication.withLock {
-                withContext(NonCancellable) {
-                    for (job in finished) {
-                        val outputs = job.outputs()
-                        val outcome = runCatching {
-                            if (outputs.isNotEmpty()) {
-                                storageManager.delete(job)
-                                outputs.forEach { SavedMediaCache.evict(it.uri) }
-                            } else {
-                                container.dao.removeFinished(job.id)
-                            }
-                            SavedMediaCache.evict(job.mediaUri)
-                        }
-                        if (outcome.isSuccess) deleted++ else failed++
-                    }
-                }
+            val outcome = container.publication.withLock {
+                withContext(NonCancellable) { StorageManager(getApplication(), container.dao, container.queue).deleteAll(finished) }
+            }
+            finished.forEach { job ->
+                job.outputs().forEach { SavedMediaCache.evict(it.uri) }
+                SavedMediaCache.evict(job.mediaUri)
             }
             refreshStorage()
-            message(
-                when {
-                    failed == 0 && deleted == 1 -> "1 item deleted"
-                    failed == 0 -> "$deleted items deleted"
-                    deleted > 0 -> "Deleted $deleted items; $failed could not be removed."
-                    else -> "Could not delete selected files. Check folder access."
-                },
-            )
+            val result = bulkDeleteMessage(outcome.deleted, outcome.changed, outcome.errors.size, outcome.keptFiles)
+            if (outcome.changed > 0) deleteNotice = result else message(result)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -225,7 +212,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshStorage() = viewModelScope.launch { storage.value = StorageManager(getApplication(), container.dao).summary() }
+    fun refreshStorage() = viewModelScope.launch { storage.value = StorageManager(getApplication(), container.dao, container.queue).summary() }
 
     fun cleanCache() = viewModelScope.launch {
         val cacheDir = getApplication<Application>().cacheDir
@@ -237,17 +224,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshStorage()
     }
 
-    fun deleteFile(job: DownloadJob) = viewModelScope.launch {
+    fun deleteFile(job: DownloadJob, partialOnly: Boolean = false) = viewModelScope.launch {
+        val all = job.outputs().map { it.uri }.distinct()
+        val files = if (partialOnly) job.unfinishedOutputs().map { it.uri }.distinct() else all
         try {
-            val uris = job.outputs().map { it.uri } + listOfNotNull(job.mediaUri)
-            container.publication.withLock { withContext(NonCancellable) { StorageManager(getApplication(), container.dao).delete(job) } }
-            uris.forEach(SavedMediaCache::evict)
-            message("File deleted")
+            val kept = container.publication.withLock {
+                withContext(NonCancellable) {
+                    StorageManager(getApplication(), container.dao, container.queue).let { if (partialOnly) it.deletePartial(job) else it.delete(job) }
+                }
+            }
+            message(if (partialOnly) partialDeleteMessage(files.size, kept, all.size - files.size) else singleDeleteMessage(files.size, kept))
             refreshStorage()
         } catch (e: CancellationException) {
             throw e
+        } catch (_: DownloadChangedException) {
+            deleteNotice = "This download changed, so nothing was deleted. Check it and try again."
+        } catch (error: EntryStillListedException) {
+            message(error.message!!)
         } catch (_: Exception) {
-            message("Could not delete the file. Check folder access, or delete it in Files.")
+            message(if (files.size > 1) "Could not delete every file. The entry keeps the rest. Check folder access, then try again."
+            else "Could not delete the file. Check folder access, or delete it in Files.")
+        } finally {
+            // Some files may be gone even if others could not be deleted.
+            (if (partialOnly) files else files + listOfNotNull(job.mediaUri)).forEach(SavedMediaCache::evict)
         }
     }
 
@@ -636,7 +635,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun removeHistory(id: String) = viewModelScope.launch {
         try {
             if (container.dao.removeFinished(id) > 0) message("Removed from history. Saved file kept.")
-            else message("Could not remove this entry. Delete its partial files first, or wait for the download to finish.")
+            else message("Could not remove this entry. Delete its files first, or wait for the download to finish.")
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
