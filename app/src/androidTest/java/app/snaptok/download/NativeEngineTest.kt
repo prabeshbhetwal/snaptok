@@ -17,4 +17,13 @@ class NativeEngineTest {
         assertTrue(BundledExtractor.isVersion(version))
         assertTrue(version >= BundledExtractor.VERSION)
     }
+
+    @Test fun verifiesAnUpstreamEngineReleaseWithThePackagedKey() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val assets = instrumentation.context.assets
+        // Unmodified detached signature and checksums from yt-dlp 2026.12.12.
+        val checksums = assets.open("engine-signature/SHA2-256SUMS").use { it.readBytes() }
+        val signature = assets.open("engine-signature/SHA2-256SUMS.sig").use { it.readBytes() }
+        EngineSignature.upstream(instrumentation.targetContext).verify(checksums, signature)
+    }
 }
