@@ -69,6 +69,7 @@ class ShareLifecycleTest {
     @Volatile private var scheduleCalls = 0
     private var schedulingFails = false
     private var hold: CompletableDeferred<Unit>? = null
+    private val opened = mutableListOf<ActivityController<*>>()
 
     @Before fun setup() {
         application = ApplicationProvider.getApplicationContext()
@@ -106,7 +107,10 @@ class ShareLifecycleTest {
     @After fun teardown() {
         linkSubmissionFactory = original
         hold?.complete(Unit)
+        // Compose shares one frame queue between tests. A screen left open would stop the next one drawing.
+        opened.forEach { it.close() }
         container.scope.cancel()
+        settle()
         CurrentPostCapture.tickets.clear()
         CurrentPostCapture.busy.value = false
         CurrentPostCapture.clearDiagnostic()
@@ -137,6 +141,7 @@ class ShareLifecycleTest {
 
     private fun open(intent: Intent, state: Bundle? = null) =
         Robolectric.buildActivity(ShareActivity::class.java, intent)
+            .also { opened += it }
             .let { if (state == null) it.setup() else it.setup(state) }
             .also { settle() }
 
@@ -146,7 +151,9 @@ class ShareLifecycleTest {
         val intent = Intent(application, SaveClipboardActivity::class.java)
         if (floatingTap) intent.putExtra(SaveClipboardActivity.EXTRA_FLOATING_TAP, true)
         if (token != null) intent.putExtra(CurrentPostCapture.EXTRA_TOKEN, token)
-        val controller = Robolectric.buildActivity(SaveClipboardActivity::class.java, intent).setup()
+        val controller = Robolectric.buildActivity(SaveClipboardActivity::class.java, intent)
+        opened += controller
+        controller.setup()
         controller.windowFocusChanged(true)
         settle()
         return controller
@@ -157,14 +164,19 @@ class ShareLifecycleTest {
         return openReader(floatingTap).get()
     }
 
+    private fun controls(activity: ComponentActivity): List<SemanticsNode> =
+        views(activity.window.decorView).filterIsInstance<RootForTest>().first()
+            .semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
+            .filter { it.config.getOrNull(SemanticsActions.OnClick) != null }
+
+    private fun SemanticsNode.says(text: String) =
+        config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == text }
+
     /** Presses what a finger would reach: the control labelled [text], or the area around the card. */
     private fun press(activity: ComponentActivity, text: String?) {
         settle()
-        val root = views(activity.window.decorView).filterIsInstance<RootForTest>().first()
-        val controls = root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
-            .filter { it.config.getOrNull(SemanticsActions.OnClick) != null }
-        val control: SemanticsNode = if (text == null) controls.maxBy { it.size.width * it.size.height }
-        else controls.single { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == text } }
+        val controls = controls(activity)
+        val control = if (text == null) controls.maxBy { it.size.width * it.size.height } else controls.single { it.says(text) }
         control.config[SemanticsActions.OnClick].action?.invoke()
         settle()
     }
@@ -335,8 +347,8 @@ class ShareLifecycleTest {
         settings(shareMode = "sheet", playlistMode = "whole")
         val controller = open(share(VIDEO))
         controller.newIntent(share(PLAYLIST))
-        settle()
         val activity = controller.get()
+        await("the playlist sheet") { controls(activity).any { it.says("Save playlist") } }
         activity.saveFromSheet(activity.pendingShares.last(), DownloadOptions(), wholePlaylist = true)
         await("the playlist read") { reading }
         activity.onBackPressedDispatcher.onBackPressed()
