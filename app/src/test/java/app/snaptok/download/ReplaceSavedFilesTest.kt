@@ -7,10 +7,10 @@ import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.workDataOf
 import app.snaptok.SnapTokApplication
 import app.snaptok.data.*
+import app.snaptok.runBounded
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
@@ -89,7 +89,7 @@ class ReplaceSavedFilesTest {
         assertTrue(old.none { it.uri in gallery.removed })
     }
 
-    @Test fun existingFilesAreRemovedOnlyOnceTheReplacementsAreSaved() = runBlocking {
+    @Test fun existingFilesAreRemovedOnlyOnceTheReplacementsAreSaved() = runBounded {
         savedAlbumWithAMissingFile()
         gallery.beforePublish = { assertTrue(gallery.files.keys.containsAll(old.map { it.uri })) }
         gallery.beforeRemove = {
@@ -105,7 +105,7 @@ class ReplaceSavedFilesTest {
         assertEquals(saved.outputs().first().uri, saved.mediaUri)
     }
 
-    @Test fun failureAtAnyPublicationKeepsExistingFilesAndRecords() = runBlocking {
+    @Test fun failureAtAnyPublicationKeepsExistingFilesAndRecords() = runBounded {
         val recorded = savedAlbumWithAMissingFile()
         for (failing in 1..3) {
             var seen = 0
@@ -117,7 +117,7 @@ class ReplaceSavedFilesTest {
         }
     }
 
-    @Test fun plainRetryThatFailsToPublishKeepsFilesFromAFailedOrCancelledSave() = runBlocking {
+    @Test fun plainRetryThatFailsToPublishKeepsFilesFromAFailedOrCancelledSave() = runBounded {
         for (status in listOf(JobStatus.FAILED, JobStatus.CANCELLED)) {
             endedWithFiles(status)
             var seen = 0
@@ -130,7 +130,7 @@ class ReplaceSavedFilesTest {
         }
     }
 
-    @Test fun failureToRecordTheReplacementsKeepsExistingFilesAndRecords() = runBlocking {
+    @Test fun failureToRecordTheReplacementsKeepsExistingFilesAndRecords() = runBounded {
         val recorded = savedAlbumWithAMissingFile()
         save(object : DownloadDao by dao {
             override suspend fun savedOutputs(id: String, title: String, uri: String, outputs: String, destination: String): Int =
@@ -139,7 +139,7 @@ class ReplaceSavedFilesTest {
         assertOldFilesKept(recorded)
     }
 
-    @Test fun cancellationBetweenPublishingAndRemovalFinishesTheReplacement() = runBlocking {
+    @Test fun cancellationBetweenPublishingAndRemovalFinishesTheReplacement() = runBounded {
         savedAlbumWithAMissingFile()
         lateinit var execution: Job
         val cancelling = object : DownloadDao by dao {
@@ -156,7 +156,7 @@ class ReplaceSavedFilesTest {
         assertEquals(saved.outputs().map { it.uri }, gallery.files.keys.toList())
     }
 
-    @Test fun cancellationWhilePublishingFailsKeepsExistingFilesAndRecords() = runBlocking {
+    @Test fun cancellationWhilePublishingFailsKeepsExistingFilesAndRecords() = runBounded {
         val recorded = savedAlbumWithAMissingFile()
         lateinit var execution: Job
         gallery.beforePublish = { if (it == 2) { execution.cancel(); throw IOException("No space left on device") } }
@@ -167,7 +167,7 @@ class ReplaceSavedFilesTest {
     }
 
     /** An Error skips the worker's rollback, leaving the state that process death would. */
-    @Test fun processDeathDuringPublicationLeavesEveryFileOnRecordAndTheRerunCompletes() = runBlocking {
+    @Test fun processDeathDuringPublicationLeavesEveryFileOnRecordAndTheRerunCompletes() = runBounded {
         val recorded = savedAlbumWithAMissingFile()
         gallery.beforePublish = { if (it == 3) throw AssertionError("Process died") }
         try { save(); fail("Expected the simulated process death") }
@@ -186,7 +186,7 @@ class ReplaceSavedFilesTest {
         assertEquals(saved.outputs().map { it.uri }.toSet(), gallery.files.keys)
     }
 
-    @Test fun deniedRemovalOfAnOldFileDoesNotUndoTheSavedReplacements() = runBlocking {
+    @Test fun deniedRemovalOfAnOldFileDoesNotUndoTheSavedReplacements() = runBounded {
         savedAlbumWithAMissingFile()
         gallery.beforeRemove = { if (it == old[0].uri) throw SecurityException("Folder access revoked") }
         save()
@@ -196,7 +196,7 @@ class ReplaceSavedFilesTest {
         assertFalse(old[1].uri in gallery.files)
     }
 
-    @Test fun deniedRollbackKeepsEarlierFilesAndDoesNotSuggestDeletingThem() = runBlocking {
+    @Test fun deniedRollbackKeepsEarlierFilesAndDoesNotSuggestDeletingThem() = runBounded {
         endedWithFiles(JobStatus.FAILED)
         gallery.beforePublish = { if (it == 2) throw IOException("No space left on device") }
         gallery.beforeRemove = { throw SecurityException("Folder access revoked") }
@@ -225,7 +225,7 @@ class ReplaceSavedFilesTest {
         assertEquals(saved.outputs().map { it.uri }.toSet(), gallery.files.keys)
     }
 
-    @Test fun survivorsOfAFailedRepairAreNotRecordedAsPartialFiles() = runBlocking {
+    @Test fun survivorsOfAFailedRepairAreNotRecordedAsPartialFiles() = runBounded {
         val recorded = savedAlbumWithAMissingFile()
         dao.insert(DownloadJob("other", URL, status = JobStatus.SAVED, mediaUri = old[0].uri,
             outputsJson = encodeOutputs(recorded), requestKey = "other"))
@@ -238,7 +238,7 @@ class ReplaceSavedFilesTest {
         assertFalse(failed.error!!.contains("Delete partial files"))
     }
 
-    @Test fun unchangedFilesAreReusedEvenWhenRecordedUnderAnotherVolumeName() = runBlocking {
+    @Test fun unchangedFilesAreReusedEvenWhenRecordedUnderAnotherVolumeName() = runBounded {
         val legacy = old[0].copy(uri = "content://media/external/images/media/1")
         dao.insert(DownloadJob(ID, URL, status = JobStatus.FAILED, outputsJson = encodeOutputs(listOf(legacy))))
         dao.reset(ID)
@@ -256,7 +256,7 @@ class ReplaceSavedFilesTest {
         assertEquals(listOf(old[0].uri), dao.get(ID)!!.outputs().map { it.uri })
     }
 
-    @Test fun filesSharedByTwoQueuedRepairsSurviveTheFirstSaveAndTheSecondFailure() = runBlocking {
+    @Test fun filesSharedByTwoQueuedRepairsSurviveTheFirstSaveAndTheSecondFailure() = runBounded {
         val recorded = savedAlbumWithAMissingFile()
         dao.insert(DownloadJob("other", URL, status = JobStatus.SAVED, mediaUri = old[0].uri,
             outputsJson = encodeOutputs(recorded), requestKey = "other"))
@@ -280,7 +280,7 @@ class ReplaceSavedFilesTest {
         assertTrue("The last entry to need them replaces them", old.none { it.uri in gallery.files })
     }
 
-    @Test fun filesOnRecordForAnotherEntryAreKeptWhateverItsStatus() = runBlocking {
+    @Test fun filesOnRecordForAnotherEntryAreKeptWhateverItsStatus() = runBounded {
         for (status in listOf(JobStatus.QUEUED, JobStatus.DOWNLOADING, JobStatus.SAVING, JobStatus.RETRYING,
             JobStatus.SAVED, JobStatus.FAILED, JobStatus.CANCELLED)) {
             dao.insert(DownloadJob("other-$status", URL, status = status, outputsJson = encodeOutputs(old), requestKey = "other-$status"))
@@ -292,7 +292,7 @@ class ReplaceSavedFilesTest {
         }
     }
 
-    @Test fun rollbackKeepsAnIdenticalFileThisJobDidNotCreate() = runBlocking {
+    @Test fun rollbackKeepsAnIdenticalFileThisJobDidNotCreate() = runBounded {
         gallery.files.clear()
         val found = "content://media/external_primary/images/media/50"
         gallery.files[found] = "SnapTok-$ID-001"

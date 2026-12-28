@@ -8,6 +8,7 @@ import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.workDataOf
 import app.snaptok.SnapTokApplication
 import app.snaptok.data.*
+import app.snaptok.runBounded
 import kotlinx.coroutines.*
 import org.junit.*
 import org.junit.Assert.*
@@ -51,8 +52,19 @@ class CancelThenRetryTest {
         }
     }
 
-    @Before fun setup() = runBlocking {
-        context = ApplicationProvider.getApplicationContext()
+    private val engines = mutableListOf<SlowEngine>()
+    private fun slowEngine(title: String, finish: () -> Unit = {}) = SlowEngine(title, finish).also { engines += it }
+
+    /** Releases every engine at the end, so a failed assertion is reported instead of waiting for them. */
+    private fun scenario(block: suspend CoroutineScope.() -> Unit) = runBounded {
+        try { block() } finally { engines.forEach { it.release.complete(Unit) } }
+    }
+
+    @Before fun setup() = runBounded {
+        val app = ApplicationProvider.getApplicationContext<SnapTokApplication>()
+        context = app
+        // Startup removes staging folders of jobs missing from the app's own database, and this job is in another one.
+        app.container.scope.coroutineContext.job.children.toList().joinAll()
         db = Room.inMemoryDatabaseBuilder(context, DownloadDatabase::class.java).build()
         queue = DownloadQueue(dao, scheduler)
         dao.insert(DownloadJob(ID, "https://www.tiktok.com/@author/video/1234567890"))
@@ -67,32 +79,30 @@ class CancelThenRetryTest {
         TestListenableWorkerBuilder<DownloadWorker>(context, inputData = workDataOf("jobId" to ID)).build()
             .execute(dao, engine, publisher, false, attempts = queue.attempts)
 
-    private fun lateFinish(finish: () -> Unit, stop: Boolean) = runBlocking(Dispatchers.Default) {
-        withTimeout(30_000) {
-            val first = SlowEngine("first", finish)
-            val second = SlowEngine("second")
-            val oldAttempt = launch { runWorker(first) }
-            val oldStaging = first.started.await()
-            queue.cancel(ID)
-            if (stop) oldAttempt.cancel()
-            queue.retry(ID)
-            val newAttempt = async { runWorker(second) }
-            val newStaging = second.started.await()
-            assertNotEquals(oldStaging, newStaging)
+    private fun lateFinish(finish: () -> Unit, stop: Boolean) = scenario {
+        val first = slowEngine("first", finish)
+        val second = slowEngine("second")
+        val oldAttempt = launch { runWorker(first) }
+        val oldStaging = first.started.await()
+        queue.cancel(ID)
+        if (stop) oldAttempt.cancel()
+        queue.retry(ID)
+        val newAttempt = async { runWorker(second) }
+        val newStaging = second.started.await()
+        assertNotEquals(oldStaging, newStaging)
 
-            first.release.complete(Unit)
-            oldAttempt.join()
-            assertEquals("The retry keeps its state", JobStatus.DOWNLOADING, dao.get(ID)!!.status)
-            assertNull(dao.get(ID)!!.error)
-            assertEquals("second", File(newStaging, "video.mp4.part").readText())
-            assertFalse("The old attempt clears its own staging", oldStaging.exists())
-            assertTrue(published.isEmpty())
+        first.release.complete(Unit)
+        oldAttempt.join()
+        assertEquals("The retry keeps its state", JobStatus.DOWNLOADING, dao.get(ID)!!.status)
+        assertNull(dao.get(ID)!!.error)
+        assertEquals("second", File(newStaging, "video.mp4.part").readText())
+        assertFalse("The old attempt clears its own staging", oldStaging.exists())
+        assertTrue(published.isEmpty())
 
-            second.release.complete(Unit)
-            assertEquals(ListenableWorker.Result.success(), newAttempt.await())
-            assertEquals(JobStatus.SAVED, dao.get(ID)!!.status)
-            assertEquals(listOf("second"), published)
-        }
+        second.release.complete(Unit)
+        assertEquals(ListenableWorker.Result.success(), newAttempt.await())
+        assertEquals(JobStatus.SAVED, dao.get(ID)!!.status)
+        assertEquals(listOf("second"), published)
     }
 
     @Test fun lateStopLeavesTheRetryRunning() = lateFinish({ throw CancellationException("Stopped") }, stop = true)
@@ -100,48 +110,42 @@ class CancelThenRetryTest {
     @Test fun latePermanentFailureLeavesTheRetryRunning() = lateFinish({ throw IOException("Video is private") }, stop = true)
     @Test fun lateSuccessIsNotPublishedOverTheRetry() = lateFinish({}, stop = false)
 
-    @Test fun lateFailureBeforeTheRetryStartsLeavesItQueuedAndRunnable() = runBlocking(Dispatchers.Default) {
-        withTimeout(30_000) {
-            val first = SlowEngine("first") { throw IOException("Video is private") }
-            val oldAttempt = launch { runWorker(first) }
-            first.started.await()
-            queue.cancel(ID)
-            queue.retry(ID)
-            first.release.complete(Unit)
-            oldAttempt.join()
-            assertEquals(JobStatus.QUEUED, dao.get(ID)!!.status)
-            runWorker(SlowEngine("second").also { it.release.complete(Unit) })
-            assertEquals(JobStatus.SAVED, dao.get(ID)!!.status)
-        }
+    @Test fun lateFailureBeforeTheRetryStartsLeavesItQueuedAndRunnable() = scenario {
+        val first = slowEngine("first") { throw IOException("Video is private") }
+        val oldAttempt = launch { runWorker(first) }
+        first.started.await()
+        queue.cancel(ID)
+        queue.retry(ID)
+        first.release.complete(Unit)
+        oldAttempt.join()
+        assertEquals(JobStatus.QUEUED, dao.get(ID)!!.status)
+        runWorker(slowEngine("second").also { it.release.complete(Unit) })
+        assertEquals(JobStatus.SAVED, dao.get(ID)!!.status)
     }
 
-    @Test fun retryOfARunningJobDoesNotDetachItsAttempt() = runBlocking(Dispatchers.Default) {
-        withTimeout(30_000) {
-            val engine = SlowEngine("first")
-            val attempt = launch { runWorker(engine) }
-            engine.started.await()
-            queue.retry(ID)
-            engine.release.complete(Unit)
-            attempt.join()
-            assertEquals(JobStatus.SAVED, dao.get(ID)!!.status)
-        }
+    @Test fun retryOfARunningJobDoesNotDetachItsAttempt() = scenario {
+        val engine = slowEngine("first")
+        val attempt = launch { runWorker(engine) }
+        engine.started.await()
+        queue.retry(ID)
+        engine.release.complete(Unit)
+        attempt.join()
+        assertEquals(JobStatus.SAVED, dao.get(ID)!!.status)
     }
 
-    @Test fun resumedWorkWaitsForTheInterruptedRunToStop() = runBlocking(Dispatchers.Default) {
-        withTimeout(30_000) {
-            val first = SlowEngine("first") { throw CancellationException("Constraint lost") }
-            val second = SlowEngine("second").also { it.release.complete(Unit) }
-            val interrupted = launch { runWorker(first) }
-            first.started.await()
-            interrupted.cancel()
-            val resumed = async(start = CoroutineStart.UNDISPATCHED) { runWorker(second) }
-            delay(200)
-            assertFalse("Both runs would share one job", second.started.isCompleted)
-            first.release.complete(Unit)
-            resumed.await()
-            assertEquals(JobStatus.SAVED, dao.get(ID)!!.status)
-            assertEquals(listOf("second"), published)
-        }
+    @Test fun resumedWorkWaitsForTheInterruptedRunToStop() = scenario {
+        val first = slowEngine("first") { throw CancellationException("Constraint lost") }
+        val second = slowEngine("second").also { it.release.complete(Unit) }
+        val interrupted = launch { runWorker(first) }
+        first.started.await()
+        interrupted.cancel()
+        val resumed = async(start = CoroutineStart.UNDISPATCHED) { runWorker(second) }
+        delay(200)
+        assertFalse("Both runs would share one job", second.started.isCompleted)
+        first.release.complete(Unit)
+        resumed.await()
+        assertEquals(JobStatus.SAVED, dao.get(ID)!!.status)
+        assertEquals(listOf("second"), published)
     }
 
     private companion object { const val ID = "cancel-retry-job" }

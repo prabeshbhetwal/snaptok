@@ -3,6 +3,7 @@ package app.snaptok.data
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import app.snaptok.runBounded
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -16,6 +17,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import android.app.Application
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -235,7 +237,7 @@ class DownloadQueueTest {
         assertTrue(dao.incomplete().isEmpty())
     }
 
-    @Test fun callerCancelledBetweenTheDatabaseAndWorkManagerStillSchedules() = runBlocking {
+    @Test fun callerCancelledBetweenTheDatabaseAndWorkManagerStillSchedules() = runBounded {
         lateinit var caller: Job
         val scheduled = mutableListOf<String>()
         val stored = dao
@@ -283,6 +285,21 @@ class DownloadQueueTest {
         val queued = dao.get("legacy")!!
         assertEquals(JobStatus.QUEUED, queued.status)
         assertEquals(listOf(MediaOutput(uri, "video/mp4", "Legacy")), queued.outputs())
+    }
+
+    @Test fun temporaryFileCleanupKeepsActiveJobsAndRemovesFoldersItDoesNotKnow() = runBlocking {
+        queue.enqueue(URL)
+        val root = File(ApplicationProvider.getApplicationContext<Context>().cacheDir, "cleanup-test")
+        fun part(id: String) = File(root, "$id/attempt/video.mp4.part").apply { parentFile!!.mkdirs(); writeText("part") }
+        val active = part(dao.incomplete().single().id)
+        val unknown = part("unknown")
+        try {
+            queue.cleanTemporaryFiles(root)
+            assertTrue(active.exists())
+            assertFalse(unknown.exists())
+        } finally {
+            root.deleteRecursively()
+        }
     }
 
     private class FakeScheduler : DownloadScheduler {

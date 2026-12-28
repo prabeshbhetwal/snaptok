@@ -19,7 +19,8 @@ class CustomFolderTest {
     private val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
     private val resolver = context.contentResolver
     private val job = DownloadJob(UUID.randomUUID().toString(), "https://www.tiktok.com/@test/video/1234567890", destinationLabel = "Test folder")
-    private val partialName = ".SnapTok-${job.id}.partial.mp4"
+    /** The name every attempt used before each one got its own. */
+    private val fixedPartialName = ".SnapTok-${job.id}.partial.mp4"
     private val finalName = "SnapTok-${job.id}.mp4"
 
     private inner class Folder(val tree: Uri, val fixture: File) {
@@ -84,11 +85,22 @@ class CustomFolderTest {
         assertArrayEquals(fixture.readBytes(), read(Uri.parse(published.uri)))
     }
 
+    /** Publishes with finishing and cleanup both refused, and returns the one document that leaves. */
+    private suspend fun Folder.leavePartial(): Map.Entry<String, Uri> {
+        try {
+            FolderStorage(context, rename = { _, _, _ -> null }, delete = { _, _ -> false }).publish(job, video)
+            fail("A partial file that cannot be removed must be reported")
+        } catch (error: DestinationUnavailableException) {
+            assertTrue(error.message!!, "temporary file" in error.message!!)
+        }
+        return documents().entries.single().also { assertTrue(it.key, it.key.startsWith(".SnapTok-${job.id}.partial-")) }
+    }
+
     /** Neither the partial name nor matching content shows that SnapTok created a document. */
     @Test fun documentsSnapTokDidNotCreateAreKept() = inChosenFolder {
         val content = fixture.readBytes()
         for (existing in listOf(ByteArray(0), content.copyOf(1000), content, byteArrayOf(1, 2, 3))) {
-            val unknown = create(partialName, existing)
+            val unknown = create(fixedPartialName, existing)
             val published = GalleryPublisher(context).publishFile(job, video)
             assertTrue(published.created)
             assertArrayEquals("${existing.size} bytes", existing, read(unknown))
@@ -98,17 +110,23 @@ class CustomFolderTest {
         }
     }
 
+    /** A local folder gives a new document the address of a removed one with the same name. */
+    @Test fun recordOfARemovedPartialNeverMatchesAnotherFile() = inChosenFolder {
+        val first = leavePartial()
+        DocumentsContract.deleteDocument(resolver, first.value)
+        val other = create(fixedPartialName, byteArrayOf(1, 2, 3))
+        val published = FolderStorage(context).publish(job, video)
+        assertTrue(published.created)
+        assertArrayEquals(byteArrayOf(1, 2, 3), read(other))
+        assertEquals(setOf(fixedPartialName, finalName), documents().keys)
+
+        documents().values.forEach { DocumentsContract.deleteDocument(resolver, it) }
+        assertNotEquals("Each attempt has its own name", first.key, leavePartial().key)
+    }
+
     @Test fun retriesReuseTheirOwnPartialUntilItCanBeRemoved() = inChosenFolder {
-        val denied = FolderStorage(context, rename = { _, _, _ -> null }, delete = { _, _ -> false })
-        repeat(3) {
-            try {
-                denied.publish(job, video)
-                fail("A partial file that cannot be removed must be reported")
-            } catch (error: DestinationUnavailableException) {
-                assertTrue(error.message!!, "temporary file" in error.message!!)
-            }
-            assertEquals("No further copies", setOf(partialName), documents().keys)
-        }
+        val partial = leavePartial()
+        repeat(2) { assertEquals("No further copies", partial, leavePartial()) }
         val published = FolderStorage(context).publish(job, video)
         assertTrue(published.created)
         assertEquals(setOf(finalName), documents().keys)

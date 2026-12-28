@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
+import java.util.UUID
 
 open class DestinationUnavailableException(message: String) : IOException(message)
 
@@ -74,7 +75,9 @@ class FolderStorage(
             }
             // Copying again beside a partial file that cannot be removed would fill the folder with them.
             if (!earlierPartialRemoved) throw DestinationUnavailableException(PARTIAL_NOT_REMOVED)
-            val partial = DocumentsContract.createDocument(resolver, parentUri, video.mimeType, "$partialStem.${video.extension}") ?: unavailable()
+            // Local folders use the path as the address, so a name is never reused: a stale record must not match another file.
+            val partialName = "$partialStem-${UUID.randomUUID()}.${video.extension}"
+            val partial = DocumentsContract.createDocument(resolver, parentUri, video.mimeType, partialName) ?: unavailable()
             try {
                 if (!partials.edit().putString(partialKey, partial.toString()).commit()) throw IOException("Could not record the temporary file")
                 val flags = resolver.query(partial, arrayOf(DocumentsContract.Document.COLUMN_FLAGS), null, null, null)?.use {

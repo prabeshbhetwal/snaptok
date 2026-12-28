@@ -92,6 +92,8 @@ class GalleryPublisherTest {
             }
             override suspend fun remove(uri: String) = gallery.remove(uri)
         }
+        // Startup cleanup owns the app's staging folder and does not know this job.
+        val staging = File(context.cacheDir, "album-repair-test")
         suspend fun save(colour: Int) {
             count = 0
             val engine = object : DownloadEngine {
@@ -107,7 +109,7 @@ class GalleryPublisherTest {
                 }
             }
             TestListenableWorkerBuilder<DownloadWorker>(context, inputData = workDataOf("jobId" to job.id)).build()
-                .execute(dao, engine, publisher, false)
+                .execute(dao, engine, publisher, false, stagingDirectory = staging)
         }
         fun bytes(uri: String) = resolver.openInputStream(Uri.parse(uri))!!.use { it.readBytes() }
         try {
@@ -139,7 +141,7 @@ class GalleryPublisherTest {
             }
         } finally {
             published.forEach { runCatching { resolver.delete(Uri.parse(it), null, null) } }
-            File(context.cacheDir, "staging/${job.id}").deleteRecursively()
+            staging.deleteRecursively()
             db.close()
         }
     }
