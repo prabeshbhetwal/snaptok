@@ -93,11 +93,21 @@ class MediaPipelineTest {
         val h264 = format("h264", "video-only.mp4", root, 320, 240, "avc1.42001E")
         val aac = format("aud-aac", "audio-only.m4a", root, audio = "mp4a.40.2")
         val web = listOf(format("vp9", "video-only-vp9.webm", root, 640, 480, "vp9"), format("aud-opus", "audio-only-opus.webm", root, audio = "opus"))
-        // The second source has nothing that belongs in MP4, so its streams are copied into one.
-        for ((formats, expected) in listOf(web + h264 + aac to "h264+aud-aac", web to "vp9+aud-opus")) {
+        val vorbis = format("aud-vorbis", "audio-only-vorbis.webm", root, audio = "vorbis")
+        // FFmpeg cannot put these into an MP4. They are not even downloaded.
+        val vp8 = format("vp8", "v.webm", null, 1280, 720, "vp8")
+        val ac4 = format("aud-ac4", "a.m4a", audio = "ac-4.02.01.03")
+        val aboveLimit = format("h264", "video-only.mp4", root, 1920, 1080, "avc1.42001E")
+        for ((formats, height, expected) in listOf(
+            Triple(web + h264 + aac, 0, "h264+aud-aac"),
+            // The next sources have nothing that belongs in MP4, so their streams are copied into one.
+            Triple(web, 0, "vp9+aud-opus"),
+            Triple(listOf(web.first(), vorbis), 0, "vp9+aud-vorbis"),
+            Triple(listOf(vp8, aboveLimit, ac4, aac), 720, "h264+aud-aac"),
+        )) {
             clearPreviousNativeOutput(root)
             val metadata = File(root, "source.json").apply { writeText(post("fixture", formats).toString()) }
-            val job = DownloadJob("fixture", "fixture")
+            val job = DownloadJob("fixture", "fixture", qualityHeight = height)
             val stdout = extractor.execute(nativeDownloadOptions(job, root) + listOf("--enable-file-urls", "--load-info-json", metadata.absolutePath))
             val selected = JSONObject(File(root, "video.info.json").readText())
             assertEquals(expected, selected.getString("format_id"))
@@ -125,7 +135,13 @@ class MediaPipelineTest {
         fun JSONObject.preferred(by: Int) = put("preference", by)
         fun full(height: Int) = format("full-$height", "v.mp4", null, height * 16 / 9, height, "avc1", "aac")
         fun picture(height: Int) = format("h264-$height", "v.mp4", null, height * 16 / 9, height, "avc1")
-        class Case(val formats: List<JSONObject>, val height: Int, val auto: String, val mp4: String = auto)
+        fun vp9(height: Int) = format("vp9-$height", "v.webm", null, height * 16 / 9, height, "vp9")
+        fun vp8(height: Int) = format("vp8-$height", "v.webm", null, height * 16 / 9, height, "vp8")
+        val unknown = format("unknown-720", "v.webm", null, 1280, 720).apply { remove("vcodec") }
+        val speex = format("aud-speex", "a.ogg", audio = "speex")
+        class Case(val formats: List<JSONObject>, val height: Int, val auto: String?, val mp4: String? = auto) {
+            fun expected(container: String) = if (container == "auto") auto else mp4
+        }
         val cases = listOf(
             Case(hd, 2160, "h264-1080+aud-aac mp4"),
             Case(hd + vp9, 0, "vp9-2160+aud-opus webm", "h264-1080+aud-aac mp4"),
@@ -140,6 +156,18 @@ class MediaPipelineTest {
             Case(sounds + picture(1080) + format("vp9-720", "v.webm", null, 1280, 720, "vp9"), 720, "vp9-720+aud-opus webm", "vp9-720+aud-aac mp4"),
             Case(sounds + picture(1080) + picture(480) + format("vp9-720", "v.webm", null, 1280, 720, "vp9"), 720,
                 "vp9-720+aud-opus webm", "h264-480+aud-aac mp4"),
+            // FFmpeg cannot put VP8 into MP4, so it never replaces what can go there. WebM video of an unknown codec may be VP8.
+            Case(sounds + vp8(720) + picture(1080), 720, "vp8-720+aud-opus webm", "h264-1080+aud-aac mp4"),
+            Case(sounds + vp8(720) + vp9(480) + picture(1080), 720, "vp8-720+aud-opus webm", "vp9-480+aud-aac mp4"),
+            Case(sounds + vp8(1080) + vp9(720), 0, "vp8-1080+aud-opus webm", "vp9-720+aud-aac mp4"),
+            Case(sounds + unknown + picture(1080), 720, "unknown-720+aud-opus webm", "h264-1080+aud-aac mp4"),
+            // Nothing fits, so the smallest size above the limit comes before the codec.
+            Case(sounds + vp9(1080) + picture(2160), 720, "vp9-1080+aud-opus webm", "vp9-1080+aud-aac mp4"),
+            Case(sounds + vp9(1080) + picture(1080) + picture(2160), 720, "h264-1080+aud-aac mp4"),
+            Case(sounds + vp8(1080) + picture(2160), 720, "vp8-1080+aud-opus webm", "h264-2160+aud-aac mp4"),
+            // Sound that FFmpeg cannot put into MP4 is not picked either. This is a rule of the MP4 choice only.
+            Case(listOf(sounds.last(), speex, picture(1080)), 0, null, "h264-1080+aud-opus mp4"),
+            Case(listOf(speex, picture(1080), full(480)), 0, null, "full-480 mp4"),
             Case(sounds + shapes, 720, "portrait-720+aud-aac mp4"),
             Case(sounds + large, 720, "h264-1440+aud-aac mp4"),
             Case(sounds + format("ultrawide", "v.webm", null, 2560, 1066, "vp9") + format("wide", "v.mp4", null, 1920, 800, "avc1"), 1080,
@@ -160,7 +188,7 @@ class MediaPipelineTest {
             Case(listOf(full(1080).preferred(-10), full(720).preferred(-100)), 0, "full-1080 mp4"),
         )
         // One engine start per container and height keeps this quick on the emulator.
-        for (container in listOf("auto", "mp4")) for ((height, group) in cases.groupBy { it.height }) {
+        for (container in listOf("auto", "mp4")) for ((height, group) in cases.filter { it.expected(container) != null }.groupBy { it.height }) {
             val entries = JSONArray(group.mapIndexed { index, case -> post("case$index", case.formats) })
             val metadata = File(root, "source.json").apply {
                 writeText(post("cases", emptyList()).put("_type", "playlist").put("entries", entries).toString())
@@ -168,7 +196,7 @@ class MediaPipelineTest {
             val options = nativeDownloadOptions(DownloadJob("fixture", "https://www.instagram.com/p/Fixture/", qualityHeight = height, container = container), root)
             val chosen = extractor.execute(options + listOf("--simulate", "--print", "%(format_id)s %(ext)s",
                 "--no-clean-info-json", "--load-info-json", metadata.absolutePath)).trim().lines()
-            assertEquals("$container at $height", group.map { if (container == "auto") it.auto else it.mp4 }, chosen)
+            assertEquals("$container at $height", group.map { it.expected(container) }, chosen)
         }
     }
 
@@ -274,6 +302,16 @@ class MediaPipelineTest {
             assertTrue(name, File(root, "$name=ItemB.$extension").isFile)
             if (!job.audioOnly) assertTrue("The same item resumes", resumed in attempt(job, "ItemB", inPost = true))
         }
+        // These ids look the same once they are part of a file name.
+        for ((first, second) in listOf("item.a" to "item_a", "x".repeat(70) to "x".repeat(80), "y".repeat(70) to "y".repeat(64))) {
+            assertFalse(first, resumed in attempt(whole, first, inPost = true))
+            assertFalse("$second took over the streams of $first", resumed in attempt(whole, second, inPost = true))
+            assertTrue("The same item resumes", resumed in attempt(whole, first, inPost = true))
+        }
+        assertTrue("An id that needs no change keeps its name", root.list()!!.any { it.startsWith("video-001=item_a.") })
+        val picked = whole.copy(url = "fixture")
+        attempt(picked, "item.a", inPost = true)
+        assertTrue(resolveDownloadedMediaFile(root, picked).name.matches(Regex("video=item_a=[0-9a-f]{8}\\.mp4")))
         val single = whole.copy(url = "fixture")
         assertFalse(resumed in attempt(single, "Single", inPost = false))
         assertTrue("A single video resumes", resumed in attempt(single, "Single", inPost = false))
@@ -377,7 +415,8 @@ class MediaPipelineTest {
         val instrument = InstrumentationRegistry.getInstrumentation()
         val root = File(instrument.targetContext.cacheDir, "verify-output-${UUID.randomUUID()}").apply { check(mkdirs()) }
         try {
-            listOf("video-only.mp4", "audio-only.m4a", "sample-av.mp4", "video-only-vp9.webm", "audio-only-opus.webm").forEach { name ->
+            listOf("video-only.mp4", "audio-only.m4a", "sample-av.mp4", "video-only-vp9.webm", "audio-only-opus.webm",
+                "audio-only-vorbis.webm").forEach { name ->
                 instrument.context.assets.open(name).use { input -> File(root, name).outputStream().use { input.copyTo(it) } }
             }
             block(root)
