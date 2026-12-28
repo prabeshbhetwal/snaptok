@@ -24,6 +24,7 @@ class DownloadQueue(
     private val platformOptions: ((String) -> DownloadOptions)? = null,
 ) {
     private val lock = Mutex()
+    internal val attempts = JobAttempts()
     val jobs = dao.observeAll()
 
     suspend fun enqueue(text: String, requested: DownloadOptions? = null): String = lock.withLock {
@@ -57,13 +58,13 @@ class DownloadQueue(
                     return@withLock "Queued — you can keep scrolling"
                 }
                 dao.requestOptions(existing.id, options.unmetered, options.charging, options.maxSizeMb)
-                dao.missing(existing.id)
+                attempts.supersede(existing.id) { dao.missing(existing.id) }
                 schedule(existing.id, replace = true)
                 return@withLock "Saved file missing — downloading again"
             }
             if (existing.status in listOf(JobStatus.FAILED, JobStatus.CANCELLED)) {
                 dao.requestOptions(existing.id, options.unmetered, options.charging, options.maxSizeMb)
-                dao.reset(existing.id)
+                attempts.supersede(existing.id) { dao.reset(existing.id) }
                 schedule(existing.id, replace = true)
                 return@withLock "Queued again"
             }
@@ -105,7 +106,7 @@ class DownloadQueue(
     suspend fun retry(id: String) = lock.withLock {
         val job = dao.get(id) ?: return@withLock
         requireDirectDownload(job)
-        if (dao.reset(id) > 0) schedule(id, replace = true)
+        if (attempts.supersede(id) { dao.reset(id) } > 0) schedule(id, replace = true)
     }
 
     suspend fun retryWithFolder(id: String, tree: String?, label: String): String = recover(id) { options ->
@@ -160,9 +161,10 @@ class DownloadQueue(
         }
         val existing = dao.findRequest(key)
         require(existing == null || existing.id == id) { "This download already has an entry with those options. Check Library." }
-        require(dao.resetWithRecoveryOptions(id, options.destinationTreeUri, options.destinationLabel, options.maxSizeMb, options.slideMusic, key) == 1) {
-            "This download is no longer eligible for recovery."
+        val requeued = attempts.supersede(id) {
+            dao.resetWithRecoveryOptions(id, options.destinationTreeUri, options.destinationLabel, options.maxSizeMb, options.slideMusic, key)
         }
+        require(requeued == 1) { "This download is no longer eligible for recovery." }
         schedule(id, replace = true)
         "Queued again"
     }

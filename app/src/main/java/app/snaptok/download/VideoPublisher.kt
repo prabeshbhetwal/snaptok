@@ -155,7 +155,7 @@ class GalleryPublisher(private val context: Context) : VideoPublisher {
                     if (resolver.matchesPublishedFile(uri, video.file)) {
                         existingUri = existingUri ?: uri.toString()
                     } else {
-                        throw DestinationUnavailableException("A conflicting file already exists in the selected folder. Choose another folder and download again.")
+                        throw DestinationConflictException("A conflicting file already exists in the selected folder. Choose another folder and download again.")
                     }
                 } else {
                     resolver.delete(uri, null, null)

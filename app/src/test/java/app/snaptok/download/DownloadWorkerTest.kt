@@ -188,7 +188,7 @@ class DownloadWorkerTest {
         assertEquals(listOf(uri), removed)
         assertNull(db.downloads().get(job.id))
     }
-    @Test fun retryCleansTrackedPartialOutputBeforePublishingAgain() = runBlocking {
+    @Test fun retryRemovesTrackedPartialOutputOnlyAfterTheReplacementIsSaved() = runBlocking {
         val partial = MediaOutput("content://media/external/images/media/old", "image/jpeg", "Old partial")
         db.downloads().outputs(job.id, encodeOutputs(listOf(partial)))
         db.downloads().failed(job.id, JobStatus.FAILED, "Cleanup needed")
@@ -199,16 +199,20 @@ class DownloadWorkerTest {
         val removed = mutableListOf<String>()
         val retryPublisher = object : VideoPublisher {
             override suspend fun publish(job: DownloadJob, video: DownloadedVideo): String {
-                assertEquals(listOf(partial.uri), removed)
+                assertTrue("Existing files must outlive publication", removed.isEmpty())
                 return "content://media/external/images/media/${job.id}"
             }
-            override suspend fun remove(uri: String) { removed += uri }
+            override suspend fun remove(uri: String) {
+                assertEquals(JobStatus.SAVED, db.downloads().get(this@DownloadWorkerTest.job.id)!!.status)
+                removed += uri
+            }
         }
         worker().execute(db.downloads(), photoEngine(), retryPublisher, false)
         val saved = db.downloads().get(job.id)!!
         assertEquals(JobStatus.SAVED, saved.status)
         assertEquals(2, saved.outputs().size)
         assertFalse(saved.outputs().any { it.uri == partial.uri })
+        assertEquals(listOf(partial.uri), removed)
     }
     @Test fun receiptFailureNeverRollsBackReusedSavedAlias() = runBlocking {
         val fixture = File.createTempFile("saved-alias-", ".mp4", context.cacheDir).apply { writeText("fixture") }

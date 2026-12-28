@@ -12,7 +12,10 @@ import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
 
-class DestinationUnavailableException(message: String) : IOException(message)
+open class DestinationUnavailableException(message: String) : IOException(message)
+
+/** The destination already holds a different file under the name this download would use. */
+class DestinationConflictException(message: String) : DestinationUnavailableException(message)
 
 /** SAF access is confined to the folder the user explicitly selected. */
 class FolderStorage(private val context: Context) {
@@ -58,7 +61,7 @@ class FolderStorage(private val context: Context) {
             existing.firstOrNull { it.name == finalName }?.let {
                 val actual = resolver.openInputStream(it.uri)?.use(::hash)
                 if (actual != null && actual.contentEquals(expectedHash)) return@withContext it.uri.toString()
-                throw DestinationUnavailableException("A conflicting file already exists in the selected folder. Choose another folder and download again.")
+                throw DestinationConflictException("A conflicting file already exists in the selected folder. Choose another folder and download again.")
             }
             existing.filter { it.name == partialName }.forEach { DocumentsContract.deleteDocument(resolver, it.uri) }
             val partial = DocumentsContract.createDocument(resolver, parentUri, video.mimeType, partialName) ?: unavailable()

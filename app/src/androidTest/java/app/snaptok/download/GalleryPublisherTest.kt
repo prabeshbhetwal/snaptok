@@ -3,12 +3,20 @@ package app.snaptok.download
 import android.content.Context
 import android.content.ContentValues
 import android.content.ContentResolver
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.os.Bundle
 import android.os.Build
 import android.net.Uri
 import android.provider.MediaStore
+import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.work.testing.TestListenableWorkerBuilder
+import androidx.work.workDataOf
+import app.snaptok.data.DownloadDatabase
 import app.snaptok.data.DownloadJob
+import app.snaptok.data.JobStatus
+import app.snaptok.data.outputs
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -60,6 +68,77 @@ class GalleryPublisherTest {
             uri?.let { context.contentResolver.delete(it, null, null) }
             runCatching { context.contentResolver.delete(pending, null, null) }
             file.delete()
+        }
+    }
+
+    @Test fun savingAnAlbumAgainKeepsSurvivingPhotosUntilReplacementsAreSaved() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val resolver = context.contentResolver
+        val db = Room.inMemoryDatabaseBuilder(context, DownloadDatabase::class.java).build()
+        val dao = db.downloads()
+        val job = DownloadJob(UUID.randomUUID().toString(), "https://www.tiktok.com/@test/photo/1234567890")
+        val gallery = GalleryPublisher(context)
+        val published = mutableSetOf<String>()
+        var failAt = 0
+        var count = 0
+        val publisher = object : VideoPublisher {
+            override suspend fun publish(job: DownloadJob, video: DownloadedVideo): String {
+                val uri = gallery.publish(job, video)
+                published += uri
+                if (++count == failAt) { gallery.remove(uri); throw java.io.IOException("No space left on device") }
+                return uri
+            }
+            override suspend fun remove(uri: String) = gallery.remove(uri)
+        }
+        suspend fun save(colour: Int) {
+            count = 0
+            val engine = object : DownloadEngine {
+                override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo {
+                    directory.mkdirs()
+                    val photos = (1..3).map { index ->
+                        val file = File(directory, "$index.png")
+                        val bitmap = Bitmap.createBitmap(8, 8 * index, Bitmap.Config.ARGB_8888).apply { eraseColor(colour) }
+                        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                        DownloadedVideo(file, "Photo $index", photo = true)
+                    }
+                    return photos.first().copy(extraOutputs = photos.drop(1))
+                }
+            }
+            TestListenableWorkerBuilder<DownloadWorker>(context, inputData = workDataOf("jobId" to job.id)).build()
+                .execute(dao, engine, publisher, false)
+        }
+        fun bytes(uri: String) = resolver.openInputStream(Uri.parse(uri))!!.use { it.readBytes() }
+        try {
+            dao.insert(job)
+            save(Color.RED)
+            val first = dao.get(job.id)!!
+            assertEquals(first.error, JobStatus.SAVED, first.status)
+            val recorded = first.outputs()
+            val survivors = recorded.take(2).associate { it.uri to bytes(it.uri) }
+            gallery.remove(recorded[2].uri)
+            assertEquals(1, dao.missing(job.id))
+
+            failAt = 3
+            save(Color.BLUE)
+            val failed = dao.get(job.id)!!
+            assertEquals(JobStatus.FAILED, failed.status)
+            assertEquals(recorded, failed.outputs())
+            survivors.forEach { (uri, content) -> assertArrayEquals(content, bytes(uri)) }
+
+            failAt = 0
+            assertEquals(1, dao.reset(job.id))
+            save(Color.BLUE)
+            val saved = dao.get(job.id)!!
+            assertEquals(saved.error, JobStatus.SAVED, saved.status)
+            assertEquals(3, saved.outputs().map { it.uri }.distinct().size)
+            saved.outputs().forEach { assertTrue(bytes(it.uri).isNotEmpty()) }
+            survivors.keys.forEach { uri ->
+                resolver.query(Uri.parse(uri), arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { assertEquals(0, it.count) }
+            }
+        } finally {
+            published.forEach { runCatching { resolver.delete(Uri.parse(it), null, null) } }
+            File(context.cacheDir, "staging/${job.id}").deleteRecursively()
+            db.close()
         }
     }
 
