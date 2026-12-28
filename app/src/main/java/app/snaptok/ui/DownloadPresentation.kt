@@ -222,6 +222,15 @@ internal fun shareUrlSummary(url: String): String? {
 internal fun bulkCollectionChoice(name: String, remove: Boolean): String? =
     if (remove) "" else name.trim().ifEmpty { null }
 
+internal fun bulkDeleteMessage(deleted: Int, changed: Int, failed: Int): String {
+    if (deleted == 0 && changed == 0) return "Could not delete selected files. Check folder access."
+    return listOfNotNull(
+        "$deleted ${if (deleted == 1) "item" else "items"} deleted.".takeIf { deleted > 0 },
+        "$changed changed after you were asked, so ${if (changed == 1) "it was" else "they were"} kept.".takeIf { changed > 0 },
+        "$failed could not be removed. Check folder access.".takeIf { failed > 0 },
+    ).joinToString(" ")
+}
+
 internal fun canRetryDownload(job: DownloadJob): Boolean =
     (job.status == JobStatus.FAILED || job.status == JobStatus.CANCELLED) &&
         !job.requestKey.startsWith("export:") && !job.requestKey.startsWith("import:") && job.url != "snaptok:import"
@@ -259,7 +268,10 @@ internal fun downloadRecovery(
         return DownloadRecovery(DownloadRecoveryAction.DELETE_PARTIAL.takeIf { hasPublishedOutputs }, message)
     }
     // The queue only changes a download's options once it has no files, so a plain retry is the one that always works here.
-    if (hasPublishedOutputs) return DownloadRecovery(DownloadRecoveryAction.RETRY, message)
+    if (hasPublishedOutputs) {
+        val action = if (leftIncompleteFiles(job)) DownloadRecoveryAction.DELETE_PARTIAL else DownloadRecoveryAction.RETRY
+        return DownloadRecovery(action, message)
+    }
     if (job.status == JobStatus.CANCELLED) return DownloadRecovery(DownloadRecoveryAction.RETRY, message)
 
     val reason = message.orEmpty()

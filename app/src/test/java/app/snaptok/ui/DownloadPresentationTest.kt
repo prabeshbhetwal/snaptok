@@ -104,6 +104,23 @@ class DownloadPresentationTest {
             error = "The download failed and some published files could not be removed. Restore folder access, then choose Delete partial files.")))
     }
 
+    @Test fun incompleteFilesLeadWithDeleteWhileOtherFilesLeadWithRetry() {
+        val other = job.copy(status = JobStatus.FAILED, error = "The source is temporarily unavailable. Try again later.")
+        val incomplete = other.copy(
+            error = "The download failed and some published files could not be removed. Restore folder access, then choose Delete partial files.")
+        assertEquals(DownloadRecoveryAction.DELETE_PARTIAL, downloadRecovery(incomplete, true).action)
+        assertTrue("Retry must stay in the menu", canRetryDownload(incomplete))
+        assertEquals(DownloadRecoveryAction.RETRY, downloadRecovery(other, true).action)
+    }
+
+    @Test fun bulkDeleteReportsWhatWasKept() {
+        assertEquals("1 item deleted.", bulkDeleteMessage(deleted = 1, changed = 0, failed = 0))
+        assertEquals("2 items deleted. 1 changed after you were asked, so it was kept.", bulkDeleteMessage(deleted = 2, changed = 1, failed = 0))
+        assertEquals("2 changed after you were asked, so they were kept. 1 could not be removed. Check folder access.",
+            bulkDeleteMessage(deleted = 0, changed = 2, failed = 1))
+        assertEquals("Could not delete selected files. Check folder access.", bulkDeleteMessage(deleted = 0, changed = 0, failed = 3))
+    }
+
     @Test fun keptFilesHoldOnlyMediaThatStillOpens() {
         val outputs = listOf(
             MediaOutput("content://gone", "image/jpeg", "1.jpg"),

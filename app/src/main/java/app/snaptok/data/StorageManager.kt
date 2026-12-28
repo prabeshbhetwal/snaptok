@@ -8,6 +8,16 @@ import app.snaptok.download.VideoPublisher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/** The rows and files a delete prompt covers, as they were when it opened. */
+data class DeleteRequest(val targets: List<DownloadJob>, val bulk: Boolean)
+
+class DownloadChangedException : IllegalStateException("This download changed after the delete prompt opened.")
+
+internal fun DownloadJob.canDelete() = status in listOf(JobStatus.SAVED, JobStatus.FAILED, JobStatus.CANCELLED)
+
+internal fun DownloadJob.hasSameFilesAs(other: DownloadJob) =
+    id == other.id && status == other.status && outputs().map { it.uri } == other.outputs().map { it.uri }
+
 data class StorageSummary(val savedBytes: Long, val temporaryBytes: Long, val freeBytes: Long)
 class StorageManager(private val context: Context, private val dao: DownloadDao, private val publisher: VideoPublisher = GalleryPublisher(context)) {
     suspend fun summary(): StorageSummary = withContext(Dispatchers.IO) {
@@ -25,10 +35,16 @@ class StorageManager(private val context: Context, private val dao: DownloadDao,
             .sumOf { it.length() }
         StorageSummary(bytes, dirBytes + exportBytes, freeBytes)
     }
+    /** Deletes only what [job] recorded: if its status or files have changed since, nothing is touched. */
     suspend fun delete(job: DownloadJob): Unit = withContext(Dispatchers.IO) {
         val current = dao.get(job.id) ?: return@withContext
-        require(current.status in listOf(JobStatus.SAVED, JobStatus.FAILED, JobStatus.CANCELLED)) { "Only finished downloads can be deleted." }
-        val outputs = current.outputs(); require(outputs.isNotEmpty())
+        if (!current.hasSameFilesAs(job)) throw DownloadChangedException()
+        require(current.canDelete()) { "Only finished downloads can be deleted." }
+        val outputs = current.outputs()
+        if (outputs.isEmpty()) {
+            dao.removeFinished(current.id)
+            return@withContext
+        }
         val remaining = outputs.toMutableList()
         outputs.forEach { output ->
             publisher.remove(output.uri)

@@ -18,6 +18,8 @@ import app.snaptok.data.DownloadJob
 import app.snaptok.data.JobStatus
 import app.snaptok.data.MediaOutput
 import app.snaptok.data.encodeOutputs
+import app.snaptok.download.DownloadedVideo
+import app.snaptok.download.GalleryPublisher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -140,6 +142,14 @@ class LibraryTrustTest {
             assertShown(By.text("Download details"))
             find(By.desc("Open photos $title")).click()
             assertShown(By.text("1 of 2"))
+            // The image description only exists once its bitmap has decoded.
+            assertShown(By.desc("Photo 1 of 2"))
+            find(By.text("Next")).click()
+            assertShown(By.text("2 of 2"))
+            assertShown(By.desc("Photo 2 of 2"))
+            assertFalse(device.hasObject(By.textStartsWith("Image unavailable")))
+            find(By.text("Previous")).click()
+            assertShown(By.text("1 of 2"))
             find(By.text("Done")).click()
             assertTrue(device.wait(Until.gone(By.text("1 of 2")), 10_000))
 
@@ -169,6 +179,97 @@ class LibraryTrustTest {
         }
     }
 
+    @Test fun itemsThatLeaveTheListAreNoLongerSelectedOrDeletable(): Unit = runBlocking {
+        val previous = container.preferences.snapshot()
+        val saved = UUID.randomUUID().toString()
+        val failed = UUID.randomUUID().toString()
+        val file = photo("hidden-$saved.jpg")
+        try {
+            container.preferences.update { it.copy(grid = false) }
+            container.dao.insert(DownloadJob(failed, "https://www.tiktok.com/@trusttest/video/999999999999999995",
+                title = "Attention fixture", status = JobStatus.FAILED, favourite = true, requestKey = "trust-$failed",
+                error = "The source is temporarily unavailable. Try again later."))
+            container.dao.insert(DownloadJob(saved, "https://www.tiktok.com/@trusttest/photo/999999999999999996",
+                title = "Favourite fixture", status = JobStatus.SAVED, favourite = true, requestKey = "trust-$saved",
+                createdAt = System.currentTimeMillis() + 1_000,
+                mediaUri = Uri.fromFile(file).toString(), outputsJson = outputs(listOf(file))))
+            launch { putExtra("showLibrary", true) }
+            find(By.desc("Show library filters")).click()
+            find(By.text("Favourites")).click()
+            find(By.desc("Select items")).click()
+            find(By.text("Favourite fixture")).click()
+            assertShown(By.text("1 selected"))
+            find(By.desc("Delete selected")).click()
+            assertShown(By.text("Delete 1 selected item?"))
+
+            container.dao.favourite(saved, false)
+            assertTrue("The prompt outlived its target", device.wait(Until.gone(By.text("Delete 1 selected item?")), 10_000))
+            assertShown(By.text("0 selected"))
+            assertTrue(disabled(By.desc("Delete selected")))
+            assertNotNull(container.dao.get(saved))
+            find(By.text("Done")).click()
+
+            find(By.textStartsWith("Needs attention (")).click()
+            find(By.text("Attention fixture")).longClick()
+            assertShown(By.desc("Selected"))
+            device.pressBack()
+            assertShown(By.text("Library"))
+            assertShown(By.desc("Select items"))
+        } finally {
+            deleteRow(saved)
+            deleteRow(failed)
+            file.delete()
+            container.preferences.update { previous }
+        }
+    }
+
+    @Test fun downloadFinishingBehindTheDeletePromptIsKept(): Unit = runBlocking {
+        val previous = container.preferences.snapshot()
+        val saved = UUID.randomUUID().toString()
+        val finishing = UUID.randomUUID().toString()
+        val file = photo("finishing-$finishing.jpg")
+        val video = File(context.cacheDir, "prompt-$saved.mp4")
+        var uri: String? = null
+        try {
+            container.preferences.update { it.copy(grid = true) }
+            instrumentation.context.assets.open("sample.mp4").use { input -> video.outputStream().use { input.copyTo(it) } }
+            val job = DownloadJob(saved, "https://www.tiktok.com/@trusttest/video/999999999999999997",
+                title = "Prompt fixture", status = JobStatus.SAVED, requestKey = "trust-$saved")
+            uri = GalleryPublisher(context).publish(job, DownloadedVideo(video, job.title))
+            container.dao.insert(job.copy(mediaUri = uri))
+            container.dao.insert(DownloadJob(finishing, "https://www.tiktok.com/@trusttest/photo/999999999999999998",
+                title = "Finishing fixture", status = JobStatus.SAVING, charging = true, requestKey = "trust-$finishing"))
+            launch { putExtra("showLibrary", true) }
+            find(By.desc("Select items")).click()
+            find(By.text("Prompt fixture")).click()
+            find(By.text("Finishing fixture")).click()
+            assertShown(By.text("2 selected"))
+            find(By.desc("Delete selected")).click()
+            assertShown(By.text("Delete 1 selected item?"))
+
+            assertEquals(1, container.dao.savedOutputs(finishing, "Finishing fixture", Uri.fromFile(file).toString(),
+                outputs(listOf(file)), "Gallery"))
+            rotate(landscape = true)
+            assertShown(By.text("Delete 1 selected item?"))
+            rotate(landscape = false)
+            assertShown(By.text("Delete 1 selected item?"))
+            find(By.text("Delete 1")).click()
+            withTimeout(10_000) { while (container.dao.get(saved) != null) delay(50) }
+            assertShown(By.desc("Select items"))
+            assertEquals(JobStatus.SAVED, container.dao.get(finishing)?.status)
+            assertTrue(file.isFile)
+        } finally {
+            device.setOrientationNatural()
+            device.unfreezeRotation()
+            deleteRow(saved)
+            deleteRow(finishing)
+            uri?.let { runCatching { context.contentResolver.delete(Uri.parse(it), null, null) } }
+            file.delete()
+            video.delete()
+            container.preferences.update { previous }
+        }
+    }
+
     @Test fun backOnSaveLeavesTheAppWhenASettingsPageWasLeftOpen() {
         val link = "https://www.tiktok.com/@trusttest/video/999999999999999993"
         launch { putExtra(EXTRA_OPEN_FLOATING_SETTINGS, true) }
@@ -190,13 +291,14 @@ class LibraryTrustTest {
             container.dao.insert(DownloadJob(id, "https://www.tiktok.com/@trusttest/video/999999999999999994",
                 title = "Bars fixture", status = JobStatus.SAVED, requestKey = "trust-$id",
                 mediaUri = Uri.fromFile(file).toString()))
-            for (theme in listOf("light", "dark")) {
+            for ((theme, systemBack) in listOf("light" to false, "light" to true, "dark" to false, "dark" to true)) {
                 container.preferences.update { it.copy(theme = theme) }
                 launch { putExtra(EXTRA_PLAY_DOWNLOAD_ID, id) }
                 assertShown(By.text("Now playing"))
                 awaitDarkBarIcons(false, "$theme theme, player open")
-                find(By.text("Done")).click()
+                if (systemBack) device.pressBack() else find(By.text("Done")).click()
                 assertTrue(device.wait(Until.gone(By.text("Now playing")), 10_000))
+                assertShown(By.pkg(context.packageName))
                 awaitDarkBarIcons(theme == "light", "$theme theme, player closed")
             }
         } finally {

@@ -110,10 +110,10 @@ fun LibraryScreen(
     var sortMenu by remember(focusedDownloadId) { mutableStateOf(false) }
     var manageCollections by rememberSaveable(focusedDownloadId) { mutableStateOf(false) }
     var bulkCollectionDialog by rememberSaveable(focusedDownloadId) { mutableStateOf(false) }
-    var bulkDeleteConfirm by rememberSaveable(focusedDownloadId) { mutableStateOf(false) }
+    // The view model holds what the prompt covers: exact across rotation, and gone with the process.
+    var deletePrompt by rememberSaveable(focusedDownloadId) { mutableStateOf(false) }
     // Job dialogs keep only the job id, so they survive rotation and always show the current row.
     var removeId by rememberSaveable(focusedDownloadId) { mutableStateOf<String?>(null) }
-    var deleteId by rememberSaveable(focusedDownloadId) { mutableStateOf<String?>(null) }
     var organiseId by rememberSaveable(focusedDownloadId) { mutableStateOf<String?>(null) }
     var editId by rememberSaveable(focusedDownloadId) { mutableStateOf<String?>(null) }
     var adjustLimitId by rememberSaveable(focusedDownloadId) { mutableStateOf<String?>(null) }
@@ -128,17 +128,70 @@ fun LibraryScreen(
         selectedIds = emptySet()
     }
 
-    // Prune stale IDs if jobs were deleted externally.
-    LaunchedEffect(jobs) {
-        if (selectedIds.isNotEmpty()) {
-            val valid = jobs.mapTo(HashSet()) { it.id }
-            val pruned = selectedIds.filterTo(HashSet()) { it in valid }
-            if (pruned.size != selectedIds.size) selectedIds = pruned
-            if (pruned.isEmpty()) {
-                bulkCollectionDialog = false
-                bulkDeleteConfirm = false
+    val active = jobs.filter(::activeDownload)
+    val needsAttention = jobs.filter {
+        it.status == JobStatus.FAILED || (it.status == JobStatus.CANCELLED && it.outputs().isNotEmpty())
+    }
+    val filtered = remember(jobs, collection, search, filter, mediaTypeFilter, platformFilter, sort, metadataTick) {
+        jobs.filter { job ->
+            (collection.isEmpty() || job.collection == collection) &&
+                matchesLibrarySearch("${job.title} ${job.creator} ${job.caption} ${job.collection}", job.url, search) &&
+                when (filter) {
+                    "Saved" -> job.status == JobStatus.SAVED
+                    "Favourites" -> job.favourite
+                    else -> true
+                } &&
+                (mediaTypeFilter == "All" || jobMediaType(job) == mediaTypeFilter) &&
+                (platformFilter == "All" || platformDisplayName(videoPlatform(job.url)) == platformFilter)
+        }.let { list ->
+            when (sort) {
+                "Oldest" -> list.sortedBy { it.createdAt }
+                "Title" -> list.sortedBy { it.title.lowercase() }
+                "Creator" -> list.sortedWith(compareBy<DownloadJob> { it.creator.isBlank() }.thenBy { it.creator.lowercase() }.thenByDescending { it.createdAt })
+                "Largest file" -> list.sortedByDescending { it.mediaUri?.let(SavedMediaCache::peek)?.bytes ?: -1L }
+                "Longest" -> list.sortedByDescending { it.mediaUri?.let(SavedMediaCache::peek)?.durationMs ?: -1L }
+                else -> list
             }
         }
+    }
+
+    // Bulk actions only ever reach items that are both selected and shown in the current list.
+    val shownJobs = when (queueView) {
+        LibraryQueueView.ACTIVE -> active
+        LibraryQueueView.ATTENTION -> needsAttention
+        null -> filtered
+    }
+    val selectedJobs = remember(shownJobs, selectedIds) { shownJobs.filter { it.id in selectedIds } }
+
+    LaunchedEffect(shownJobs) {
+        if (selectedIds.isNotEmpty()) {
+            val pruned = selectedJobs.mapTo(HashSet()) { it.id }
+            if (pruned.size != selectedIds.size) selectedIds = pruned
+            if (pruned.isEmpty()) bulkCollectionDialog = false
+        }
+    }
+    LaunchedEffect(focusedDownloadId, useTwoPane) {
+        if (focusedDownloadId != null && !useTwoPane) exitSelection()
+    }
+
+    fun showQueue(view: LibraryQueueView?) {
+        exitSelection()
+        queueView = view
+    }
+
+    fun askToDelete(jobs: List<DownloadJob>, bulk: Boolean) {
+        val targets = jobs.filter { it.canDelete() }
+        if (targets.isEmpty()) {
+            model.notify("Only finished downloads can be deleted.")
+            return
+        }
+        model.deleteRequest = DeleteRequest(targets, bulk)
+        deletePrompt = true
+    }
+
+    fun closeDeletePrompt() {
+        deletePrompt = false
+        model.deleteRequest = null
     }
 
     // Warm cached file sizes & durations on demand when sorting by Largest file or Longest.
@@ -163,7 +216,7 @@ fun LibraryScreen(
         model.scrollTopEvents.filter { it == 1 }.collect {
             when {
                 selectionMode -> exitSelection()
-                queueView != null -> queueView = null
+                queueView != null -> showQueue(null)
                 else -> gridState.animateScrollToItem(0)
             }
         }
@@ -202,7 +255,6 @@ fun LibraryScreen(
             .sorted()
             .toList()
     }
-    val selectedJobs = remember(jobs, selectedIds) { jobs.filter { it.id in selectedIds } }
 
     @Composable
     fun JobCard(
@@ -234,7 +286,7 @@ fun LibraryScreen(
                 favourite = { model.favourite(job) },
                 organise = { organiseId = job.id },
                 remove = { removeId = job.id },
-                delete = { deleteId = job.id },
+                delete = { askToDelete(listOf(job), bulk = false) },
                 edit = { editId = job.id },
                 retry = { model.retry(job.id) },
                 cancel = { model.cancel(job.id) },
@@ -261,7 +313,7 @@ fun LibraryScreen(
                 favourite = { model.favourite(job) },
                 organise = { organiseId = job.id },
                 remove = { removeId = job.id },
-                delete = { deleteId = job.id },
+                delete = { askToDelete(listOf(job), bulk = false) },
                 edit = { editId = job.id },
                 retry = { model.retry(job.id) },
                 cancel = { model.cancel(job.id) },
@@ -296,47 +348,56 @@ fun LibraryScreen(
             removeId = null
         }
     }
-    jobs.firstOrNull { it.id == deleteId }?.let { job ->
-        val count = job.outputs().size
-        val unsaved = job.status != JobStatus.SAVED
-        val partial = unsaved && leftIncompleteFiles(job)
-        ConfirmDialog(
-            if (partial) "Delete partial files?" else if (unsaved) "Delete existing files?" else if (count > 1) "Delete $count saved files?" else "Delete saved file?",
-            if (partial) "This deletes $count files published before the download failed, and removes the incomplete history entry. It cannot be undone here."
-            else if (unsaved) "This deletes the files kept from an earlier save of this post, and removes its Library entry. It cannot be undone here."
-            else if (count > 1) "This deletes all $count saved files belonging to this post from their folders, and removes linked history entries. It cannot be undone here."
-            else "This deletes the file from its folder and removes history entries linked to that file. It cannot be undone here.",
-            if (count > 1) "Delete files" else "Delete file",
-            { deleteId = null },
-        ) {
-            model.deleteFile(job)
-            deleteId = null
+    model.deleteRequest?.takeIf { deletePrompt }?.let { request ->
+        val current = if (request.bulk) selectedJobs else jobs
+        val unchanged = request.targets.all { target -> current.any { it.hasSameFilesAs(target) } }
+        LaunchedEffect(request, unchanged) {
+            if (!unchanged) {
+                closeDeletePrompt()
+                model.notify("The downloads to delete changed. Check them and try again.")
+            }
+        }
+        if (unchanged && request.bulk) {
+            val count = request.targets.size
+            ConfirmDialog(
+                "Delete $count selected ${if (count == 1) "item" else "items"}?",
+                "This deletes the saved files for the selected downloads from their folders and removes their Library entries. It cannot be undone here.",
+                "Delete $count",
+                ::closeDeletePrompt,
+            ) {
+                closeDeletePrompt()
+                exitSelection()
+                model.deleteFilesBulk(request.targets)
+            }
+        } else if (unchanged) {
+            val job = request.targets.single()
+            val count = job.outputs().size
+            val unsaved = job.status != JobStatus.SAVED
+            val partial = unsaved && leftIncompleteFiles(job)
+            ConfirmDialog(
+                if (partial) "Delete partial files?" else if (unsaved) "Delete existing files?" else if (count > 1) "Delete $count saved files?" else "Delete saved file?",
+                if (partial) "This deletes $count files published before the download failed, and removes the incomplete history entry. It cannot be undone here."
+                else if (unsaved) "This deletes the files kept from an earlier save of this post, and removes its Library entry. It cannot be undone here."
+                else if (count > 1) "This deletes all $count saved files belonging to this post from their folders, and removes linked history entries. It cannot be undone here."
+                else "This deletes the file from its folder and removes history entries linked to that file. It cannot be undone here.",
+                if (count > 1) "Delete files" else "Delete file",
+                ::closeDeletePrompt,
+            ) {
+                closeDeletePrompt()
+                model.deleteFile(job)
+            }
         }
     }
-    if (bulkDeleteConfirm && selectedJobs.isNotEmpty()) {
-        val count = selectedJobs.size
-        ConfirmDialog(
-            "Delete $count selected ${if (count == 1) "item" else "items"}?",
-            "This deletes the saved files for the selected downloads from their folders and removes their Library entries. It cannot be undone here.",
-            "Delete $count",
-            { bulkDeleteConfirm = false },
-        ) {
-            val targets = selectedJobs
-            bulkDeleteConfirm = false
-            exitSelection()
-            model.deleteFilesBulk(targets)
-        }
-    }
-    if (bulkCollectionDialog && selectedIds.isNotEmpty()) {
+    if (bulkCollectionDialog && selectedJobs.isNotEmpty()) {
         CollectionPickerDialog(
-            title = "Move ${selectedIds.size} ${if (selectedIds.size == 1) "item" else "items"} to collection",
+            title = "Move ${selectedJobs.size} ${if (selectedJobs.size == 1) "item" else "items"} to collection",
             initialName = "",
             existing = collectionCounts,
             confirmLabel = "Apply collection",
             bulk = true,
             onDismiss = { bulkCollectionDialog = false },
             onSave = { name ->
-                val targets = selectedIds
+                val targets = selectedJobs.map { it.id }
                 bulkCollectionDialog = false
                 exitSelection()
                 model.setCollectionBulk(targets, name)
@@ -445,14 +506,10 @@ fun LibraryScreen(
         return
     }
 
-    val active = jobs.filter(::activeDownload)
-    val needsAttention = jobs.filter {
-        it.status == JobStatus.FAILED || (it.status == JobStatus.CANCELLED && it.outputs().isNotEmpty())
-    }
     val selectedQueue = queueView
     if (selectedQueue != null) {
-        BackHandler(enabled = handlesBack) { queueView = null }
-        val queued = if (selectedQueue == LibraryQueueView.ACTIVE) active else needsAttention
+        BackHandler(enabled = handlesBack) { showQueue(null) }
+        val queued = shownJobs
         val bottomPad = if (layout.useRail) SnapTokLayout.BottomClearance else SnapTokLayout.PagePadding
         LazyColumn(
             Modifier.fillMaxSize(),
@@ -460,7 +517,7 @@ fun LibraryScreen(
             verticalArrangement = Arrangement.spacedBy(SnapTokLayout.SectionGap),
         ) {
             item {
-                TextButton(onClick = { queueView = null }) { Text("Back to Library") }
+                TextButton(onClick = { showQueue(null) }) { Text("Back to Library") }
                 Text(selectedQueue.title, modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
             }
             if (queued.isEmpty()) item { Text(selectedQueue.emptyMessage, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -481,29 +538,6 @@ fun LibraryScreen(
         mediaTypeFilter = "All"
         platformFilter = "All"
         collection = ""
-    }
-
-    val filtered = remember(jobs, collection, search, filter, mediaTypeFilter, platformFilter, sort, metadataTick) {
-        jobs.filter { job ->
-            (collection.isEmpty() || job.collection == collection) &&
-                matchesLibrarySearch("${job.title} ${job.creator} ${job.caption} ${job.collection}", job.url, search) &&
-                when (filter) {
-                    "Saved" -> job.status == JobStatus.SAVED
-                    "Favourites" -> job.favourite
-                    else -> true
-                } &&
-                (mediaTypeFilter == "All" || jobMediaType(job) == mediaTypeFilter) &&
-                (platformFilter == "All" || platformDisplayName(videoPlatform(job.url)) == platformFilter)
-        }.let { list ->
-            when (sort) {
-                "Oldest" -> list.sortedBy { it.createdAt }
-                "Title" -> list.sortedBy { it.title.lowercase() }
-                "Creator" -> list.sortedWith(compareBy<DownloadJob> { it.creator.isBlank() }.thenBy { it.creator.lowercase() }.thenByDescending { it.createdAt })
-                "Largest file" -> list.sortedByDescending { it.mediaUri?.let(SavedMediaCache::peek)?.bytes ?: -1L }
-                "Longest" -> list.sortedByDescending { it.mediaUri?.let(SavedMediaCache::peek)?.durationMs ?: -1L }
-                else -> list
-            }
-        }
     }
 
     // Handle focusedDownloadId when expanded 2-pane is active.
@@ -572,7 +606,7 @@ fun LibraryScreen(
                         ) {
                             Box(Modifier.weight(1f)) {
                                 PageHeading(
-                                    title = "${selectedIds.size} selected",
+                                    title = "${selectedJobs.size} selected",
                                     description = "Tap items to toggle selection",
                                 )
                             }
@@ -620,7 +654,7 @@ fun LibraryScreen(
                         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
                             if (active.isNotEmpty()) {
                                 OutlinedButton(
-                                    onClick = { queueView = LibraryQueueView.ACTIVE },
+                                    onClick = { showQueue(LibraryQueueView.ACTIVE) },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
                                 ) {
@@ -629,7 +663,7 @@ fun LibraryScreen(
                             }
                             if (needsAttention.isNotEmpty()) {
                                 OutlinedButton(
-                                    onClick = { queueView = LibraryQueueView.ATTENTION },
+                                    onClick = { showQueue(LibraryQueueView.ATTENTION) },
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
                                 ) {
@@ -851,7 +885,7 @@ fun LibraryScreen(
                 val allFavourited = selectedJobs.isNotEmpty() && selectedJobs.all { it.favourite }
                 val shareable = selectedJobs.filter { it.status == JobStatus.SAVED && it.outputs().isNotEmpty() }
                 BulkSelectionBar(
-                    count = selectedIds.size,
+                    count = selectedJobs.size,
                     allFavourited = allFavourited,
                     canShare = shareable.isNotEmpty(),
                     reduceMotion = settings.reduceMotion,
@@ -861,10 +895,10 @@ fun LibraryScreen(
                         exitSelection()
                     },
                     onFavourite = {
-                        model.setFavouriteBulk(selectedIds, !allFavourited)
+                        model.setFavouriteBulk(selectedJobs.map { it.id }, !allFavourited)
                         exitSelection()
                     },
-                    onDelete = { bulkDeleteConfirm = true },
+                    onDelete = { askToDelete(selectedJobs, bulk = true) },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(horizontal = SnapTokLayout.PagePadding, vertical = 14.dp),
@@ -1610,13 +1644,16 @@ private fun JobOverflowMenu(
 @Composable
 private fun rememberKeptFiles(job: DownloadJob): DownloadJob? {
     val context = LocalContext.current
-    return produceState<DownloadJob?>(null, job) {
-        value = withContext(Dispatchers.IO) {
-            keptFiles(job) { uri ->
+    val ended = job.status == JobStatus.FAILED || job.status == JobStatus.CANCELLED
+    val uris = remember(ended, job.outputsJson, job.mediaUri) { if (ended) job.outputs().map { it.uri } else emptyList() }
+    val readable by produceState(emptySet<String>(), uris) {
+        value = if (uris.isEmpty()) emptySet() else withContext(Dispatchers.IO) {
+            uris.filterTo(HashSet()) { uri ->
                 runCatching { context.contentResolver.openFileDescriptor(uri.toUri(), "r")?.use { true } }.getOrNull() ?: false
             }
         }
-    }.value
+    }
+    return keptFiles(job) { it in readable }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
