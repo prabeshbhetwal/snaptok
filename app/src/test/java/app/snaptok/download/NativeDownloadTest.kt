@@ -40,7 +40,7 @@ class NativeDownloadTest {
             assertEquals(fixed, value(fixed, "--merge-output-format"))
             assertEquals(fixed, value(fixed, "--remux-video"))
         }
-        for (container in VIDEO_CONTAINERS) assertEquals("SnapTokPlan:when=pre_process;container=$container", value(container, "--use-postprocessor"))
+        for (container in VIDEO_CONTAINERS) assertEquals("SnapTokPlan:when=pre_process;container=$container;height=0", value(container, "--use-postprocessor"))
         assertEquals("Queued jobs keep MP4", "mp4", DownloadJob("fixture", "fixture").container)
     }
 

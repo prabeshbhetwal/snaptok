@@ -3,6 +3,7 @@ package app.snaptok.download
 import android.content.Context
 import app.snaptok.core.AvailableQualities
 import app.snaptok.core.DownloadDiagnostics
+import app.snaptok.core.FailurePolicy
 import app.snaptok.core.MediaChoice
 import app.snaptok.core.VideoLink
 import app.snaptok.core.VideoQuality
@@ -179,7 +180,12 @@ class YtDlpEngine(
                     } ?: throw error
                 }
                 val source = nativeAlbumFallback(job, error.message) ?: throw error
-                downloadSocialAlbum(photoDownloader, source, job, directory, progress) ?: throw error
+                withTimeout(PHOTO_TIMEOUT_MS) {
+                    albumInsteadOf(error, { loadAlbum(source, job.url) }) { album, whole ->
+                        // As in every other partial save, only the photos themselves are kept.
+                        photoDownloader.downloadAlbum(if (whole) job else job.copy(photoMode = "images"), album, directory, source, progress)
+                    }
+                }
             }
         }
 
@@ -190,13 +196,14 @@ class YtDlpEngine(
         directory: File,
         progress: (Int) -> Unit,
     ): DownloadedVideo? = withTimeout(PHOTO_TIMEOUT_MS) {
-        val album = when (source) {
-            PhotoSource.X -> XPhotoPost.load(job.url)
-            PhotoSource.INSTAGRAM -> InstagramPhotoPost.load(job.url)
-            PhotoSource.YOUTUBE -> YouTubePhotoPost.load(job.url)
-            PhotoSource.TIKTOK -> error("TikTok albums use the dedicated photo route")
-        }
-        album?.let { downloader.downloadAlbum(job, it, directory, source, progress) }
+        loadAlbum(source, job.url)?.let { downloader.downloadAlbum(job, it, directory, source, progress) }
+    }
+
+    private suspend fun loadAlbum(source: PhotoSource, url: String): PhotoPost? = when (source) {
+        PhotoSource.X -> XPhotoPost.load(url)
+        PhotoSource.INSTAGRAM -> InstagramPhotoPost.load(url)
+        PhotoSource.YOUTUBE -> YouTubePhotoPost.load(url)
+        PhotoSource.TIKTOK -> error("TikTok albums use the dedicated photo route")
     }
 
     private suspend fun downloadStandard(
@@ -237,7 +244,7 @@ class YtDlpEngine(
                     }
                     failure?.let { throw it }
                     val file = resolveDownloadedMediaFile(directory, job)
-                    val info = File(directory, "video.info.json")
+                    val info = File(directory, "${stagedName(directory)}.info.json")
                     val metadata = runCatching { JSONObject(info.readText()) }.getOrNull()
                     verifyNativeOutput(file, job.audioOnly, maxBytes, metadata, output, job.container)
                     val title = metadata?.optString("title")?.takeUnless { it == "null" }?.take(160).orEmpty().ifBlank { "Video" }
@@ -482,21 +489,22 @@ private fun resolvePlaylistEntryUrl(parentUrl: String, entry: JSONObject): Strin
 }
 
 internal fun resolveDownloadedMediaFile(directory: File, job: DownloadJob): File {
+    val name = stagedName(directory)
     val preferred = when {
-        job.audioOnly && job.audioFormat == "m4a" -> File(directory, "video.m4a")
+        job.audioOnly && job.audioFormat == "m4a" -> File(directory, "$name.m4a")
         job.audioOnly -> null
-        job.container == "auto" -> File(directory, "video.webm").takeIf(File::isFile) ?: File(directory, "video.mp4")
-        else -> File(directory, "video.${job.container}")
+        job.container == "auto" -> File(directory, "$name.webm").takeIf(File::isFile) ?: File(directory, "$name.mp4")
+        else -> File(directory, "$name.${job.container}")
     }
     if (preferred != null && preferred.isFile) return preferred
 
     val ignoredExtensions = setOf("json", "part", "ytdl", "srt", "vtt", "jpg", "jpeg", "png", "webp", "txt")
     return directory.listFiles().orEmpty()
         // A second dot marks a stream that was never merged, such as video.f137.mp4.
-        .filter { it.isFile && it.nameWithoutExtension == "video" && it.extension.lowercase() !in ignoredExtensions }
+        .filter { it.isFile && it.nameWithoutExtension == name && it.extension.lowercase() !in ignoredExtensions }
         .maxByOrNull { it.length() }
         ?: preferred
-        ?: File(directory, if (job.audioOnly) "video.m4a" else "video.mp4")
+        ?: File(directory, if (job.audioOnly) "$name.m4a" else "$name.mp4")
 }
 
 internal fun nativeDownloadOptions(job: DownloadJob, directory: File, cookieFile: File? = null): List<String> = buildList {
@@ -528,8 +536,9 @@ internal fun nativeDownloadOptions(job: DownloadJob, directory: File, cookieFile
             else -> job.container to job.container
         }
         addAll(listOf("-f", VideoQuality.SELECTOR, "--merge-output-format", merged, "--remux-video", remuxed))
-        addAll(listOf("--use-postprocessor", "SnapTokPlan:when=pre_process;container=${job.container}"))
     }
+    addAll(listOf("--use-postprocessor", "SnapTokPlan:when=pre_process;" +
+        if (job.audioOnly) "container=audio" else "container=${job.container};height=${job.qualityHeight}"))
     if (job.embedMetadata) {
         add("--embed-metadata")
     }
@@ -541,8 +550,9 @@ internal fun nativeDownloadOptions(job: DownloadJob, directory: File, cookieFile
         job.qualityHeight > 0 -> addAll(listOf("-S", "res:${job.qualityHeight}"))
     }
     cookieFile?.let { addAll(listOf("--cookies", it.absolutePath)) }
-    // A post with several items gets video-001, video-002 and so on. A single video keeps its plain name.
-    val stem = if (wholePost) "video%(playlist_index&-{:03d}|)s" else "video"
+    // A post with several items gets video-001=ID, video-002=ID and so on, and a chosen item video=ID. The snaptok_plan
+    // plugin gives the id. A single video keeps its plain name.
+    val stem = (if (wholePost) "video%(playlist_index&-{:03d}|)s" else "video") + "%(snaptok_item|)s"
     addAll(listOf("-o", File(directory, "$stem.%(ext)s").absolutePath))
 }
 
@@ -565,6 +575,31 @@ internal fun nativeTikTokPhotoAliasId(job: DownloadJob, stderr: String?): String
     }
 }
 
+/** The snaptok_instagram plugin says this when it got none of the items, with their number if Instagram stated it. */
+private val itemsNotReturned = Regex("Instagram did not return the items of this post(?: \\(([0-9]{1,3}) expected\\))?")
+
+/**
+ * Saves the photo album that a public page shows for a post that the engine could not read. If the engine knew of more
+ * items than the album has, the result is incomplete. [save] is told whether the album is whole.
+ */
+internal suspend fun albumInsteadOf(
+    error: NativeExtractorException,
+    load: suspend () -> PhotoPost?,
+    save: suspend (album: PhotoPost, whole: Boolean) -> DownloadedVideo,
+): DownloadedVideo {
+    val withheld = itemsNotReturned.find(error.message.orEmpty())
+    val album = try { load() } catch (failure: IOException) {
+        currentCoroutineContext().ensureActive()
+        // Signing in is what helps here, whatever the public page answered.
+        throw if (withheld != null && error is CookiesPausedException) error else failure
+    } ?: throw error
+    val expected = withheld?.groupValues?.get(1)?.toIntOrNull() ?: 0
+    val found = album.images.size
+    if (found >= expected) return save(album, true)
+    return save(album, false).copy(incomplete = IncompletePost(
+        "$found of $expected items were saved. ${FailurePolicy.classify(error).message}", error))
+}
+
 /** A photo probe follows a definite native no-video result for a post with no selected video index. */
 internal fun nativeAlbumFallback(job: DownloadJob, stderr: String?): PhotoSource? {
     if (job.itemIndex != 1) return null
@@ -574,7 +609,7 @@ internal fun nativeAlbumFallback(job: DownloadJob, stderr: String?): PhotoSource
             id == URI.create(job.url).rawPath.trimEnd('/').substringAfterLast('/') &&
             reason == "No video could be found in this tweet" -> PhotoSource.X
         provider.equals("instagram", ignoreCase = true) && InstagramPhotoPost.isSource(job.url) &&
-            (reason == "There is no video in this post" || reason == "Instagram did not return the items of this post" ||
+            (reason == "There is no video in this post" || itemsNotReturned.matches(reason) ||
                 reason == "No video formats found!" ||
                 reason.startsWith("No video formats found!; please report this issue")) -> PhotoSource.INSTAGRAM
         else -> null

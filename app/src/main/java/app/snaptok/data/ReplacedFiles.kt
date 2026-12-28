@@ -2,6 +2,11 @@ package app.snaptok.data
 
 private val itemLabel = Regex("^([0-9]{1,3})/([0-9]{1,3}) · ")
 private val firstItemLabel = Regex("^([0-9]{1,3}) (?:photos|items) · (Slideshow · )?")
+/**
+ * Posts that nobody can add items to, remove items from or reorder once they are posted. An edited X post gets a new id.
+ * Every other source may put another item in the same place, even without changing the number of items.
+ */
+private val fixedPosts = listOf("TikTok:", "X:")
 private const val SHORTCODE_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
 /**
@@ -13,9 +18,10 @@ internal fun MediaOutput.replaces(earlier: MediaOutput): Boolean {
     val old = earlier.place ?: return false
     if (mimeType.substringBefore('/') != earlier.mimeType.substringBefore('/')) return false
     if (new.id.isNotEmpty() && old.id.isNotEmpty()) return new.id == old.id
-    // Positions shift when an item is removed, so they count only while the post is no shorter than it was.
-    // A kept file has already outlived such a change.
-    return !earlier.kept && postKey(new.post) == postKey(old.post) && new.position == old.position && new.of >= old.of
+    // Without both ids only the position is left, and it names the same item only in a post that cannot change.
+    // A shorter answer from the source is incomplete, and a kept file has already outlived a change.
+    return !earlier.kept && new.post == old.post && fixedPosts.any { new.post.startsWith(it) } &&
+        new.position == old.position && new.of >= old.of
 }
 
 /** Files recorded before places were get one from the label they were saved with, where it is clear. */
@@ -52,9 +58,4 @@ internal fun instagramShortcode(number: String): String {
         rest = quotient
     } while (rest.signum() > 0)
     return code.reverse().toString()
-}
-
-private fun postKey(sourceId: String): String {
-    val number = sourceId.substringAfter("Instagram:", "")
-    return if (number.isNotEmpty() && number.all { it in '0'..'9' }) "Instagram:${instagramShortcode(number)}" else sourceId
 }

@@ -195,7 +195,8 @@ class DownloadQueue(
         val key = if (options.destinationTreeUri == job.destinationTreeUri && options.slideMusic == job.slideMusic) {
             job.requestKey
         } else {
-            downloadRequestKey(job.url, options)
+            // The same rule as for a new request, which must find this entry again.
+            dao.requestKeyFor(job.url, options, ::isAvailable)
         }
         val existing = dao.findRequest(key)
         require(existing == null || existing.id == id) { "This download already has an entry with those options. Check Library." }

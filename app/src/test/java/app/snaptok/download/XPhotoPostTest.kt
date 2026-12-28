@@ -80,6 +80,7 @@ class XPhotoPostTest {
         assertEquals(PhotoSource.INSTAGRAM, nativeAlbumFallback(instagram, "ERROR: [Instagram] BoHk1haB5tM: There is no video in this post"))
         assertEquals(PhotoSource.INSTAGRAM, nativeAlbumFallback(instagram, "ERROR: [Instagram] 1234: No video formats found!; please report this issue"))
         assertEquals(PhotoSource.INSTAGRAM, nativeAlbumFallback(instagram, "ERROR: [Instagram] BoHk1haB5tM: Instagram did not return the items of this post"))
+        assertEquals(PhotoSource.INSTAGRAM, nativeAlbumFallback(instagram, "ERROR: [Instagram] BoHk1haB5tM: Instagram did not return the items of this post (5 expected)"))
         assertNull(nativeAlbumFallback(instagram, "ERROR: [Instagram] BoHk1haB5tM: Instagram sent an empty media response."))
         assertNull(nativeAlbumFallback(instagram.copy(itemIndex = 2), "ERROR: [Instagram] 1234: No video formats found!"))
     }

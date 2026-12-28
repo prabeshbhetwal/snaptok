@@ -461,15 +461,12 @@ fun SaveScreen(
                 indeterminate = indeterminate,
                 queueBadge = queueBadge,
                 trailing = {
+                    val action = capsuleAction(liveJob)
                     TextButton(onClick = {
-                        if (isSaved) {
-                            model.dismissRecentCompletion()
-                            model.openJob(liveJob.id)
-                        } else {
-                            showDownload(liveJob.id)
-                        }
+                        if (isSaved) model.dismissRecentCompletion()
+                        if (action == "Play") model.openJob(liveJob.id) else showDownload(liveJob.id)
                     }) {
-                        Text(if (isSaved) "Play" else "Details")
+                        Text(action)
                     }
                 },
             )

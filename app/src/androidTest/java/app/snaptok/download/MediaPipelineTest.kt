@@ -136,6 +136,10 @@ class MediaPipelineTest {
             Case(hd + av1Webm, 0, "av1-2160+aud-opus webm", "av1-2160+aud-aac mp4"),
             Case(sounds + nearHd, 0, "vp9-1120+aud-opus webm", "h264-1080+aud-aac mp4"),
             Case(sounds + nearHd, 1080, "h264-1080+aud-aac mp4"),
+            // The limit comes before the container. VP9 goes into MP4 only when nothing else fits within the limit.
+            Case(sounds + picture(1080) + format("vp9-720", "v.webm", null, 1280, 720, "vp9"), 720, "vp9-720+aud-opus webm", "vp9-720+aud-aac mp4"),
+            Case(sounds + picture(1080) + picture(480) + format("vp9-720", "v.webm", null, 1280, 720, "vp9"), 720,
+                "vp9-720+aud-opus webm", "h264-480+aud-aac mp4"),
             Case(sounds + shapes, 720, "portrait-720+aud-aac mp4"),
             Case(sounds + large, 720, "h264-1440+aud-aac mp4"),
             Case(sounds + format("ultrawide", "v.webm", null, 2560, 1066, "vp9") + format("wide", "v.mp4", null, 1920, 800, "avc1"), 1080,
@@ -199,7 +203,8 @@ class MediaPipelineTest {
                 savePhoto = { item, _ -> File(root, "photo-${item.number}.jpg") },
                 verifyVideo = { file, details -> verifyNativeOutput(file, false, limit, details, "", job.container) })
         }
-        fun DownloadedVideo.files() = (listOf(this) + extraOutputs).map { it.file.name }
+        /** Staged videos are named after the id of their item too. */
+        fun DownloadedVideo.files() = (listOf(this) + extraOutputs).map { it.file.name.replace(Regex("=[^.]+"), "") }
         val photo = media(1, 1)
         val video = media(2, 2, "sample-av.mp4")
 
@@ -231,7 +236,10 @@ class MediaPipelineTest {
         }
         // This sentence sends the post to the photo embed.
         val empty = assertThrows(IOException::class.java) { download(count = "3") }
-        assertTrue(empty.message, "Instagram did not return the items of this post" in empty.message.orEmpty())
+        assertTrue(empty.message, "Instagram did not return the items of this post (3 expected)" in empty.message.orEmpty())
+        val uncounted = assertThrows(IOException::class.java) { download(count = null) }
+        assertTrue(uncounted.message, "Instagram did not return the items of this post" in uncounted.message.orEmpty())
+        assertFalse(uncounted.message, "expected)" in uncounted.message.orEmpty())
 
         // Each video fits the limit, but not both together.
         val limited = download(video, media(3, 2, "sample-av.mp4"), limit = File(root, "sample-av.mp4").length() * 3 / 2)
@@ -241,6 +249,35 @@ class MediaPipelineTest {
         val photos = assertThrows(PhotoOnlyPostException::class.java) { download(photo, media(4, 1)) }
         assertEquals(2, photos.post?.images?.size)
         assertNull(assertThrows(PhotoOnlyPostException::class.java) { download(photo, JSONObject.NULL) }.post)
+    }
+
+    @Test fun interruptedDownloadIsResumedOnlyByTheSameItem() = withVerificationFixtures { root ->
+        val extractor = NativeExtractor(InstrumentationRegistry.getInstrumentation().targetContext)
+        val metadata = File(root, "source.json")
+        val formats = listOf(format("v", "video-only.mp4", root, 320, 240, "avc1.42001E"), format("a", "audio-only.m4a", root, audio = "mp4a.40.2"))
+        fun attempt(job: DownloadJob, item: String, inPost: Boolean): String {
+            clearPreviousNativeOutput(root)
+            val source = post(item, formats)
+            metadata.writeText((if (inPost) post("post", emptyList()).put("_type", "playlist").put("entries", JSONArray().put(source)) else source).toString())
+            // Keeping the separate streams leaves what an attempt leaves that was interrupted before it merged them.
+            return extractor.execute(nativeDownloadOptions(job, root) + listOf("--keep-video", "--enable-file-urls",
+                "--no-clean-info-json", "--load-info-json", metadata.absolutePath))
+        }
+        val resumed = "has already been downloaded"
+        val whole = DownloadJob("fixture", "https://www.instagram.com/p/Fixture/")
+        for ((job, name) in listOf(whole to "video-001", whole.copy(itemIndex = 1, audioOnly = true) to "video", whole.copy(url = "fixture") to "video")) {
+            val extension = if (job.audioOnly) "m4a" else "mp4"
+            assertFalse(name, resumed in attempt(job, "ItemA", inPost = true))
+            assertTrue(name, File(root, "$name=ItemA.$extension").isFile)
+            val other = attempt(job, "ItemB", inPost = true)
+            assertFalse("Item B took over the streams of item A: $other", resumed in other)
+            assertTrue(name, File(root, "$name=ItemB.$extension").isFile)
+            if (!job.audioOnly) assertTrue("The same item resumes", resumed in attempt(job, "ItemB", inPost = true))
+        }
+        val single = whole.copy(url = "fixture")
+        assertFalse(resumed in attempt(single, "Single", inPost = false))
+        assertTrue("A single video resumes", resumed in attempt(single, "Single", inPost = false))
+        assertEquals("video.mp4", resolveDownloadedMediaFile(root, single).name)
     }
 
     private fun post(id: String, formats: List<JSONObject>) = JSONObject().put("id", id).put("title", "Fixture post")

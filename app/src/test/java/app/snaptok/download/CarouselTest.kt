@@ -262,18 +262,18 @@ class CarouselTest {
         val whole = nativeDownloadOptions(job, directory)
         assertEquals("1:", whole.value("--playlist-items"))
         assertTrue("--ignore-no-formats-error" in whole && "--no-abort-on-error" in whole)
-        assertEquals("video%(playlist_index&-{:03d}|)s.%(ext)s", File(whole.value("-o")).name)
+        assertEquals("video%(playlist_index&-{:03d}|)s%(snaptok_item|)s.%(ext)s", File(whole.value("-o")).name)
 
         val first = nativeDownloadOptions(job.copy(itemIndex = FIRST_ITEM_ONLY), directory)
         assertEquals("1", first.value("--playlist-items"))
-        assertEquals("video.%(ext)s", File(first.value("-o")).name)
+        assertEquals("video%(snaptok_item|)s.%(ext)s", File(first.value("-o")).name)
 
         // Snapshots of queued jobs keep their meaning: a chosen later item, audio and every other source stay single.
         for (single in listOf(job.copy(itemIndex = 3), job.copy(audioOnly = true), job.copy(url = "https://www.tiktok.com/@fixture/video/1234567890"))) {
             val options = nativeDownloadOptions(single, directory)
             assertEquals(single.itemIndex.toString(), options.value("--playlist-items"))
             assertFalse("--ignore-no-formats-error" in options)
-            assertEquals("video.%(ext)s", File(options.value("-o")).name)
+            assertEquals("video%(snaptok_item|)s.%(ext)s", File(options.value("-o")).name)
         }
     }
 
@@ -283,6 +283,28 @@ class CarouselTest {
         parts.forEach { File(directory, it).writeText("partial") }
         clearPreviousNativeOutput(directory)
         assertEquals(parts.sorted(), directory.list().orEmpty().sorted())
+    }
+
+    @Test fun filesNamedAfterTheirItemAreFoundWithoutThoseOfAnotherItem() {
+        val directory = folder.newFolder()
+        val leftovers = listOf("video-001=Item_A.fv.mp4", "video-001=Item_A.fv.mp4.part", "video=Item_A.fv.mp4")
+        leftovers.forEach { File(directory, it).writeText("of an earlier attempt") }
+        fun info(name: String) = File(directory, "$name.info.json").writeText("{\"id\": \"$name\", \"snaptok_kind\": \"video\", \"snaptok_count\": 2}")
+        info("video-001=-Item-B"); info("video-002=Item_A")
+        for (name in listOf("video-001=-Item-B.webm", "video-002=Item_A.mp4", "video-002=Item_A.en.srt")) File(directory, name).writeText("new")
+        val items = requireNotNull(readCarousel(directory)).items
+        assertEquals(listOf("video-001=-Item-B.webm", "video-002=Item_A.mp4"), items.map { it.media?.name })
+        assertEquals(listOf("video-002=Item_A.en.srt"), items[1].subtitles.map { it.name })
+        clearPreviousNativeOutput(directory)
+        assertEquals("Only what the same item could resume stays", leftovers.sorted(), directory.list().orEmpty().sorted())
+
+        // One chosen item of a post.
+        info("video=Item_B")
+        val chosen = job.copy(itemIndex = 2)
+        assertEquals("video=Item_B.mp4", resolveDownloadedMediaFile(directory, chosen).name)
+        assertEquals("video=Item_B.m4a", resolveDownloadedMediaFile(directory, chosen.copy(audioOnly = true)).name)
+        File(directory, "video=Item_B.opus").writeText("sound")
+        assertEquals("video=Item_B.opus", resolveDownloadedMediaFile(directory, chosen.copy(audioOnly = true, audioFormat = "original")).name)
     }
 
     private fun DownloadedVideo.all() = listOf(this) + extraOutputs

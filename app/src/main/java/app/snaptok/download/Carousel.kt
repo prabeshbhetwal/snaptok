@@ -82,8 +82,9 @@ internal class CarouselItem(val number: Int, val metadata: JSONObject?, val medi
     }
 }
 
-private val itemInfo = Regex("video-([0-9]{3,})\\.info\\.json")
-private val itemSubtitle = Regex("video-([0-9]{3,})\\..+\\.(?:srt|vtt)")
+private val itemInfo = Regex("video-([0-9]{3,})(?:=[^.]+)?\\.info\\.json")
+private val itemMedia = Regex("video-([0-9]{3,})(?:=[^.]+)?\\.(?:mp4|webm|mkv)")
+private val itemSubtitle = Regex("video-([0-9]{3,})(?:=[^.]+)?\\..+\\.(?:srt|vtt)")
 private val itemStart = Regex("(?m)^\\[download] Downloading item ([0-9]+) of [0-9]+\\s*$")
 
 /** Reads the numbered files of a native post download, or null when the source returned a single video. */
@@ -99,11 +100,10 @@ internal fun readCarousel(directory: File): SourcePost? {
     val declared = metadata.values.maxOf { it.optInt("snaptok_count") }
     val count = maxOf(metadata.keys.max(), declared, metadata.values.maxOf { it.optInt("playlist_count") })
     val items = (1..count).map { number ->
-        val name = "video-${number.toString().padStart(3, '0')}"
         CarouselItem(
             number,
             metadata[number],
-            listOf("mp4", "webm", "mkv").map { File(directory, "$name.$it") }.firstOrNull(File::isFile),
+            files.firstOrNull { number(itemMedia, it) == number && it.isFile },
             files.filter { number(itemSubtitle, it) == number && it.length() > 0 }.sortedBy { it.name }.take(2),
         )
     }

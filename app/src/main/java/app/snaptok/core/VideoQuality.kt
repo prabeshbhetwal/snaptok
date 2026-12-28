@@ -16,7 +16,8 @@ object VideoQuality {
      * that preference. The snaptok_plan plugin keeps damaged and watermarked formats last.
      *
      * yt-dlp compares the shorter edge, takes the largest size within the limit, and takes the smallest one above it
-     * when nothing fits. Equal sizes prefer the higher frame rate, then what the source prefers, then MP4, then H.264,
+     * when nothing fits. The snaptok_plan plugin keeps to the same limit when it leaves out what does not belong in MP4.
+     * Equal sizes prefer the higher frame rate, then what the source prefers, then MP4, then H.264,
      * which more phones can play than AV1.
      */
     fun sort(height: Int): String = "hasvid," + (if (height == 0) "res" else "res:$height") + ",fps,preference,vext,hasaud,+vcodec:h264"

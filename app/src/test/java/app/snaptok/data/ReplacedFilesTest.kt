@@ -49,21 +49,28 @@ class ReplacedFilesTest {
         assertFalse(file("item").replaces(old))
         assertFalse(old.replaces(file("item")))
 
+        // Another item can take the same place in these posts, even while their number of items stays the same.
+        for (source in listOf("Instagram:Fixture", "YouTube:Fixture", "Fixture:post", "")) {
+            val earlier = item("", 2, 3, source)
+            assertFalse(source, item("", 2, 3, source).replaces(earlier))
+            assertFalse(source, item("Fixture:a", 2, 3, source).replaces(earlier))
+            assertFalse(source, item("", 2, 3, source).replaces(item("Fixture:a", 2, 3, source)))
+            assertFalse("Slideshow of $source", item("", 0, 3, source).replaces(item("", 0, 3, source)))
+            assertTrue(source, item("Fixture:a", 1, 3, source).replaces(item("Fixture:a", 2, 3, source)))
+        }
+        assertTrue("An X post cannot change", item("", 2, 3, "X:1234567890").replaces(item("", 2, 3, "X:1234567890")))
+
         val known = item("Fixture:a", 2, 3)
         assertTrue("An item keeps its id when it moves", item("Fixture:a", 1, 1).replaces(known.copy(kept = true)))
         assertFalse("Another item took its place", item("Fixture:b", 2, 3).replaces(known))
     }
 
-    @Test fun bothInstagramRoutesNameTheSamePost() {
+    @Test fun shortcodesMatchTheNumbersTheyStandFor() {
         assertEquals("A", instagramShortcode("0"))
         assertEquals("BA", instagramShortcode("64"))
         assertEquals("Fixture", instagramShortcode("380938676958"))
         assertEquals("BFixtureA-_", instagramShortcode("1252782293139328959"))
-        fun item(post: String) = file("item").copy(place = ItemPlace(post, "", 1, 1))
-        assertTrue(item("Instagram:Fixture").replaces(item("Instagram:380938676958")))
-        assertFalse(item("Instagram:Fixture").replaces(item("Instagram:380938676959")))
-        assertFalse(item("TikTok:Fixture").replaces(item("TikTok:380938676958")))
     }
 
-    private companion object { const val POST = "Fixture:post" }
+    private companion object { const val POST = "TikTok:1234567890" }
 }

@@ -46,8 +46,8 @@ class DownloadWorkerTest {
     }
     private fun photoEngine() = object : DownloadEngine {
         override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit) =
-            DownloadedVideo(File(directory, "one.jpg"), "Album", photo = true, place = ItemPlace("", "", 1, 2),
-                extraOutputs = listOf(DownloadedVideo(File(directory, "two.jpg"), "Photo 2", photo = true, place = ItemPlace("", "", 2, 2))))
+            DownloadedVideo(File(directory, "one.jpg"), "Album", photo = true, place = ItemPlace("TikTok:1234567890", "", 1, 2),
+                extraOutputs = listOf(DownloadedVideo(File(directory, "two.jpg"), "Photo 2", photo = true, place = ItemPlace("TikTok:1234567890", "", 2, 2))))
     }
     @Test fun successRequiresPublisherReceipt() = runBlocking {
         worker().execute(db.downloads(), engine(), publisher, false)
@@ -190,7 +190,7 @@ class DownloadWorkerTest {
         assertNull(db.downloads().get(job.id))
     }
     @Test fun retryRemovesTrackedPartialOutputOnlyAfterTheReplacementIsSaved() = runBlocking {
-        val partial = MediaOutput("content://media/external/images/media/old", "image/jpeg", "Old partial")
+        val partial = MediaOutput("content://media/external/images/media/old", "image/jpeg", "Old partial", place = ItemPlace("TikTok:1234567890", "", 1, 2))
         db.downloads().outputs(job.id, encodeOutputs(listOf(partial)))
         db.downloads().failed(job.id, JobStatus.FAILED, "Cleanup needed")
         assertEquals(1, db.downloads().reset(job.id))
@@ -218,14 +218,14 @@ class DownloadWorkerTest {
     private fun incompleteEngine(cause: IOException) = object : DownloadEngine {
         override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit) =
             DownloadedVideo(File(directory, "one.jpg"), "Post", photo = true, sourceId = "Instagram:fixture",
-                extraOutputs = listOf(DownloadedVideo(File(directory, "three.mp4"), "3/3 · Post", place = ItemPlace("Instagram:fixture", "", 3, 3))),
-                incomplete = IncompletePost("2 of 3 items were saved. Missing: item 2.", cause), place = ItemPlace("Instagram:fixture", "", 1, 3))
+                extraOutputs = listOf(DownloadedVideo(File(directory, "three.mp4"), "3/3 · Post", place = ItemPlace("Instagram:fixture", "Instagram:three", 3, 3))),
+                incomplete = IncompletePost("2 of 3 items were saved. Missing: item 2.", cause), place = ItemPlace("Instagram:fixture", "Instagram:one", 1, 3))
     }
     /** The same post as [incompleteEngine], with its second item. */
     private fun completeEngine() = object : DownloadEngine {
         override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo {
             val partial = incompleteEngine(IOException()).download(job, directory, progress)
-            val second = DownloadedVideo(File(directory, "two.jpg"), "2/3 · Post", photo = true, place = ItemPlace("Instagram:fixture", "", 2, 3))
+            val second = DownloadedVideo(File(directory, "two.jpg"), "2/3 · Post", photo = true, place = ItemPlace("Instagram:fixture", "Instagram:two", 2, 3))
             return partial.copy(extraOutputs = listOf(second) + partial.extraOutputs, incomplete = null)
         }
     }

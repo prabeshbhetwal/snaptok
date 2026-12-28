@@ -21,8 +21,13 @@ internal fun clearPreviousNativeOutput(directory: File) {
     }
 }
 
-/** A single video, or one numbered item of a post. */
-private val nativeOutputName = Regex("video(?:-[0-9]{3,})?\\.(.+)")
+/** The name that this attempt gave its only item. The info file is written first, and never survives into the next attempt. */
+internal fun stagedName(directory: File): String =
+    directory.list().orEmpty().firstOrNull { stagedInfo.matches(it) }?.removeSuffix(".info.json") ?: "video"
+
+/** A single video, or one item of a post, which has its id after the "=" so that it never resumes the files of another item. */
+private val nativeOutputName = Regex("video(?:-[0-9]{3,})?(?:=[^.]+)?\\.(.+)")
+private val stagedInfo = Regex("video(?:=[^.]+)?\\.info\\.json")
 private val resumableSuffixes = setOf("part", "ytdl")
 private val subtitleSuffixes = setOf("srt", "vtt")
 

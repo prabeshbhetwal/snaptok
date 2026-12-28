@@ -267,6 +267,10 @@ class DownloadPresentationTest {
 
         assertEquals("42%", capsuleSubtitle(job.copy(status = JobStatus.DOWNLOADING, progress = 42)))
         assertEquals("Saved", capsuleSubtitle(job.copy(status = JobStatus.SAVED)))
+        assertEquals("Play", capsuleAction(job.copy(status = JobStatus.SAVED, mediaUri = "content://media/1")))
+        assertEquals("Only subtitles are left", "Details", capsuleAction(job.copy(status = JobStatus.SAVED, mediaUri = null,
+            outputsJson = encodeOutputs(listOf(MediaOutput("content://media/2", "application/x-subrip", "Clip (SRT)"))))))
+        assertEquals("Details", capsuleAction(job.copy(status = JobStatus.DOWNLOADING, progress = 42)))
         assertEquals("Preparing download", capsuleSubtitle(job.copy(status = JobStatus.DOWNLOADING, progress = 0)))
 
         assertEquals("Video", jobMediaType(job))

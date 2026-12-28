@@ -240,7 +240,8 @@ class PhotoDownloader internal constructor(
         val instagram = source == PhotoSource.INSTAGRAM
         val fileTitle = post.title.takeIf { instagram }
         slideshow?.let { outputs += DownloadedVideo(it, "Slideshow · ${post.title}", post.creator, post.caption, sourceId, fileTitle = fileTitle,
-            place = ItemPlace(sourceId, "", 0, images.size)) }
+            // Made from exactly these photos. One made from others may show a photo that is gone.
+            place = ItemPlace(sourceId, if (post.itemIds.size == images.size) "slideshow:${post.itemIds.joinToString(",")}" else "", 0, images.size)) }
         if (job.photoMode != "slideshow") images.forEachIndexed { index, file ->
             outputs += DownloadedVideo(file, "${index + 1}/${images.size} · ${post.title}", post.creator, post.caption, sourceId, photo = true,
                 position = if (instagram) index + 1 else null, fileTitle = fileTitle,

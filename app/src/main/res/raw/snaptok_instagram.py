@@ -30,8 +30,10 @@ class _SnapTokInstagramIE(InstagramIE, plugin_name='snaptok'):
 
         if result.get('_type') != 'playlist':
             if children or product.get('media_type') == 8 or (declared or 0) > 1:
-                # SnapTok looks for this sentence and then tries the public photo embed.
-                raise ExtractorError('Instagram did not return the items of this post', expected=True)
+                # SnapTok looks for this sentence and then tries the public photo embed, which must not show fewer items.
+                total = max(declared or 0, len(children))
+                raise ExtractorError('Instagram did not return the items of this post' + (f' ({total} expected)' if total else ''),
+                                     expected=True)
             return result
 
         readable = iter(result['entries'])

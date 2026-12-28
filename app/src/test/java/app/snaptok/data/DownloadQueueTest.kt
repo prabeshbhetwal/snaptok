@@ -124,6 +124,20 @@ class DownloadQueueTest {
         queue.enqueue(post, DownloadOptions(audioOnly = true))
         assertEquals("Already queued", queue.enqueue(post, DownloadOptions(audioOnly = true, itemIndex = FIRST_ITEM_ONLY)))
     }
+    @Test fun recoveredRequestForTheFirstItemIsFoundAgain() = runBlocking {
+        val post = "https://www.instagram.com/p/Fixture1234/"
+        for (audio in listOf(true, false)) {
+            val options = DownloadOptions(audioOnly = audio, itemIndex = FIRST_ITEM_ONLY)
+            queue.enqueue(post, options)
+            val id = dao.incomplete().single { it.audioOnly == audio }.id
+            dao.failed(id, JobStatus.FAILED, "Folder access revoked")
+            queue.retryWithFolder(id, "content://test/tree/new", "New")
+            val moved = options.copy(destinationTreeUri = "content://test/tree/new", destinationLabel = "New")
+            assertEquals("Already queued", queue.enqueue(post, moved))
+            if (audio) assertEquals("Already queued", queue.enqueue(post, moved.copy(itemIndex = 1)))
+            assertEquals(1, dao.incomplete().count { it.audioOnly == audio })
+        }
+    }
     @Test fun cancelledJobCanBeSharedAgain() = runBlocking {
         queue.enqueue(URL)
         val id = dao.incomplete().single().id

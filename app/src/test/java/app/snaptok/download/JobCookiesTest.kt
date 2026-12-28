@@ -63,6 +63,39 @@ class JobCookiesTest {
         }
     }
 
+    private val withheld = "ERROR: [Instagram] abc: Instagram did not return the items of this post"
+    private fun album(photos: Int) = PhotoPost("1", "Post", "", "", List(photos) { listOf("https://media.invalid/$it.jpg") })
+    private fun instead(error: NativeExtractorException, load: () -> PhotoPost?) = runBlocking {
+        var whole = false
+        albumInsteadOf(error, { load() }) { album, complete ->
+            whole = complete
+            DownloadedVideo(File("1.jpg"), "${album.images.size} photos", photo = true)
+        }.also { assertEquals("The caller must know", whole, it.incomplete == null) }
+    }
+
+    @Test fun publicAlbumWithFewerItemsThanThePostIsIncomplete() {
+        val short = requireNotNull(instead(NativeExtractorException("$withheld (5 expected)")) { album(3) }.incomplete)
+        assertTrue(short.message, short.message.startsWith("3 of 5 items were saved. Instagram did not return the items"))
+        assertTrue("Another attempt may get them all", FailurePolicy.classify(short.cause).retryable)
+        assertNull(instead(NativeExtractorException("$withheld (3 expected)")) { album(3) }.incomplete)
+        assertNull("The checked public page is the only one to know", instead(NativeExtractorException(withheld)) { album(3) }.incomplete)
+
+        val paused = requireNotNull(instead(CookiesPausedException(NativeExtractorException("$withheld (5 expected)"))) { album(3) }.incomplete)
+        assertTrue(paused.message, "Cookies Vault is paused" in paused.message)
+    }
+
+    @Test fun failedPublicAlbumKeepsTheReasonThatCookiesArePaused() {
+        val paused = CookiesPausedException(NativeExtractorException("$withheld (5 expected)"))
+        for (load in listOf<() -> PhotoPost?>({ throw PhotoHttpException(401, "Instagram") }, { null })) {
+            val error = assertThrows(CookiesPausedException::class.java) { instead(paused, load) }
+            assertTrue("Cookies Vault is paused" in FailurePolicy.classify(error).message)
+        }
+        assertThrows(PhotoHttpException::class.java) { instead(NativeExtractorException(withheld)) { throw PhotoHttpException(401, "Instagram") } }
+        // Turning cookies on would not help here.
+        val noVideo = CookiesPausedException(NativeExtractorException("ERROR: [twitter] 1234567890: No video could be found in this tweet"))
+        assertThrows(PhotoHttpException::class.java) { instead(noVideo) { throw PhotoHttpException(503, "X") } }
+    }
+
     @Test fun pausedMessageNeverReplacesAnExplicitRateLimit() {
         for (stderr in listOf(
             "ERROR: [youtube] abc: HTTP Error 429: Too Many Requests. Sign in to continue.",

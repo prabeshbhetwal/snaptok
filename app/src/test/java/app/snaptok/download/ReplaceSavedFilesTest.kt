@@ -27,7 +27,7 @@ class ReplaceSavedFilesTest {
     private lateinit var db: DownloadDatabase
     private lateinit var context: Context
     private val dao get() = db.downloads()
-    private val old = (1..2).map { MediaOutput("content://media/external_primary/images/media/$it", "image/jpeg", label(it, 3)) }
+    private val old = (1..2).map { MediaOutput("content://media/external_primary/images/media/$it", "image/jpeg", label(it, 3), place = ItemPlace(POST, "", it, 3)) }
     private val gallery = Gallery()
 
     @Before fun setup() {
@@ -64,13 +64,13 @@ class ReplaceSavedFilesTest {
 
     private val album = object : DownloadEngine {
         override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit) =
-            DownloadedVideo(File(directory, "1.jpg"), "Album", photo = true, place = ItemPlace("", "", 1, 3), extraOutputs = (2..3).map {
-                DownloadedVideo(File(directory, "$it.jpg"), "Photo $it", photo = true, place = ItemPlace("", "", it, 3))
+            DownloadedVideo(File(directory, "1.jpg"), "Album", photo = true, place = ItemPlace(POST, "", 1, 3), extraOutputs = (2..3).map {
+                DownloadedVideo(File(directory, "$it.jpg"), "Photo $it", photo = true, place = ItemPlace(POST, "", it, 3))
             })
     }
 
     /** A post with these items. [ids] says whether the source gives each item an id. */
-    private fun post(items: String, id: String = "Fixture:post", ids: Boolean = true, type: String = "jpg") = object : DownloadEngine {
+    private fun post(items: String, id: String = POST, ids: Boolean = true, type: String = "jpg") = object : DownloadEngine {
         override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo {
             val outputs = items.mapIndexed { index, item ->
                 DownloadedVideo(File(directory, "$item.$type"), label(index + 1, items.length), sourceId = id, photo = type == "jpg",
@@ -171,17 +171,44 @@ class ReplaceSavedFilesTest {
     }
 
     @Test fun filesOfAnOlderVersionBelongToThePostOnRecordEvenAfterAFailedAttempt() = runBounded {
-        dao.insert(DownloadJob(ID, URL, status = JobStatus.FAILED, sourceId = "Fixture:earlier", outputsJson = encodeOutputs(old)))
+        dao.insert(DownloadJob(ID, URL, status = JobStatus.FAILED, sourceId = "TikTok:987654321", outputsJson = encodeOutputs(old.map { it.copy(place = null) })))
         assertEquals(1, dao.reset(ID))
         gallery.beforePublish = { throw IOException("No space left on device") }
         save(engine = post("xyz", ids = false))
-        assertEquals("Fixture:post", dao.get(ID)!!.sourceId)
+        assertEquals(POST, dao.get(ID)!!.sourceId)
         assertEquals(old.map { it.uri }, dao.get(ID)!!.outputs().map { it.uri })
         gallery.beforePublish = {}
         assertEquals(1, dao.reset(ID))
         save(engine = post("xyz", ids = false))
         assertEquals(old.map { it.uri }, dao.get(ID)!!.kept())
         assertTrue(gallery.removed.isEmpty())
+    }
+
+    /** 2.1.0 recorded no ids. The post still has three items, but the first was removed and another was added. */
+    @Test fun albumOfAnOlderVersionIsNotReplacedByPositionInAPostThatCanChange() = runBounded {
+        val copies = old + MediaOutput("content://media/external_primary/images/media/3", "image/jpeg", label(3, 3))
+        gallery.files[copies[2].uri] = "SnapTok-$ID-003"
+        val slideshow = MediaOutput("content://media/external_primary/video/media/4", "video/mp4", "3 photos · Slideshow · Old")
+        gallery.files[slideshow.uri] = "SnapTok-$ID"
+        val recorded = (listOf(slideshow, copies[0].copy(label = "1/3 · Old")) + copies.drop(1)).map { it.copy(place = null) }
+        dao.insert(DownloadJob(ID, "https://www.instagram.com/p/Fixture/", status = JobStatus.SAVED, sourceId = "Instagram:380938676958",
+            mediaUri = slideshow.uri, outputsJson = encodeOutputs(recorded)))
+        val saved = saveAgain(post("bcd", id = "Instagram:380938676958"))
+        assertEquals("The only copy of the removed item is among them", recorded.map { it.uri }, saved.kept())
+        assertTrue(gallery.removed.isEmpty())
+
+        // From now on the ids are on record, so the copies do not multiply.
+        val again = saveAgain(post("bcd", id = "Instagram:380938676958"))
+        assertEquals(recorded.map { it.uri }, again.kept())
+        assertEquals(7, again.outputs().size)
+    }
+
+    @Test fun albumOfAnOlderVersionIsReplacedByPositionInAPostThatCannotChange() = runBounded {
+        dao.insert(DownloadJob(ID, URL, status = JobStatus.SAVED, sourceId = POST, mediaUri = old[0].uri,
+            outputsJson = encodeOutputs(old.map { it.copy(place = null) })))
+        val saved = saveAgain(post("abc", ids = false))
+        assertEquals(3, saved.outputs().size)
+        assertEquals(old.map { it.uri }, gallery.removed)
     }
 
     @Test fun oldFileThatIsGoneIsNotKeptOnRecord() = runBounded {
@@ -195,7 +222,8 @@ class ReplaceSavedFilesTest {
 
     /** A Saved album of three whose third file has gone missing. */
     private suspend fun savedAlbumWithAMissingFile(): List<MediaOutput> {
-        val recorded = old + MediaOutput("content://media/external_primary/images/media/3", "image/jpeg", label(3, 3))
+        val recorded = old + MediaOutput("content://media/external_primary/images/media/3", "image/jpeg", label(3, 3),
+            place = ItemPlace(POST, "", 3, 3))
         dao.insert(DownloadJob(ID, URL, status = JobStatus.SAVED, mediaUri = old[0].uri, outputsJson = encodeOutputs(recorded)))
         assertEquals(1, dao.missing(ID))
         return recorded
@@ -247,9 +275,9 @@ class ReplaceSavedFilesTest {
         val recorded = savedAlbumWithAMissingFile()
         val partial = object : DownloadEngine {
             override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit) =
-                DownloadedVideo(File(directory, "1.jpg"), "Album", photo = true, position = 1, place = ItemPlace("", "", 1, 3),
+                DownloadedVideo(File(directory, "1.jpg"), "Album", photo = true, position = 1, place = ItemPlace(POST, "", 1, 3),
                     extraOutputs = listOf(DownloadedVideo(File(directory, "3.jpg"), "Photo 3", photo = true, position = 3,
-                        place = ItemPlace("", "", 3, 3))),
+                        place = ItemPlace(POST, "", 3, 3))),
                     incomplete = IncompletePost("2 of 3 items were saved.", PhotoPostException("Not provided")))
         }
         save(engine = partial)
@@ -479,6 +507,7 @@ class ReplaceSavedFilesTest {
         /** As the album downloader labels its files. */
         fun label(number: Int, count: Int) = if (number == 1) "$count photos · Old" else "$number/$count · Old"
         const val ID = "album"
+        const val POST = "TikTok:1234567890"
         const val URL = "https://www.tiktok.com/@author/photo/1234567890"
     }
 }
