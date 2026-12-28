@@ -377,7 +377,7 @@ class DownloadWorkerTest {
                     return collectCarousel(requireNotNull(readCarousel(directory)), "", "", 1_000, { _, _ -> error("No photos") }, { _, _ -> })
                 }
             }
-            suspend fun attempt(engine: DownloadEngine, expected: JobStatus): List<String> {
+            suspend fun attempt(engine: DownloadEngine, expected: String): List<String> {
                 names.clear()
                 TestListenableWorkerBuilder<DownloadWorker>(context, inputData = workDataOf("jobId" to id)).build()
                     .execute(dao, engine, gallery, false)
