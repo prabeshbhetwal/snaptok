@@ -21,6 +21,7 @@ class InstagramPhotoPostTest {
         assertEquals("Fixture creator", post.creator)
         assertEquals(listOf(FIRST, SECOND), post.images.map { it.single() })
         assertTrue(post.soundtrackUrls.isEmpty())
+        assertEquals("The download engine gives the same items these ids", listOf("Instagram:HW80N", "Instagram:HW80O"), post.itemIds)
     }
 
     @Test fun completeExplicitCountDoesNotNeedASecondRequest() = runBlocking {

@@ -46,8 +46,8 @@ class DownloadWorkerTest {
     }
     private fun photoEngine() = object : DownloadEngine {
         override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit) =
-            DownloadedVideo(File(directory, "one.jpg"), "Album", photo = true,
-                extraOutputs = listOf(DownloadedVideo(File(directory, "two.jpg"), "Photo 2", photo = true)))
+            DownloadedVideo(File(directory, "one.jpg"), "Album", photo = true, place = ItemPlace("", "", 1, 2),
+                extraOutputs = listOf(DownloadedVideo(File(directory, "two.jpg"), "Photo 2", photo = true, place = ItemPlace("", "", 2, 2))))
     }
     @Test fun successRequiresPublisherReceipt() = runBlocking {
         worker().execute(db.downloads(), engine(), publisher, false)
@@ -218,8 +218,16 @@ class DownloadWorkerTest {
     private fun incompleteEngine(cause: IOException) = object : DownloadEngine {
         override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit) =
             DownloadedVideo(File(directory, "one.jpg"), "Post", photo = true, sourceId = "Instagram:fixture",
-                extraOutputs = listOf(DownloadedVideo(File(directory, "three.mp4"), "3/3 · Post")),
-                incomplete = IncompletePost("2 of 3 items were saved. Missing: item 2.", cause))
+                extraOutputs = listOf(DownloadedVideo(File(directory, "three.mp4"), "3/3 · Post", place = ItemPlace("Instagram:fixture", "", 3, 3))),
+                incomplete = IncompletePost("2 of 3 items were saved. Missing: item 2.", cause), place = ItemPlace("Instagram:fixture", "", 1, 3))
+    }
+    /** The same post as [incompleteEngine], with its second item. */
+    private fun completeEngine() = object : DownloadEngine {
+        override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo {
+            val partial = incompleteEngine(IOException()).download(job, directory, progress)
+            val second = DownloadedVideo(File(directory, "two.jpg"), "2/3 · Post", photo = true, place = ItemPlace("Instagram:fixture", "", 2, 3))
+            return partial.copy(extraOutputs = listOf(second) + partial.extraOutputs, incomplete = null)
+        }
     }
     private class CountingPublisher : VideoPublisher {
         val published = mutableListOf<String>()
@@ -290,7 +298,7 @@ class DownloadWorkerTest {
         assertEquals(2, db.downloads().get(job.id)!!.outputs().size)
 
         assertEquals(1, db.downloads().reset(job.id))
-        worker().execute(db.downloads(), photoEngine(), gallery, false)
+        worker().execute(db.downloads(), completeEngine(), gallery, false)
         assertEquals(JobStatus.SAVED, db.downloads().get(job.id)!!.status)
         assertEquals("A later complete save replaces the partial files", gallery.published.take(2), gallery.removed)
         assertTrue(db.downloads().get(job.id)!!.outputs().none { it.unfinished })

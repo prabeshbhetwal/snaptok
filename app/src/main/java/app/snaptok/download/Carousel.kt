@@ -3,6 +3,7 @@ package app.snaptok.download
 import app.snaptok.core.DownloadDiagnostics
 import app.snaptok.core.FailurePolicy
 import app.snaptok.data.DownloadJob
+import app.snaptok.data.ItemPlace
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -43,6 +44,8 @@ internal class CarouselItem(val number: Int, val metadata: JSONObject?, val medi
     private val kind = metadata?.opt("snaptok_kind") as? String
     private val hasFormats = (metadata?.optJSONArray("formats")?.length() ?: 0) > 0
     val isVideo = media != null || hasFormats || kind == "video" || metadata?.isNull("duration") == false
+    /** The source id that the item has on its own, or blank. */
+    val sourceId = (metadata?.opt("id") as? String).orEmpty().let { if (it.isBlank()) "" else "Instagram:$it" }
     /** A withheld video also has a cover and no formats, so only the source can say that an item is a photo. */
     val isPhoto = kind == "photo" && !isVideo
 
@@ -174,6 +177,7 @@ internal fun collectCarousel(
                     verified = !item.isPhoto,
                     position = item.number,
                     fileTitle = name,
+                    place = ItemPlace(sourceId, item.sourceId, item.number, items.size),
                 )
                 saved += output
                 subtitles[item.number] = item.subtitles.mapIndexed { index, subtitle ->
@@ -184,6 +188,7 @@ internal fun collectCarousel(
                         verified = false,
                         // Item 3 has its subtitles at 103 and 203, so their names stay apart and never shift.
                         position = (index + 1) * 100 + item.number,
+                        place = output.place?.let { subtitlePlace(it, subtitle) },
                     )
                 }
             } catch (error: IOException) {
@@ -216,9 +221,13 @@ internal fun collectCarousel(
 
     if (post.items.any { it.isVideo }) return collect()
     val confirmed = post.counted && post.items.all { it.isPhoto && it.photoUrls.isNotEmpty() }
-    val album = if (confirmed) PhotoPost(id, name, creator, caption, post.items.map { it.photoUrls }) else null
+    val album = if (confirmed) PhotoPost(id, name, creator, caption, post.items.map { it.photoUrls }, itemIds = post.items.map { it.sourceId }) else null
     throw PhotoOnlyPostException(post.items.size, album, name, ::collect)
 }
+
+/** Subtitles are told apart by language and format, which the end of the file name gives. */
+internal fun subtitlePlace(item: ItemPlace, subtitle: File): ItemPlace? =
+    if (item.id.isEmpty()) null else item.copy(id = "${item.id}/${subtitle.name.substringAfter('.')}")
 
 private val notReturned get() = JSONObject().put("snaptok_kind", "unavailable")
 

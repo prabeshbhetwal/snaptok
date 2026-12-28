@@ -52,7 +52,7 @@ private val albumDecodeDispatcher = Dispatchers.IO.limitedParallelism(2)
 internal class AlbumMedia(outputs: List<MediaOutput>) {
     private val media = outputs.filter { it.isVideo || it.mimeType.startsWith("image/") }
     val slideshow: MediaOutput? = media.firstOrNull()?.takeIf { first ->
-        first.isVideo && media.size > 1 && media.drop(1).none { it.isVideo } && !mixedPostTitle.containsMatchIn(first.label)
+        first.isVideo && media.size > 1 && media.drop(1).none { it.isVideo && !it.kept } && !mixedPostTitle.containsMatchIn(first.label)
     }
     val pages: List<MediaOutput> = media - setOfNotNull(slideshow)
     val isAlbum = media.size > 1 || media.any { !it.isVideo }

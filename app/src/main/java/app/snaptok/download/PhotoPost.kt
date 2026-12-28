@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import app.snaptok.data.DownloadJob
+import app.snaptok.data.ItemPlace
 import app.snaptok.security.PublicNetworkGuard
 import kotlinx.coroutines.*
 import org.json.JSONArray
@@ -36,7 +37,9 @@ internal class PhotoSoundtrackTimeoutException(cause: SocketTimeoutException) :
     init { initCause(cause) }
 }
 
-data class PhotoPost(val id: String, val title: String, val creator: String, val caption: String, val images: List<List<String>>, val soundtrackUrls: List<String> = emptyList())
+/** [itemIds] holds the source id of each image, if the source gives its images ids of their own. */
+data class PhotoPost(val id: String, val title: String, val creator: String, val caption: String, val images: List<List<String>>,
+    val soundtrackUrls: List<String> = emptyList(), val itemIds: List<String> = emptyList())
 
 private class PhotoPostNotIdentified(message: String) : PhotoPostException(message)
 private class IncompletePhotoAlbum(val imageCount: Int, index: Int) :
@@ -236,10 +239,12 @@ class PhotoDownloader internal constructor(
         // An Instagram album can follow an attempt that saved only some of its photos, so both name the files alike.
         val instagram = source == PhotoSource.INSTAGRAM
         val fileTitle = post.title.takeIf { instagram }
-        slideshow?.let { outputs += DownloadedVideo(it, "Slideshow · ${post.title}", post.creator, post.caption, sourceId, fileTitle = fileTitle) }
+        slideshow?.let { outputs += DownloadedVideo(it, "Slideshow · ${post.title}", post.creator, post.caption, sourceId, fileTitle = fileTitle,
+            place = ItemPlace(sourceId, "", 0, images.size)) }
         if (job.photoMode != "slideshow") images.forEachIndexed { index, file ->
             outputs += DownloadedVideo(file, "${index + 1}/${images.size} · ${post.title}", post.creator, post.caption, sourceId, photo = true,
-                position = if (instagram) index + 1 else null, fileTitle = fileTitle)
+                position = if (instagram) index + 1 else null, fileTitle = fileTitle,
+                place = ItemPlace(sourceId, post.itemIds.getOrElse(index) { "" }, index + 1, images.size))
         }
         progress(100)
         return outputs.first().copy(title = "${images.size} photos${if (slideshow != null) " · Slideshow" else ""} · ${post.title}", extraOutputs = outputs.drop(1))

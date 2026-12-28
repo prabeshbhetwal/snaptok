@@ -4,6 +4,7 @@ import android.app.Application
 import app.snaptok.core.FailurePolicy
 import app.snaptok.data.DownloadJob
 import app.snaptok.data.FIRST_ITEM_ONLY
+import app.snaptok.data.ItemPlace
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -51,6 +52,17 @@ class CarouselTest {
         assertEquals("Fixture", photos.id)
         assertEquals("Fixture caption", photos.caption)
         assertEquals(listOf(1, 2, 3).map { "$CDN/$it-full.jpg" }, photos.images.map { it.first() })
+    }
+
+    @Test fun everyItemCarriesItsPlaceInThePost() {
+        fun place(number: Int, of: Int, id: String = "Instagram:item$number") = ItemPlace("Instagram:Fixture", id, number, of)
+        val directory = write("p0v")
+        File(directory, "video-003.en.srt").writeText("Hello")
+        assertEquals(listOf(place(1, 3), place(3, 3), place(3, 3, "Instagram:item3/en.srt")),
+            collect(requireNotNull(readCarousel(directory))).all().map { it.place })
+        val photos = requireNotNull(assertThrows(PhotoOnlyPostException::class.java) { collect("pp") }.post)
+        assertEquals(listOf("Instagram:item1", "Instagram:item2"), photos.itemIds)
+        assertNull("Subtitles of an unknown item replace nothing", subtitlePlace(place(1, 1, ""), File("video.en.srt")))
     }
 
     @Test fun failedVideoIsNamedAndTheOthersAreKept() {

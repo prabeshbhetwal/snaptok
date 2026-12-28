@@ -31,5 +31,10 @@ class AlbumMediaTest {
         assertEquals("2 photos · Slideshow · Post", album.slideshow?.label)
         assertEquals(photos, album.pages)
         assertTrue(AlbumMedia(photos.take(1)).isAlbum)
+
+        val kept = video("3 photos · Slideshow · Post").copy(kept = true)
+        val changed = AlbumMedia(listOf(video("2 photos · Slideshow · Post")) + photos + kept)
+        assertEquals("2 photos · Slideshow · Post", changed.slideshow?.label)
+        assertEquals("The slideshow of the longer post stays reachable", photos + kept, changed.pages)
     }
 }

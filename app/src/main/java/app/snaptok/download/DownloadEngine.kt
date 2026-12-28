@@ -9,6 +9,7 @@ import app.snaptok.core.VideoQuality
 import app.snaptok.core.hostMatches
 import app.snaptok.data.DownloadJob
 import app.snaptok.data.FIRST_ITEM_ONLY
+import app.snaptok.data.ItemPlace
 import app.snaptok.security.CookieVault
 import app.snaptok.security.CustomArgsPolicy
 import app.snaptok.security.PublicNetworkGuard
@@ -87,6 +88,8 @@ data class DownloadedVideo(
     val fileTitle: String? = null,
     /** Set when the post has items that are not among these outputs. Such a download must never be marked Saved. */
     val incomplete: IncompletePost? = null,
+    /** Decides which earlier file this one replaces. Without it, none is. */
+    val place: ItemPlace? = null,
 ) {
     val mimeType: String
         get() = when {
@@ -258,6 +261,7 @@ class YtDlpEngine(
                                     caption = caption,
                                     sourceId = sourceId,
                                     subtitle = true,
+                                    place = subtitlePlace(ItemPlace(sourceId, sourceId, 1, 1), subFile),
                                 )
                             }
                     } else {
@@ -272,6 +276,7 @@ class YtDlpEngine(
                         audioOnly = job.audioOnly,
                         extraOutputs = subtitles,
                         verified = true,
+                        place = ItemPlace(sourceId, sourceId, 1, 1),
                     )
                 }
             }

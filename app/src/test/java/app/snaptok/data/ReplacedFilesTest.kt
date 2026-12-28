@@ -1,0 +1,69 @@
+package app.snaptok.data
+
+import android.app.Application
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class ReplacedFilesTest {
+    private fun file(label: String, type: String = "image/jpeg") = MediaOutput("content://$label", type, label)
+    private fun places(vararg outputs: MediaOutput) =
+        DownloadJob("fixture", "https://www.tiktok.com/@author/photo/1234567890", sourceId = POST, outputsJson = encodeOutputs(outputs.toList()))
+            .outputsWithPlaces().map { it.place }
+
+    @Test fun recordsKeepThePlaceAndOlderRecordsStayReadable() {
+        val outputs = listOf(file("a").copy(place = ItemPlace(POST, "Fixture:a", 1, 2)), file("b").copy(kept = true), file("c").copy(unfinished = true))
+        assertEquals(outputs, parseMediaOutputs("", encodeOutputs(outputs), null, false, "", "mp4", "m4a"))
+        val older = """[{"uri":"content://a","mimeType":"image/jpeg","label":"a"}]"""
+        assertEquals(listOf(file("a")), parseMediaOutputs("", older, null, false, "", "mp4", "m4a"))
+        assertEquals(older, encodeOutputs(listOf(file("a"))).replace("\\/", "/"))
+    }
+
+    @Test fun olderRecordsGetAPlaceOnlyWhereTheLabelIsClear() {
+        assertEquals(listOf(ItemPlace(POST, "", 0, 2), ItemPlace(POST, "", 1, 2), ItemPlace(POST, "", 2, 2)),
+            places(file("2 photos · Slideshow · Post", "video/mp4"), file("1/2 · Post"), file("2/2 · Post")))
+        assertEquals(listOf(ItemPlace(POST, "", 1, 2), ItemPlace(POST, "", 2, 2)), places(file("2 photos · Post"), file("2/2 · Post")))
+        assertEquals("A single video is named by the source id", listOf(ItemPlace(POST, POST, 1, 1), null),
+            places(file("Clip", "video/mp4"), file("Clip (SRT)", "application/x-subrip")))
+        assertEquals(listOf(null, null), places(file("One"), file("Two")))
+        assertEquals(listOf(null), places(file("1/2 · Post").copy(kept = true)))
+        val recorded = ItemPlace("Fixture:other", "Fixture:a", 4, 5)
+        assertEquals(listOf(recorded), places(file("1/2 · Post").copy(place = recorded)))
+    }
+
+    @Test fun onlyTheSameItemOfTheSameKindIsReplaced() {
+        fun item(id: String, position: Int, of: Int, post: String = POST) = file("item").copy(place = ItemPlace(post, id, position, of))
+        val old = item("", 2, 3)
+        assertTrue(item("", 2, 3).replaces(old))
+        assertTrue(item("Fixture:a", 2, 4).replaces(old))
+        assertFalse("The post is shorter", item("", 2, 2).replaces(old))
+        assertFalse(item("", 1, 3).replaces(old))
+        assertFalse(item("", 2, 3, post = "Fixture:other").replaces(old))
+        assertFalse(item("", 2, 3).copy(mimeType = "video/mp4").replaces(old))
+        assertTrue(item("", 2, 3).copy(mimeType = "image/webp").replaces(old))
+        assertFalse(item("", 2, 3).replaces(old.copy(kept = true)))
+        assertFalse(file("item").replaces(old))
+        assertFalse(old.replaces(file("item")))
+
+        val known = item("Fixture:a", 2, 3)
+        assertTrue("An item keeps its id when it moves", item("Fixture:a", 1, 1).replaces(known.copy(kept = true)))
+        assertFalse("Another item took its place", item("Fixture:b", 2, 3).replaces(known))
+    }
+
+    @Test fun bothInstagramRoutesNameTheSamePost() {
+        assertEquals("A", instagramShortcode("0"))
+        assertEquals("BA", instagramShortcode("64"))
+        assertEquals("Fixture", instagramShortcode("380938676958"))
+        assertEquals("BFixtureA-_", instagramShortcode("1252782293139328959"))
+        fun item(post: String) = file("item").copy(place = ItemPlace(post, "", 1, 1))
+        assertTrue(item("Instagram:Fixture").replaces(item("Instagram:380938676958")))
+        assertFalse(item("Instagram:Fixture").replaces(item("Instagram:380938676959")))
+        assertFalse(item("TikTok:Fixture").replaces(item("TikTok:380938676958")))
+    }
+
+    private companion object { const val POST = "Fixture:post" }
+}

@@ -15,6 +15,7 @@ import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.workDataOf
 import app.snaptok.data.DownloadDatabase
 import app.snaptok.data.DownloadJob
+import app.snaptok.data.ItemPlace
 import app.snaptok.data.JobStatus
 import app.snaptok.data.outputs
 import kotlinx.coroutines.runBlocking
@@ -91,19 +92,21 @@ class GalleryPublisherTest {
                 return uri
             }
             override suspend fun remove(uri: String) = gallery.remove(uri)
+            override suspend fun isMissing(uri: String) = gallery.isMissing(uri)
         }
         // Startup cleanup owns the app's staging folder and does not know this job.
         val staging = File(context.cacheDir, "album-repair-test")
-        suspend fun save(colour: Int) {
+        suspend fun save(colour: Int, items: List<Int> = listOf(1, 2, 3)) {
             count = 0
             val engine = object : DownloadEngine {
                 override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo {
                     directory.mkdirs()
-                    val photos = (1..3).map { index ->
+                    val photos = items.map { index ->
                         val file = File(directory, "$index.png")
                         val bitmap = Bitmap.createBitmap(8, 8 * index, Bitmap.Config.ARGB_8888).apply { eraseColor(colour) }
                         file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                        DownloadedVideo(file, "Photo $index", photo = true)
+                        DownloadedVideo(file, "Photo $index", photo = true,
+                            place = ItemPlace("Fixture:post", "Fixture:$index", items.indexOf(index) + 1, items.size))
                     }
                     return photos.first().copy(extraOutputs = photos.drop(1))
                 }
@@ -138,6 +141,21 @@ class GalleryPublisherTest {
             saved.outputs().forEach { assertTrue(bytes(it.uri).isNotEmpty()) }
             survivors.keys.forEach { uri ->
                 resolver.query(Uri.parse(uri), arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { assertEquals(0, it.count) }
+                assertTrue(gallery.isMissing(uri))
+            }
+
+            // The author removed the second photo, so its saved copy may be the only one left.
+            val removed = saved.outputs()[1].uri
+            val content = bytes(removed)
+            for (colour in listOf(Color.GREEN, Color.RED)) {
+                assertEquals(1, dao.missing(job.id))
+                save(colour, items = listOf(1, 3))
+                val shorter = dao.get(job.id)!!
+                assertEquals(shorter.error, JobStatus.SAVED, shorter.status)
+                assertEquals(3, shorter.outputs().size)
+                assertEquals(listOf(removed), shorter.outputs().filter { it.kept }.map { it.uri })
+                assertArrayEquals("It still opens", content, bytes(removed))
+                assertFalse(gallery.isMissing(removed))
             }
         } finally {
             published.forEach { runCatching { resolver.delete(Uri.parse(it), null, null) } }

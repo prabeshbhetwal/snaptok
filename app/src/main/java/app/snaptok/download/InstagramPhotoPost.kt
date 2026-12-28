@@ -1,5 +1,6 @@
 package app.snaptok.download
 
+import app.snaptok.data.instagramShortcode
 import app.snaptok.security.PublicNetworkGuard
 import org.json.JSONException
 import org.json.JSONObject
@@ -82,6 +83,9 @@ internal object InstagramPhotoPost {
         postPath.matchEntire(uri.rawPath.orEmpty())?.groupValues?.get(1)
     }.getOrNull()
 
+    /** The download engine names the same item by its shortcode. */
+    private fun itemSourceId(number: String) = "Instagram:${instagramShortcode(number)}"
+
     /** [photo] is null when the post is not made of photos only. */
     private data class Sidecar(val id: String, val children: List<String>, val hasCount: Boolean, val photo: PhotoPost?)
 
@@ -112,7 +116,8 @@ internal object InstagramPhotoPost {
                 if (post.optString("video_url").isNotEmpty() || dimensions.optInt("height") <= 0 ||
                     dimensions.optInt("width") <= 0 || !isInstagramPhotoMedia(image)
                 ) return null
-                return Sidecar(id, listOf(id), hasCount = true, PhotoPost(id, caption.take(100).ifBlank { "Instagram photo" }, creator, caption, listOf(listOf(image))))
+                return Sidecar(id, listOf(id), hasCount = true, PhotoPost(id, caption.take(100).ifBlank { "Instagram photo" }, creator, caption, listOf(listOf(image)),
+                    itemIds = listOf(itemSourceId(id))))
             }
 
             if (!isSidecarEntrypoint || !sidecarFlag.containsMatchIn(props) ||
@@ -137,7 +142,8 @@ internal object InstagramPhotoPost {
                 if (isPhoto) listOf(image) else null
             }
             val photo = if (null in images) null else
-                PhotoPost(id, caption.take(100).ifBlank { "Instagram photos" }, creator, caption, images.filterNotNull())
+                PhotoPost(id, caption.take(100).ifBlank { "Instagram photos" }, creator, caption, images.filterNotNull(),
+                    itemIds = ids.map(::itemSourceId))
             Sidecar(id, ids, hasCount, photo)
         } catch (_: JSONException) { null }
     }
