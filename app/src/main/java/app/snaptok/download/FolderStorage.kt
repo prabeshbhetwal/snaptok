@@ -1,5 +1,6 @@
 package app.snaptok.download
 
+import android.content.ContentResolver
 import android.content.Context
 import android.database.Cursor
 import android.net.Uri
@@ -8,9 +9,6 @@ import androidx.core.net.toUri
 import app.snaptok.data.DownloadJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.DataInputStream
-import java.io.EOFException
-import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.security.MessageDigest
@@ -20,23 +18,15 @@ open class DestinationUnavailableException(message: String) : IOException(messag
 /** The destination already holds a different file under the name this download would use. */
 class DestinationConflictException(message: String) : DestinationUnavailableException(message)
 
-/** True when [input] holds nothing beyond the start of [file], as an interrupted copy of it would. */
-internal fun isInterruptedCopy(input: InputStream, file: File): Boolean =
-    DataInputStream(file.inputStream().buffered()).use { source ->
-        val copied = ByteArray(64 * 1024)
-        val original = ByteArray(copied.size)
-        var count = input.read(copied)
-        while (count >= 0) {
-            try { source.readFully(original, 0, count) } catch (_: EOFException) { return false }
-            for (index in 0 until count) if (copied[index] != original[index]) return false
-            count = input.read(copied)
-        }
-        true
-    }
-
 /** SAF access is confined to the folder the user explicitly selected. */
-class FolderStorage(private val context: Context) {
+class FolderStorage(
+    private val context: Context,
+    private val rename: (ContentResolver, Uri, String) -> Uri? = DocumentsContract::renameDocument,
+    private val delete: (ContentResolver, Uri) -> Boolean = DocumentsContract::deleteDocument,
+) {
     private val resolver get() = context.contentResolver
+    /** The partial documents this app created and has not finished or removed. A name or matching content cannot prove that. */
+    private val partials get() = context.getSharedPreferences("folder-partials", Context.MODE_PRIVATE)
     private data class Child(val uri: Uri, val docId: String, val name: String, val mimeType: String, val flags: Int)
 
     suspend fun labelAndValidate(tree: Uri): String = withContext(Dispatchers.IO) {
@@ -71,6 +61,9 @@ class FolderStorage(private val context: Context) {
                 resolveOrCreateSubfolder(tree, rootDocId, rootParent, subfolderName)
             }
 
+            val partialStem = ".SnapTok-${job.id}.partial"
+            val partialKey = "${job.id}|$tree"
+            val earlierPartialRemoved = removeEarlierPartial(tree, partialKey, partialStem)
             val finalName = MediaNaming.fileName(job, video)
             val expectedHash = video.file.inputStream().use(::hash)
             val existing = children(tree, parentDocId)
@@ -79,19 +72,11 @@ class FolderStorage(private val context: Context) {
                 if (actual != null && actual.contentEquals(expectedHash)) return@withContext PublishedFile(it.uri.toString(), created = false)
                 throw DestinationConflictException("A conflicting file already exists in the selected folder. Choose another folder and download again.")
             }
-            // The name alone does not prove a partial file is ours. Remove it only if the new file contains all of it.
-            val partialStem = ".SnapTok-${job.id}.partial"
-            val interrupted = existing.filter { child ->
-                child.name.startsWith(partialStem) && child.mimeType != DocumentsContract.Document.MIME_TYPE_DIR &&
-                    runCatching { resolver.openInputStream(child.uri)?.use { isInterruptedCopy(it, video.file) } }.getOrNull() == true
-            }
-            interrupted.forEach { DocumentsContract.deleteDocument(resolver, it.uri) }
-            val taken = (existing - interrupted.toSet()).map { it.name }.toSet()
-            val partialName = generateSequence(0) { it + 1 }
-                .map { if (it == 0) "$partialStem.${video.extension}" else "$partialStem-$it.${video.extension}" }
-                .first { it !in taken }
-            val partial = DocumentsContract.createDocument(resolver, parentUri, video.mimeType, partialName) ?: unavailable()
+            // Copying again beside a partial file that cannot be removed would fill the folder with them.
+            if (!earlierPartialRemoved) throw DestinationUnavailableException(PARTIAL_NOT_REMOVED)
+            val partial = DocumentsContract.createDocument(resolver, parentUri, video.mimeType, "$partialStem.${video.extension}") ?: unavailable()
             try {
+                if (!partials.edit().putString(partialKey, partial.toString()).commit()) throw IOException("Could not record the temporary file")
                 val flags = resolver.query(partial, arrayOf(DocumentsContract.Document.COLUMN_FLAGS), null, null, null)?.use {
                     if (it.moveToFirst()) it.getInt(0) else 0
                 } ?: 0
@@ -103,10 +88,12 @@ class FolderStorage(private val context: Context) {
                 if (writtenHash == null || !writtenHash.contentEquals(expectedHash)) {
                     throw IOException("Saved file did not pass verification")
                 }
-                val complete = DocumentsContract.renameDocument(resolver, partial, finalName) ?: unavailable()
+                val complete = rename(resolver, partial, finalName) ?: unavailable()
+                partials.edit().remove(partialKey).apply()
                 PublishedFile(complete.toString(), created = true)
             } catch (error: Exception) {
-                runCatching { DocumentsContract.deleteDocument(resolver, partial) }
+                if (!removePartial(tree, partial)) throw DestinationUnavailableException(PARTIAL_NOT_REMOVED).apply { initCause(error) }
+                partials.edit().remove(partialKey).apply()
                 throw error
             }
         } catch (_: SecurityException) {
@@ -114,6 +101,31 @@ class FolderStorage(private val context: Context) {
         } catch (_: IllegalArgumentException) {
             throw DestinationUnavailableException("The selected folder is unavailable. Choose it again in Settings.")
         }
+    }
+
+    /** Removes the partial document an earlier attempt left for this output. Returns false if it is still there. */
+    private fun removeEarlierPartial(tree: Uri, key: String, stem: String): Boolean {
+        val partial = partials.getString(key, null)?.toUri() ?: return true
+        val name = displayName(partial)
+        // Some providers keep a document's address when it is renamed, so by now this may be the finished file.
+        val finished = name != null && !name.startsWith(stem)
+        return (finished || removePartial(tree, partial)).also { if (it) partials.edit().remove(key).apply() }
+    }
+
+    private fun removePartial(tree: Uri, partial: Uri): Boolean {
+        if (runCatching { delete(resolver, partial) }.getOrDefault(false)) return true
+        // Already gone, as long as the folder itself still answers.
+        val root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+        return displayName(partial) == null && displayName(root) != null
+    }
+
+    /** Null when the document does not exist. */
+    private fun displayName(document: Uri): String? = try {
+        resolver.query(document, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0).orEmpty() else null
+        }
+    } catch (_: IllegalArgumentException) {
+        null
     }
 
     private fun resolveOrCreateSubfolder(tree: Uri, rootDocId: String, rootParent: Uri, name: String): Pair<String, Uri> {
@@ -168,4 +180,9 @@ class FolderStorage(private val context: Context) {
     }
 
     private fun unavailable(): Nothing = throw DestinationUnavailableException("Cannot write to the selected folder. Choose it again in Settings.")
+
+    private companion object {
+        const val PARTIAL_NOT_REMOVED = "Cannot write to the selected folder. A temporary file from this download could not be removed. " +
+            "Restore folder access or choose another folder, then retry."
+    }
 }

@@ -206,6 +206,36 @@ class ReplaceSavedFilesTest {
         assertEquals(gallery.files.keys.toList(), failed.outputs().map { it.uri })
         assertTrue(failed.error!!.contains("Your earlier files were kept."))
         assertFalse(failed.error!!.contains("Delete partial files"))
+        assertEquals("Only the new file is a partial one", gallery.files.keys - old.map { it.uri }.toSet(),
+            failed.unfinishedOutputs().map { it.uri }.toSet())
+        assertEquals(old, failed.outputs().filterNot { it.unfinished })
+
+        // The distinction survives further failures and ends once the job is Saved.
+        gallery.beforePublish = { throw IOException("No space left on device") }
+        assertEquals(1, dao.reset(ID))
+        save()
+        assertEquals(failed.outputs(), dao.get(ID)!!.outputs())
+        gallery.beforePublish = {}
+        gallery.beforeRemove = {}
+        assertEquals(1, dao.reset(ID))
+        save()
+        val saved = dao.get(ID)!!
+        assertEquals(JobStatus.SAVED, saved.status)
+        assertTrue(saved.outputs().none { it.unfinished })
+        assertEquals(saved.outputs().map { it.uri }.toSet(), gallery.files.keys)
+    }
+
+    @Test fun survivorsOfAFailedRepairAreNotRecordedAsPartialFiles() = runBlocking {
+        val recorded = savedAlbumWithAMissingFile()
+        dao.insert(DownloadJob("other", URL, status = JobStatus.SAVED, mediaUri = old[0].uri,
+            outputsJson = encodeOutputs(recorded), requestKey = "other"))
+        gallery.beforePublish = { if (it == 2) throw IOException("No space left on device") }
+        save()
+        val failed = dao.get(ID)!!
+        assertEquals(JobStatus.FAILED, failed.status)
+        assertOldFilesKept(recorded)
+        assertTrue(failed.unfinishedOutputs().isEmpty())
+        assertFalse(failed.error!!.contains("Delete partial files"))
     }
 
     @Test fun unchangedFilesAreReusedEvenWhenRecordedUnderAnotherVolumeName() = runBlocking {

@@ -215,7 +215,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                             MediaOutput(uri, asset.mimeType, asset.title).also { output ->
                                 val file = savedFileKey(output.uri)
                                 if (created && file !in sharedFiles && file !in previousFiles) {
-                                    published += output
+                                    published += output.copy(unfinished = true)
                                     dao.outputs(jobId, encodeOutputs(previous + published))
                                 }
                             }
@@ -244,7 +244,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                             }
                         }
                         dao.outputs(jobId, encodeOutputs(previous + published))
-                        if (published.isNotEmpty()) throw PublicationCleanupException(error, previous.isNotEmpty())
+                        if (published.isNotEmpty()) throw PublicationCleanupException(error, previous.any { !it.unfinished })
                         throw error
                     }
                     // The replacements are Saved, so a leftover that cannot be removed must not undo them.

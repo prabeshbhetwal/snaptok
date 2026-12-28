@@ -203,8 +203,11 @@ class DownloadQueueTest {
         dao.outputs(id, encodeOutputs(listOf(MediaOutput("content://test/file", "video/mp4", "Partial"))))
         val partial = dao.get(id)!!
         try { queue.retryWithSizeLimit(id, 2048); fail("Partial output was ignored") }
-        catch (_: IllegalArgumentException) { }
+        catch (error: IllegalArgumentException) { assertFalse("These may be good files", error.message!!.contains("Delete")) }
         assertEquals(partial, dao.get(id))
+        dao.outputs(id, encodeOutputs(listOf(MediaOutput("content://test/file", "video/mp4", "Partial", unfinished = true))))
+        try { queue.retryWithSizeLimit(id, 2048); fail("Partial output was ignored") }
+        catch (error: IllegalArgumentException) { assertEquals("Delete the partial files before starting another download.", error.message) }
         assertEquals(2, scheduler.jobs.size)
     }
     @Test fun openHttpsAndPlaylistItemsEnqueueAndRespectCap() = runBlocking {

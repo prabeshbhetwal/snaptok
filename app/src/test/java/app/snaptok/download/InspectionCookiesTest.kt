@@ -7,6 +7,7 @@ import app.snaptok.security.CookieVault
 import app.snaptok.security.PublicNetworkBlockedException
 import kotlinx.coroutines.*
 import org.junit.Assert.*
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -23,12 +24,17 @@ import java.util.concurrent.atomic.AtomicInteger
 class InspectionCookiesTest {
     @get:Rule val temp = TemporaryFolder()
 
-    @Test fun inspectionThatWaitedHonoursAPauseMadeMeanwhile() = runBlocking(Dispatchers.Default) {
-        val reads = AtomicInteger()
-        val holdRead = AtomicBoolean()
-        val reading = CountDownLatch(1)
-        val finishReading = CountDownLatch(1)
-        val vault = CookieVault(temp.newFolder("vault"), object : CookieVault.CipherBackend {
+    private val reads = AtomicInteger()
+    private val holdRead = AtomicBoolean()
+    private val reading = CountDownLatch(1)
+    private val finishReading = CountDownLatch(1)
+    private val enabled = AtomicBoolean(true)
+    private val checks = AtomicInteger()
+    private lateinit var vault: CookieVault
+    private lateinit var engine: YtDlpEngine
+
+    @Before fun setup() {
+        vault = CookieVault(temp.newFolder("vault"), object : CookieVault.CipherBackend {
             override fun encrypt(plain: ByteArray) = ByteArray(16) + plain
             override fun decrypt(blob: ByteArray): ByteArray {
                 reads.incrementAndGet()
@@ -36,13 +42,16 @@ class InspectionCookiesTest {
                 return blob.copyOfRange(16, blob.size)
             }
         }, nowSeconds = { 1_750_000_000L })
-        vault.importCookies("# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1893456000\tSID\ttest-token\n")
+        runBlocking { vault.importCookies("# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1893456000\tSID\ttest-token\n") }
         reads.set(0)
         holdRead.set(true)
-        val enabled = AtomicBoolean(true)
-        val engine = YtDlpEngine(ApplicationProvider.getApplicationContext<Context>(), vault, { enabled.get() })
-        // Numeric hosts are refused after the cookie step and before the extractor, so nothing is contacted.
-        suspend fun inspect() = runCatching { engine.inspect("https://8.8.8.8/watch", useCookies = true) }.exceptionOrNull()
+        engine = YtDlpEngine(ApplicationProvider.getApplicationContext<Context>(), vault, { checks.incrementAndGet(); enabled.get() })
+    }
+
+    // Numeric hosts are refused after the cookie step and before the extractor, so nothing is contacted.
+    private suspend fun inspect() = runCatching { engine.inspect("https://8.8.8.8/watch", useCookies = true) }.exceptionOrNull()
+
+    @Test fun inspectionThatWaitedHonoursAPauseMadeMeanwhile() = runBlocking(Dispatchers.Default) {
         withTimeout(30_000) {
             val first = async { inspect() }
             withContext(Dispatchers.IO) { reading.await() }
@@ -53,5 +62,21 @@ class InspectionCookiesTest {
             assertTrue(second.await() is PublicNetworkBlockedException)
         }
         assertEquals("Only the inspection that began before the pause reads the vault", 1, reads.get())
+    }
+
+    @Test fun inspectionWaitingForTheVaultItselfChecksTheSwitchOnceItHasIt() = runBlocking(Dispatchers.Default) {
+        withTimeout(30_000) {
+            val otherReader = launch { vault.useTempFile(temp.newFolder("cache")) { } }
+            withContext(Dispatchers.IO) { reading.await() }
+            // Undispatched, this returns once the inspection is suspended on the vault's own lock.
+            val waiting = async(start = CoroutineStart.UNDISPATCHED) { inspect() }
+            assertEquals("Only the check made before waiting", 1, checks.get())
+            enabled.set(false)
+            finishReading.countDown()
+            assertTrue(waiting.await() is PublicNetworkBlockedException)
+            otherReader.join()
+        }
+        assertEquals("Checked again under the lock", 2, checks.get())
+        assertEquals("Only the other reader reads the vault", 1, reads.get())
     }
 }

@@ -1,5 +1,6 @@
 package app.snaptok.download
 
+import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.test.platform.app.InstrumentationRegistry
@@ -15,66 +16,112 @@ import java.io.File
 import java.util.UUID
 
 class CustomFolderTest {
-    @Test fun chosenFolderPublishesOneVerifiedFileAndRecoversPartial() = runBlocking {
+    private val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val resolver = context.contentResolver
+    private val job = DownloadJob(UUID.randomUUID().toString(), "https://www.tiktok.com/@test/video/1234567890", destinationLabel = "Test folder")
+    private val partialName = ".SnapTok-${job.id}.partial.mp4"
+    private val finalName = "SnapTok-${job.id}.mp4"
+
+    private inner class Folder(val tree: Uri, val fixture: File) {
+        val job = this@CustomFolderTest.job.copy(destinationTreeUri = tree.toString())
+        val video = DownloadedVideo(fixture, "Test")
+        private val rootId = DocumentsContract.getTreeDocumentId(tree)
+
+        fun create(name: String, content: ByteArray): Uri {
+            val parent = DocumentsContract.buildDocumentUriUsingTree(tree, rootId)
+            val uri = DocumentsContract.createDocument(resolver, parent, "video/mp4", name)!!
+            resolver.openOutputStream(uri, "w")!!.use { it.write(content) }
+            return uri
+        }
+        fun read(uri: Uri): ByteArray = resolver.openInputStream(uri)!!.use { it.readBytes() }
+        /** Every document in the folder that belongs to this test's job. */
+        fun documents(): Map<String, Uri> = buildMap {
+            resolver.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, rootId),
+                arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null)!!.use {
+                while (it.moveToNext()) if (job.id in it.getString(0)) {
+                    put(it.getString(0), DocumentsContract.buildDocumentUriUsingTree(tree, it.getString(1)))
+                }
+            }
+        }
+    }
+
+    /** Runs against a real user-selected, persistently granted folder. */
+    private fun inChosenFolder(test: suspend Folder.() -> Unit) = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val context = instrumentation.targetContext
         val preferences = (context.applicationContext as SnapTokApplication).container.preferences
         val previous = preferences.snapshot()
-        var file: File? = null
-        var partial: Uri? = null
-        var saved: Uri? = null
-        val extras = mutableListOf<Uri>()
+        var folder: Folder? = null
         try {
-            if (InstrumentationRegistry.getArguments().getString("folderTree") == null &&
-                preferences.snapshot().options.destinationTreeUri == null) {
-                FolderFixtureTest().chooseIsolatedFolderThroughSystemPicker()
-            }
-            val treeArgument = InstrumentationRegistry.getArguments().getString("folderTree")
+            fun chosen() = InstrumentationRegistry.getArguments().getString("folderTree")
                 ?: preferences.snapshot().options.destinationTreeUri
-            requireNotNull(treeArgument) { "Choose an isolated, persistently granted folder before the SAF suite." }
-            val tree = Uri.parse(treeArgument)
-            // The test requires a real user-selected, persistently granted folder.
-            assertTrue(context.contentResolver.persistedUriPermissions.any { it.uri == tree && it.isWritePermission })
-            val fixture = File(context.cacheDir, "custom-folder-test.mp4").also { file = it }
+                ?: resolver.persistedUriPermissions.firstOrNull {
+                    it.isWritePermission && DocumentsContract.getTreeDocumentId(it.uri) == "primary:Documents/SnapTokCI"
+                }?.uri?.toString()
+            if (chosen() == null) FolderFixtureTest().chooseIsolatedFolderThroughSystemPicker()
+            val tree = Uri.parse(requireNotNull(chosen()) { "Choose an isolated, persistently granted folder before the SAF suite." })
+            assertTrue(resolver.persistedUriPermissions.any { it.uri == tree && it.isWritePermission })
+            val fixture = File(context.cacheDir, "custom-folder-test.mp4")
             instrumentation.context.assets.open("sample.mp4").use { input -> fixture.outputStream().use { input.copyTo(it) } }
-            val job = DownloadJob(UUID.randomUUID().toString(), "https://www.tiktok.com/@test/video/1234567890", destinationTreeUri = tree.toString(), destinationLabel = "Test folder")
-            val parent = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-            val pending = DocumentsContract.createDocument(context.contentResolver, parent, "video/mp4", ".SnapTok-${job.id}.partial.mp4")!!
-            partial = pending
-            context.contentResolver.openOutputStream(pending)!!.use { it.write(fixture.readBytes().copyOf(1000)) }
-            val publisher = GalleryPublisher(context)
-            val published = publisher.publishFile(job, DownloadedVideo(fixture, "Test"))
-            assertTrue(published.created)
-            val complete = Uri.parse(published.uri)
-            saved = complete
-            assertEquals(PublishedFile(complete.toString(), created = false), publisher.publishFile(job, DownloadedVideo(fixture, "Test")))
-            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
-            val names = mutableListOf<String>()
-            context.contentResolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)!!.use {
-                while (it.moveToNext()) names.add(it.getString(0))
-            }
-            assertEquals(1, names.count { it == "SnapTok-${job.id}.mp4" })
-            assertFalse(names.contains(".SnapTok-${job.id}.partial.mp4"))
-            context.contentResolver.openInputStream(complete)!!.use { assertArrayEquals(fixture.readBytes(), it.readBytes()) }
-
-            // A document that only shares the partial name is not proven to be ours, so it stays.
-            val other = job.copy(id = UUID.randomUUID().toString())
-            val unknown = DocumentsContract.createDocument(context.contentResolver, parent, "video/mp4", ".SnapTok-${other.id}.partial.mp4")!!
-            extras += unknown
-            context.contentResolver.openOutputStream(unknown)!!.use { it.write(byteArrayOf(1, 2, 3)) }
-            val beside = Uri.parse(publisher.publish(other, DownloadedVideo(fixture, "Test")))
-            extras += beside
-            context.contentResolver.openInputStream(unknown)!!.use { assertArrayEquals(byteArrayOf(1, 2, 3), it.readBytes()) }
-            context.contentResolver.openInputStream(beside)!!.use { assertArrayEquals(fixture.readBytes(), it.readBytes()) }
+            Folder(tree, fixture).also { folder = it }.test()
         } finally {
             try {
-                saved?.let { runCatching { DocumentsContract.deleteDocument(context.contentResolver, it) } }
-                extras.forEach { runCatching { DocumentsContract.deleteDocument(context.contentResolver, it) } }
-                partial?.let { runCatching { DocumentsContract.deleteDocument(context.contentResolver, it) } }
-                file?.delete()
+                folder?.run {
+                    documents().values.forEach { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
+                    fixture.delete()
+                }
             } finally {
                 withContext(NonCancellable) { preferences.update { previous } }
             }
         }
+    }
+
+    @Test fun chosenFolderPublishesOneVerifiedFile() = inChosenFolder {
+        val publisher = GalleryPublisher(context)
+        val published = publisher.publishFile(job, video)
+        assertTrue(published.created)
+        assertEquals(PublishedFile(published.uri, created = false), publisher.publishFile(job, video))
+        assertEquals(setOf(finalName), documents().keys)
+        assertArrayEquals(fixture.readBytes(), read(Uri.parse(published.uri)))
+    }
+
+    /** Neither the partial name nor matching content shows that SnapTok created a document. */
+    @Test fun documentsSnapTokDidNotCreateAreKept() = inChosenFolder {
+        val content = fixture.readBytes()
+        for (existing in listOf(ByteArray(0), content.copyOf(1000), content, byteArrayOf(1, 2, 3))) {
+            val unknown = create(partialName, existing)
+            val published = GalleryPublisher(context).publishFile(job, video)
+            assertTrue(published.created)
+            assertArrayEquals("${existing.size} bytes", existing, read(unknown))
+            assertArrayEquals(content, read(Uri.parse(published.uri)))
+            assertEquals("Only the unknown document and the finished file", 2, documents().size)
+            documents().values.forEach { DocumentsContract.deleteDocument(resolver, it) }
+        }
+    }
+
+    @Test fun retriesReuseTheirOwnPartialUntilItCanBeRemoved() = inChosenFolder {
+        val denied = FolderStorage(context, rename = { _, _, _ -> null }, delete = { _, _ -> false })
+        repeat(3) {
+            try {
+                denied.publish(job, video)
+                fail("A partial file that cannot be removed must be reported")
+            } catch (error: DestinationUnavailableException) {
+                assertTrue(error.message!!, "temporary file" in error.message!!)
+            }
+            assertEquals("No further copies", setOf(partialName), documents().keys)
+        }
+        val published = FolderStorage(context).publish(job, video)
+        assertTrue(published.created)
+        assertEquals(setOf(finalName), documents().keys)
+
+        // An Error skips cleanup, as process death just after the rename would. The finished file must survive the rerun.
+        DocumentsContract.deleteDocument(resolver, Uri.parse(published.uri))
+        val interrupted = FolderStorage(context, rename = { resolver, uri, name ->
+            DocumentsContract.renameDocument(resolver, uri, name)
+            throw AssertionError("Process died")
+        })
+        val died = runCatching { interrupted.publish(job, video) }.exceptionOrNull()
+        assertEquals("Process died", died?.message)
+        assertFalse(FolderStorage(context).publish(job, video).created)
+        assertEquals(setOf(finalName), documents().keys)
     }
 }

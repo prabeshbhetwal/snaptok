@@ -132,7 +132,10 @@ class DownloadQueue(
         val job = requireNotNull(dao.get(id)) { "This download is no longer in Library." }
         requireDirectDownload(job)
         require(job.status == JobStatus.FAILED) { "This download is no longer eligible for recovery." }
-        require(job.mediaUri == null && job.outputsJson == "[]") { "Delete the partial files before starting another download." }
+        require(job.mediaUri == null && job.outputsJson == "[]") {
+            if (job.outputs().all { it.unfinished }) "Delete the partial files before starting another download."
+            else "This download still has files from an earlier save. Retry it with the same options."
+        }
         val options = change(
             DownloadOptions(
                 qualityHeight = job.qualityHeight,

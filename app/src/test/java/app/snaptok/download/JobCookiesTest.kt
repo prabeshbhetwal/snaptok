@@ -67,6 +67,8 @@ class JobCookiesTest {
         for (stderr in listOf(
             "ERROR: [youtube] abc: HTTP Error 429: Too Many Requests. Sign in to continue.",
             "ERROR: [youtube] abc: The current session has been rate-limited. Log in or try again later; login may help.",
+            "ERROR: [Instagram] abc: Requested content is not available, rate-limit reached or login required.\n" +
+                "ERROR: [Instagram] def: Rate limit exceeded",
         )) {
             val result = failure(job, enabled = false, stderr)
             assertTrue(result.message, result.message.startsWith("The source is limiting requests."))

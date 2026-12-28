@@ -177,6 +177,7 @@ class DownloadWorkerTest {
         assertEquals(JobStatus.FAILED, failed.status)
         assertEquals(listOf(uri), failed.outputs().map { it.uri })
         assertTrue(failed.error!!.contains("Delete partial files"))
+        assertEquals(failed.outputs(), failed.unfinishedOutputs())
         assertEquals(0, db.downloads().removeFinished(job.id))
         try {
             StorageManager(context, db.downloads(), failPublisher).delete(failed)
