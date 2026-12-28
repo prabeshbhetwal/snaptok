@@ -224,15 +224,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshStorage()
     }
 
-    fun deleteFile(job: DownloadJob) = viewModelScope.launch {
+    fun deleteFile(job: DownloadJob, partialOnly: Boolean = false) = viewModelScope.launch {
         try {
-            val files = job.outputs().map { it.uri }.distinct()
-            val uris = files + listOfNotNull(job.mediaUri)
+            val all = job.outputs().map { it.uri }.distinct()
+            val files = if (partialOnly) job.unfinishedOutputs().map { it.uri }.distinct() else all
+            val uris = if (partialOnly) files else files + listOfNotNull(job.mediaUri)
             val kept = container.publication.withLock {
-                withContext(NonCancellable) { StorageManager(getApplication(), container.dao).delete(job) }
+                withContext(NonCancellable) {
+                    StorageManager(getApplication(), container.dao).let { if (partialOnly) it.deletePartial(job) else it.delete(job) }
+                }
             }
             uris.forEach(SavedMediaCache::evict)
-            message(singleDeleteMessage(files.size, kept))
+            message(if (partialOnly) partialDeleteMessage(files.size, kept, all.size - files.size) else singleDeleteMessage(files.size, kept))
             refreshStorage()
         } catch (e: CancellationException) {
             throw e

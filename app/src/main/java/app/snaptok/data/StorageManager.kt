@@ -1,23 +1,14 @@
 package app.snaptok.data
 
 import android.content.Context
-import android.provider.DocumentsContract
-import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.core.net.toUri
 import app.snaptok.download.GalleryPublisher
 import app.snaptok.download.VideoPublisher
+import app.snaptok.download.savedFileKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-
-/** The same file can be recorded under different MediaStore volume names or folder grants. */
-private fun fileKey(uri: String): String {
-    val value = uri.toUri()
-    if (value.authority == MediaStore.AUTHORITY) return "media:${value.lastPathSegment}"
-    val documentId = runCatching { DocumentsContract.getDocumentId(value) }.getOrNull() ?: return uri
-    return "${value.authority}:$documentId"
-}
 
 /** The rows and files a delete prompt covers, as they were when it opened. */
 data class DeleteRequest(val targets: List<DownloadJob>, val bulk: Boolean)
@@ -30,7 +21,8 @@ class DownloadChangedException : IllegalStateException("This download changed af
 internal fun DownloadJob.canDelete() = status in listOf(JobStatus.SAVED, JobStatus.FAILED, JobStatus.CANCELLED)
 
 internal fun DownloadJob.hasSameFilesAs(other: DownloadJob) =
-    id == other.id && status == other.status && outputs().map { it.uri } == other.outputs().map { it.uri }
+    id == other.id && status == other.status &&
+        outputs().map { it.uri to it.unfinished } == other.outputs().map { it.uri to it.unfinished }
 
 data class StorageSummary(val savedBytes: Long, val temporaryBytes: Long, val freeBytes: Long)
 class StorageManager(private val context: Context, private val dao: DownloadDao, private val publisher: VideoPublisher = GalleryPublisher(context)) {
@@ -50,8 +42,19 @@ class StorageManager(private val context: Context, private val dao: DownloadDao,
         StorageSummary(bytes, dirBytes + exportBytes, freeBytes)
     }
     /** Deletes one confirmed entry and returns how many of its files were kept because another entry uses them. */
-    suspend fun delete(job: DownloadJob): Int {
-        val outcome = deleteAll(listOf(job))
+    suspend fun delete(job: DownloadJob): Int = deleteOne(job, partialOnly = false)
+
+    /**
+     * Deletes only the unfinished files of one confirmed entry, which stays in the Library if it has any others.
+     * Returns how many files were kept because another entry uses them.
+     */
+    suspend fun deletePartial(job: DownloadJob): Int {
+        require(job.unfinishedOutputs().isNotEmpty()) { "This download has no partial files." }
+        return deleteOne(job, partialOnly = true)
+    }
+
+    private suspend fun deleteOne(job: DownloadJob, partialOnly: Boolean): Int {
+        val outcome = deleteAll(listOf(job), partialOnly)
         if (outcome.changed > 0) throw DownloadChangedException()
         outcome.errors.firstOrNull()?.let { throw it }
         return outcome.keptFiles
@@ -61,34 +64,38 @@ class StorageManager(private val context: Context, private val dao: DownloadDao,
      * Call under the publication lock. Entries whose status or files changed since [targets] were confirmed are left alone,
      * and a file is only deleted when no entry outside the unchanged targets uses it.
      */
-    suspend fun deleteAll(targets: List<DownloadJob>): DeleteOutcome = withContext(Dispatchers.IO) {
+    suspend fun deleteAll(targets: List<DownloadJob>): DeleteOutcome = deleteAll(targets, partialOnly = false)
+
+    private suspend fun deleteAll(targets: List<DownloadJob>, partialOnly: Boolean): DeleteOutcome = withContext(Dispatchers.IO) {
         val rows = dao.all().associateBy { it.id }
         val requested = targets.distinctBy { it.id }
         val confirmed = requested.mapNotNull { target -> rows[target.id]?.takeIf { it.canDelete() && it.hasSameFilesAs(target) } }
         val confirmedIds = confirmed.mapTo(HashSet()) { it.id }
         val usedElsewhere = rows.values.filter { it.id !in confirmedIds }
-            .flatMapTo(HashSet()) { row -> (row.outputs().map { it.uri } + listOfNotNull(row.mediaUri)).map(::fileKey) }
+            .flatMapTo(HashSet()) { row -> (row.outputs().map { it.uri } + listOfNotNull(row.mediaUri)).map(::savedFileKey) }
         val removed = HashSet<String>()
         val kept = HashSet<String>()
         val errors = mutableListOf<Exception>()
         for (current in confirmed) {
             try {
-                val uris = current.outputs().map { it.uri }.distinctBy(::fileKey)
+                val finished = if (partialOnly) current.outputs() - current.unfinishedOutputs().toSet() else emptyList()
+                val finishedFiles = finished.mapTo(HashSet()) { savedFileKey(it.uri) }
+                val uris = current.outputs().map { it.uri }.distinctBy(::savedFileKey).filter { savedFileKey(it) !in finishedFiles }
                 val remaining = current.outputs().toMutableList()
                 for (uri in uris) {
-                    val key = fileKey(uri)
+                    val key = savedFileKey(uri)
                     if (key in usedElsewhere) continue
                     if (key !in removed) {
                         publisher.remove(uri)
                         removed += key
                     }
-                    remaining.removeAll { fileKey(it.uri) == key }
+                    remaining.removeAll { savedFileKey(it.uri) == key }
                     if (current.status != JobStatus.SAVED) dao.outputs(current.id, encodeOutputs(remaining))
                 }
-                // An unsaved entry can only be removed once it lists no files, including any that were kept.
-                if (current.status != JobStatus.SAVED && remaining.isNotEmpty()) dao.outputs(current.id, "[]")
-                dao.removeFinished(current.id)
-                kept += uris.map(::fileKey).filter { it in usedElsewhere }
+                // An unsaved entry can only be removed once it lists no files, including any kept for other entries.
+                if (current.status != JobStatus.SAVED && remaining != finished) dao.outputs(current.id, encodeOutputs(finished))
+                if (finished.isEmpty()) dao.removeFinished(current.id)
+                kept += uris.map(::savedFileKey).filter { it in usedElsewhere }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {

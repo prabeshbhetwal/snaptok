@@ -6,6 +6,7 @@ import app.snaptok.data.JobStatus
 import app.snaptok.data.MediaOutput
 import app.snaptok.data.encodeOutputs
 import app.snaptok.data.outputs
+import app.snaptok.data.unfinishedOutputs
 import app.snaptok.download.RETRY_WITHOUT_MUSIC_GUIDANCE
 import org.junit.Assert.*
 import org.junit.Test
@@ -72,7 +73,7 @@ class DownloadPresentationTest {
         assertEquals(DownloadRecoveryAction.RETRY, downloadRecovery(failed.copy(
             error = "Folder access was revoked. Choose the folder again in Settings, then retry."), true).action)
         assertNull(downloadRecovery(failed.copy(requestKey = "export:fixture"), false).action)
-        assertEquals(DownloadRecoveryAction.DELETE_PARTIAL, downloadRecovery(failed.copy(requestKey = "export:fixture"), true).action)
+        assertEquals(DownloadRecoveryAction.DELETE_PARTIAL, downloadRecovery(failed.copy(requestKey = "export:fixture", mediaUri = "content://media/1"), true).action)
         assertEquals(DownloadRecoveryAction.RETRY, downloadRecovery(job.copy(status = JobStatus.CANCELLED), false).action)
     }
 
@@ -91,26 +92,60 @@ class DownloadPresentationTest {
         assertEquals(DownloadRecoveryAction.RETRY, downloadRecovery(failed, true).action)
     }
 
-    @Test fun existingFilesAreOnlyCalledPartialWhenCleanUpFailed() {
-        val failed = job.copy(status = JobStatus.FAILED, error = "The source is temporarily unavailable. Try again later.")
+    private val oldCleanUpError = "The download failed and some published files could not be removed. Restore folder access, then choose Delete partial files."
+    private val newCleanUpError = "The download failed and some new files could not be removed. Your earlier files were kept. Restore folder access, then retry."
+    private fun output(id: Int, unfinished: Boolean = false) = MediaOutput("content://media/$id", "image/jpeg", "$id", unfinished)
+
+    @Test fun onlyRetryableDownloadsOfferRetry() {
+        val failed = job.copy(status = JobStatus.FAILED)
         assertTrue(canRetryDownload(failed))
         assertTrue(canRetryDownload(job.copy(status = JobStatus.CANCELLED)))
         assertFalse(canRetryDownload(job.copy(status = JobStatus.SAVED)))
         assertFalse(canRetryDownload(failed.copy(url = "snaptok:import")))
-        assertFalse(leftIncompleteFiles(failed))
-        assertFalse(leftIncompleteFiles(job.copy(status = JobStatus.CANCELLED)))
-        assertTrue(leftIncompleteFiles(failed.copy(requestKey = "export:fixture")))
-        assertTrue(leftIncompleteFiles(failed.copy(
-            error = "The download failed and some published files could not be removed. Restore folder access, then choose Delete partial files.")))
     }
 
-    @Test fun incompleteFilesLeadWithDeleteWhileOtherFilesLeadWithRetry() {
-        val other = job.copy(status = JobStatus.FAILED, error = "The source is temporarily unavailable. Try again later.")
-        val incomplete = other.copy(
-            error = "The download failed and some published files could not be removed. Restore folder access, then choose Delete partial files.")
-        assertEquals(DownloadRecoveryAction.DELETE_PARTIAL, downloadRecovery(incomplete, true).action)
-        assertTrue("Retry must stay in the menu", canRetryDownload(incomplete))
-        assertEquals(DownloadRecoveryAction.RETRY, downloadRecovery(other, true).action)
+    @Test fun onlyEntriesHoldingNothingButPartialFilesLeadWithDelete() {
+        val failed = job.copy(status = JobStatus.FAILED, error = oldCleanUpError)
+        val partial = failed.copy(outputsJson = encodeOutputs(listOf(output(1, unfinished = true))))
+        // The recorded marks decide, whatever the last error or title says.
+        for (row in listOf(partial, partial.copy(title = "Named"), partial.copy(error = "Could not save the video. Check free storage, then retry."),
+            partial.copy(status = JobStatus.CANCELLED, error = null))) {
+            assertEquals(DownloadRecovery(DownloadRecoveryAction.DELETE_PARTIAL, row.error), downloadRecovery(row, true))
+            assertTrue("Retry must stay in the menu", canRetryDownload(row))
+        }
+    }
+
+    @Test fun mixedEntriesLeadWithRetryAndNeverCallKeptFilesPartial() {
+        val mixed = job.copy(status = JobStatus.FAILED, title = "Album",
+            outputsJson = encodeOutputs(listOf(output(1), output(2, unfinished = true), output(3, unfinished = true))))
+        assertEquals(DownloadRecovery(DownloadRecoveryAction.RETRY, newCleanUpError), downloadRecovery(mixed.copy(error = newCleanUpError), true))
+        for (row in listOf(mixed.copy(error = oldCleanUpError), mixed.copy(status = JobStatus.CANCELLED))) {
+            val recovery = downloadRecovery(row, true)
+            assertEquals(DownloadRecoveryAction.RETRY, recovery.action)
+            assertFalse(recovery.message.orEmpty().contains("partial", ignoreCase = true))
+        }
+        // Once the partial files are gone, the recorded error no longer describes the entry.
+        val cleaned = mixed.copy(error = newCleanUpError, outputsJson = encodeOutputs(listOf(output(1))))
+        assertEquals(DownloadRecovery(DownloadRecoveryAction.RETRY, "The download failed. Your earlier files were kept. Retry to download it again."),
+            downloadRecovery(cleaned, true))
+    }
+
+    @Test fun aDownloadReallyTitledVideoIsNotOfferedAsPartial() {
+        val named = job.copy(title = "Video", status = JobStatus.FAILED, error = oldCleanUpError, outputsJson = encodeOutputs(listOf(output(1))))
+        assertTrue(named.unfinishedOutputs().isEmpty())
+        val recovery = downloadRecovery(named, true)
+        assertEquals(DownloadRecoveryAction.RETRY, recovery.action)
+        assertFalse(recovery.message!!.contains("partial", ignoreCase = true))
+        assertTrue(named.copy(status = JobStatus.SAVED, error = null).unfinishedOutputs().isEmpty())
+    }
+
+    @Test fun partialDeleteReportsWhatStays() {
+        assertEquals("File deleted", partialDeleteMessage(files = 1, shared = 0, others = 0))
+        assertEquals("1 partial file deleted. This entry keeps its other files.", partialDeleteMessage(files = 1, shared = 0, others = 2))
+        assertEquals("2 partial files deleted. 1 file was kept because another Library entry uses it. This entry keeps its other file.",
+            partialDeleteMessage(files = 3, shared = 1, others = 1))
+        assertEquals("1 file was kept because another Library entry uses it. This entry keeps its other file.",
+            partialDeleteMessage(files = 1, shared = 1, others = 1))
     }
 
     @Test fun originalsKeptAfterAFailedRepairAreNeverPartialFiles() {
@@ -125,7 +160,7 @@ class DownloadPresentationTest {
         rows.forEach { row ->
             val recovery = downloadRecovery(row, true)
             assertEquals(row.error, DownloadRecoveryAction.RETRY, recovery.action)
-            assertFalse(row.error, leftIncompleteFiles(row))
+            assertTrue(row.error, row.unfinishedOutputs().isEmpty())
             assertFalse(row.error, recovery.message!!.contains("partial files"))
         }
     }

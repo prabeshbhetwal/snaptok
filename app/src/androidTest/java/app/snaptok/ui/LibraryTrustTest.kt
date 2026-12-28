@@ -65,8 +65,8 @@ class LibraryTrustTest {
         file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
     }
 
-    private fun outputs(files: List<File>) =
-        encodeOutputs(files.map { MediaOutput(Uri.fromFile(it).toString(), "image/jpeg", it.name) })
+    private fun outputs(files: List<File>, unfinished: Boolean = false) =
+        encodeOutputs(files.map { MediaOutput(Uri.fromFile(it).toString(), "image/jpeg", it.name, unfinished) })
 
     /** Deletion only works on files the app published, so tests that confirm one need a real gallery file. */
     private suspend fun publishPhoto(id: String): String {
@@ -79,7 +79,7 @@ class LibraryTrustTest {
         }
     }
 
-    private fun published(uri: String) = encodeOutputs(listOf(MediaOutput(uri, "image/jpeg", "Fixture")))
+    private fun published(uri: String, label: String = "Fixture") = encodeOutputs(listOf(MediaOutput(uri, "image/jpeg", label)))
 
     private fun opens(uri: String) =
         runCatching { context.contentResolver.openFileDescriptor(Uri.parse(uri), "r")?.use { true } }.getOrNull() == true
@@ -311,7 +311,7 @@ class LibraryTrustTest {
         val previous = container.preferences.snapshot()
         val kept = UUID.randomUUID().toString()
         val incomplete = UUID.randomUUID().toString()
-        val files = listOf(photo("grid-$kept.jpg"), photo("grid-$incomplete.jpg"))
+        val files = listOf(photo("grid-$kept.jpg"), photo("grid-$kept-new.jpg"), photo("grid-$incomplete.jpg"))
         val soon = System.currentTimeMillis() + 1_000
         try {
             device.executeShellCommand("dumpsys battery unplug")
@@ -321,11 +321,12 @@ class LibraryTrustTest {
                 title = "Kept grid fixture", status = JobStatus.FAILED,
                 error = "The download failed and some new files could not be removed. Your earlier files were kept. Restore folder access, then retry.",
                 charging = true, requestKey = "trust-$kept",
-                createdAt = soon, outputsJson = outputs(files.take(1))))
+                createdAt = soon, outputsJson = encodeOutputs(files.take(2).mapIndexed { index, file ->
+                    MediaOutput(Uri.fromFile(file).toString(), "image/jpeg", file.name, unfinished = index == 1)
+                })))
             container.dao.insert(DownloadJob(incomplete, "https://www.tiktok.com/@trusttest/photo/999999999999999982",
-                // Never saved, so it still has the default title.
                 status = JobStatus.FAILED, charging = true, requestKey = "trust-$incomplete",
-                createdAt = soon, outputsJson = outputs(files.drop(1)),
+                createdAt = soon, outputsJson = outputs(files.drop(2), unfinished = true),
                 error = "The download failed and some published files could not be removed. Restore folder access, then choose Delete partial files."))
             launch { putExtra("showLibrary", true) }
             assertShown(By.text("Kept grid fixture"))
@@ -409,6 +410,56 @@ class LibraryTrustTest {
             device.setOrientationNatural()
             device.unfreezeRotation()
             deleteRow(id)
+            uris.forEach(::removePublished)
+            container.preferences.update { previous }
+        }
+    }
+
+    @Test fun deletingPartialFilesKeepsOriginalsAndFilesOtherEntriesUse(): Unit = runBlocking {
+        val previous = container.preferences.snapshot()
+        val id = UUID.randomUUID().toString()
+        val sharing = UUID.randomUUID().toString()
+        val uris = mutableListOf<String>()
+        val title = "Mixed fixture"
+        val prompt = By.text("Delete partial files?")
+        fun openMenu() = find(By.desc("Photo album actions · $title")).click()
+        try {
+            repeat(3) { uris += publishPhoto("$id-$it") }
+            val (kept, partial, shared) = uris
+            container.preferences.update { it.copy(grid = false) }
+            container.dao.insert(DownloadJob(sharing, "https://www.tiktok.com/@trusttest/photo/999999999999999978",
+                title = "Sharing fixture", status = JobStatus.SAVED, requestKey = "trust-$sharing",
+                mediaUri = shared, outputsJson = published(shared)))
+            container.dao.insert(DownloadJob(id, "https://www.tiktok.com/@trusttest/photo/999999999999999979",
+                title = title, status = JobStatus.FAILED, requestKey = "trust-$id",
+                error = "The download failed and some new files could not be removed. Your earlier files were kept. Restore folder access, then retry.",
+                outputsJson = encodeOutputs(listOf(MediaOutput(kept, "image/jpeg", "Kept"),
+                    MediaOutput(partial, "image/jpeg", "Partial", unfinished = true), MediaOutput(shared, "image/jpeg", "Shared", unfinished = true)))))
+            launch { putExtra(EXTRA_DOWNLOAD_DETAILS_ID, id) }
+            assertShown(By.text("Download details"))
+            assertShown(By.text("Retry"))
+            assertFalse("Kept files lead with deletion", device.hasObject(By.text("Delete partial files…")))
+            openMenu()
+            find(By.text("Delete partial files…")).click()
+            assertShown(prompt)
+            assertShown(By.textStartsWith("This deletes only 2 files left by the unfinished download."))
+            find(By.text("Delete files")).click()
+            assertTrue(device.wait(Until.gone(prompt), 10_000))
+
+            withTimeout(10_000) { while (container.dao.get(id)?.outputsJson != published(kept, "Kept")) delay(50) }
+            assertFalse("The partial file was not deleted", opens(partial))
+            assertTrue("A kept original was deleted", opens(kept))
+            assertTrue("A file another entry uses was deleted", opens(shared))
+            assertEquals(JobStatus.FAILED, container.dao.get(id)?.status)
+            assertEquals(published(shared), container.dao.get(sharing)?.outputsJson)
+            assertShown(By.text("The download failed. Your earlier files were kept. Retry to download it again."))
+            assertShown(By.text("Retry"))
+            openMenu()
+            assertShown(By.text("Delete existing files…"))
+            assertFalse(device.hasObject(By.text("Delete partial files…")))
+        } finally {
+            deleteRow(id)
+            deleteRow(sharing)
             uris.forEach(::removePublished)
             container.preferences.update { previous }
         }

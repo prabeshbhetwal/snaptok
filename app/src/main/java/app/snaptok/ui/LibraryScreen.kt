@@ -371,12 +371,15 @@ fun LibraryScreen(
             }
         } else if (unchanged) {
             val job = request.targets.single()
-            val count = job.outputs().size
+            val unfinished = job.unfinishedOutputs().size
+            val partial = unfinished > 0
+            val count = if (partial) unfinished else job.outputs().size
             val unsaved = job.status != JobStatus.SAVED
-            val partial = unsaved && leftIncompleteFiles(job)
+            val files = if (count == 1) "1 file" else "$count files"
             ConfirmDialog(
                 if (partial) "Delete partial files?" else if (unsaved) "Delete existing files?" else if (count > 1) "Delete $count saved files?" else "Delete saved file?",
-                if (partial) "This deletes $count files published before the download failed, and removes the incomplete history entry. A file that another Library entry uses is kept. It cannot be undone here."
+                if (partial && job.outputs().size > count) "This deletes only $files left by the unfinished download. The entry and its other files are kept. A file that another Library entry uses is also kept. It cannot be undone here."
+                else if (partial) "This deletes $files left by the unfinished download, and removes the incomplete history entry. A file that another Library entry uses is kept. It cannot be undone here."
                 else if (unsaved) "This deletes every file still listed for this post, including any kept from an earlier save, and removes its Library entry. A file that another Library entry uses is kept. It cannot be undone here."
                 else if (count > 1) "This deletes all $count saved files belonging to this post from their folders, and removes this Library entry. A file that another Library entry uses is kept. It cannot be undone here."
                 else "This deletes the file from its folder and removes this Library entry. If another Library entry uses the file, the file is kept. It cannot be undone here.",
@@ -384,7 +387,7 @@ fun LibraryScreen(
                 ::closeDeletePrompt,
             ) {
                 closeDeletePrompt()
-                model.deleteFile(job)
+                model.deleteFile(job, partialOnly = partial)
             }
         }
     }
@@ -1643,7 +1646,7 @@ private fun JobOverflowMenu(
         }
         if (partial && (!showRecoveryButton || recoveryAction != DownloadRecoveryAction.DELETE_PARTIAL)) {
             DropdownMenuItem(
-                text = { Text(if (leftIncompleteFiles(job)) "Delete partial files…" else "Delete existing files…") },
+                text = { Text(if (job.unfinishedOutputs().isNotEmpty()) "Delete partial files…" else "Delete existing files…") },
                 onClick = { close(delete) },
             )
         }

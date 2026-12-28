@@ -146,6 +146,99 @@ class StorageManagerTest {
         assertEquals(other, db.downloads().get("other"))
     }
 
+    private fun mixedEntry(status: String = JobStatus.FAILED) = job.copy(status = status, title = "Album", outputsJson = encodeOutputs(listOf(
+        MediaOutput("content://media/external/images/media/1", "image/jpeg", "Kept one"),
+        MediaOutput("content://media/external/images/media/2", "image/jpeg", "Kept two"),
+        MediaOutput("content://media/external/images/media/3", "image/jpeg", "New one", unfinished = true),
+        MediaOutput("content://media/external/images/media/4", "image/jpeg", "New shared", unfinished = true),
+        MediaOutput("content://media/external/images/media/5", "image/jpeg", "New two", unfinished = true),
+    )))
+
+    /** Uses the mixed entry's fourth file under another volume name. */
+    private val sharing = job.copy(id = "sharing", requestKey = "sharing", status = JobStatus.SAVED,
+        mediaUri = "content://media/external_primary/images/media/4")
+
+    @Test fun deletingPartialFilesKeepsOriginalsAndSharedFiles(): Unit = runBlocking {
+        for (status in listOf(JobStatus.FAILED, JobStatus.CANCELLED)) {
+            removed.clear()
+            val mixed = mixedEntry(status)
+            db.downloads().insert(mixed)
+            db.downloads().insert(sharing)
+            assertEquals(1, storage.deletePartial(mixed))
+            assertEquals(listOf(3, 5).map { "content://media/external/images/media/$it" }, removed)
+            val left = db.downloads().get(job.id)!!
+            assertEquals(mixed.copy(outputsJson = left.outputsJson), left)
+            assertEquals(mixed.outputs().take(2), left.outputs())
+            assertEquals(sharing, db.downloads().get("sharing"))
+
+            // Nothing partial is left, so the originals can only be deleted as such.
+            try {
+                storage.deletePartial(left)
+                fail("Kept originals must not be deleted as partial files")
+            } catch (_: IllegalArgumentException) { }
+            assertEquals(2, removed.size)
+            assertEquals(left, db.downloads().get(job.id))
+            storage.delete(left)
+            storage.delete(sharing)
+        }
+    }
+
+    @Test fun interruptedPartialCleanupKeepsTheRemainingMarks(): Unit = runBlocking {
+        val mixed = mixedEntry()
+        db.downloads().insert(mixed)
+        db.downloads().insert(sharing)
+        var denied = true
+        val interrupted = StorageManager(ApplicationProvider.getApplicationContext(), db.downloads(), object : VideoPublisher {
+            override suspend fun publish(job: DownloadJob, video: DownloadedVideo): String = error("Only deletion expected")
+            override suspend fun remove(uri: String) {
+                if (denied && uri.endsWith("/5")) throw SecurityException("Folder access revoked")
+                removed += uri
+            }
+        })
+        try {
+            interrupted.deletePartial(mixed)
+            fail("Cleanup must report denied access")
+        } catch (_: SecurityException) { }
+        val stopped = db.downloads().get(job.id)!!
+        assertEquals(mixed.outputs().filterNot { it.uri.endsWith("/3") }, stopped.outputs())
+        assertEquals(mixed.outputs().takeLast(2), stopped.unfinishedOutputs())
+
+        denied = false
+        assertEquals(1, interrupted.deletePartial(stopped))
+        assertEquals(listOf(3, 5).map { "content://media/external/images/media/$it" }, removed)
+        assertEquals(mixed.outputs().take(2), db.downloads().get(job.id)!!.outputs())
+    }
+
+    @Test fun entryWithOnlyPartialFilesIsRemovedWithThem(): Unit = runBlocking {
+        val partial = mixedEntry().let { it.copy(outputsJson = encodeOutputs(it.unfinishedOutputs())) }
+        db.downloads().insert(partial)
+        db.downloads().insert(sharing)
+        assertEquals(1, storage.deletePartial(partial))
+        assertEquals(listOf(3, 5).map { "content://media/external/images/media/$it" }, removed)
+        assertNull(db.downloads().get(job.id))
+
+        // A failed export records its file only as the primary one, without a mark.
+        val export = job.copy(status = JobStatus.FAILED, requestKey = "export:${job.id}", mediaUri = "content://media/external/video/media/9")
+        db.downloads().insert(export)
+        assertEquals(0, storage.deletePartial(export))
+        assertEquals("content://media/external/video/media/9", removed.last())
+        assertNull(db.downloads().get(job.id))
+    }
+
+    @Test fun partialFilesThatChangeAfterThePromptAreKept(): Unit = runBlocking {
+        val mixed = mixedEntry()
+        db.downloads().insert(mixed)
+        // The same addresses, but the confirmed files are no longer partial.
+        db.downloads().outputs(job.id, encodeOutputs(mixed.outputs().map { it.copy(unfinished = false) }))
+        val before = db.downloads().get(job.id)
+        try {
+            storage.deletePartial(mixed)
+            fail("Files that are no longer partial must not be deleted")
+        } catch (_: DownloadChangedException) { }
+        assertEquals(emptyList<String>(), removed)
+        assertEquals(before, db.downloads().get(job.id))
+    }
+
     @Test fun unchangedDownloadsAreDeletedWithTheirFiles(): Unit = runBlocking {
         val saved = job.copy(status = JobStatus.SAVED, mediaUri = "content://fixture/one", outputsJson = photos("one", "two"))
         db.downloads().insert(saved)
