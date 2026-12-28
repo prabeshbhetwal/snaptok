@@ -638,7 +638,7 @@ internal fun DownloadEngineCard(
                 color = semantics.success,
             )
         }
-        SettingsDetail("Updates site support independently with SHA-256 verification so downloads stay reliable without waiting for an app update.")
+        SettingsDetail("SnapTok verifies the publisher’s signature before installing a download engine update.")
         OutlinedButton(
             onClick = update,
             enabled = !updating,

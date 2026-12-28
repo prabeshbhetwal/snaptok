@@ -656,8 +656,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             message("Download engine is up to date")
         } catch (e: CancellationException) {
             throw e
+        } catch (e: EngineUpdateException) {
+            message("${e.message} Your current engine is still available.")
         } catch (_: Exception) {
-            message("Engine update failed. Check your connection and try again.")
+            message("Engine update failed. Your current engine is still available.")
         } finally {
             updating.value = false
         }
@@ -677,8 +679,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             message("Engine updated — retrying download")
         } catch (e: CancellationException) {
             throw e
+        } catch (e: EngineUpdateException) {
+            message("${e.message} Your current engine is still available.")
         } catch (_: Exception) {
-            message("Engine update failed. Check your connection and try again.")
+            message("Engine update failed. Your current engine is still available.")
         } finally {
             updating.value = false
         }
