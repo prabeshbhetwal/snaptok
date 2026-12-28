@@ -43,19 +43,25 @@ internal fun ContentResolver.matchesPublishedFile(uri: Uri, staged: File): Boole
     catch (_: SecurityException) { false }
 }
 
+/** [created] is false when an identical file was already there, so undoing this publication must leave it alone. */
+data class PublishedFile(val uri: String, val created: Boolean)
+
 interface VideoPublisher {
     suspend fun publish(job: DownloadJob, video: DownloadedVideo): String
+    /** Publishers that can return an existing file must override this. */
+    suspend fun publishFile(job: DownloadJob, video: DownloadedVideo) = PublishedFile(publish(job, video), created = true)
     suspend fun remove(uri: String): Unit = throw IOException("This publisher cannot remove published files")
 }
 
 internal class ExportCleanupException(message: String, cause: Exception) : IOException(message, cause)
 
 internal suspend fun VideoPublisher.publishExport(dao: DownloadDao, job: DownloadJob, video: DownloadedVideo): String {
-    val uri = publish(job, video)
+    val (uri, created) = publishFile(job, video)
     try {
         if (dao.insert(job.copy(mediaUri = uri)) == -1L) throw IOException("The exported file could not be recorded.")
         return uri
     } catch (error: Exception) {
+        if (!created) throw error
         try { remove(uri) }
         catch (cleanup: Exception) {
             if (cleanup !== error) error.addSuppressed(cleanup)
@@ -94,7 +100,9 @@ class GalleryPublisher(private val context: Context) : VideoPublisher {
         }
     }
 
-    override suspend fun publish(job: DownloadJob, video: DownloadedVideo): String = withContext(Dispatchers.IO) {
+    override suspend fun publish(job: DownloadJob, video: DownloadedVideo): String = publishFile(job, video).uri
+
+    override suspend fun publishFile(job: DownloadJob, video: DownloadedVideo): PublishedFile = withContext(Dispatchers.IO) {
         if (!video.file.isFile || video.file.length() <= 0 || (!video.photo && !video.subtitle && video.file.length() < 1024)) {
             throw IOException("Downloaded file is incomplete")
         }
@@ -155,13 +163,13 @@ class GalleryPublisher(private val context: Context) : VideoPublisher {
                     if (resolver.matchesPublishedFile(uri, video.file)) {
                         existingUri = existingUri ?: uri.toString()
                     } else {
-                        throw DestinationUnavailableException("A conflicting file already exists in the selected folder. Choose another folder and download again.")
+                        throw DestinationConflictException("A conflicting file already exists in the selected folder. Choose another folder and download again.")
                     }
                 } else {
                     resolver.delete(uri, null, null)
                 }
             }
-            if (existingUri != null) return@withContext existingUri
+            existingUri?.let { return@withContext PublishedFile(it, created = false) }
         }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
@@ -176,7 +184,7 @@ class GalleryPublisher(private val context: Context) : VideoPublisher {
                 video.file.inputStream().use { it.copyTo(output) }
             } ?: throw IOException("Could not open gallery file")
             check(resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) == 1)
-            uri.toString()
+            PublishedFile(uri.toString(), created = true)
         } catch (error: Exception) {
             runCatching { resolver.delete(uri, null, null) }.onFailure { error.addSuppressed(it) }
             throw error

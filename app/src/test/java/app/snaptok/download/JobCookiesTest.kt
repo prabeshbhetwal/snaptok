@@ -1,0 +1,113 @@
+package app.snaptok.download
+
+import app.snaptok.core.FailurePolicy
+import app.snaptok.data.DownloadJob
+import app.snaptok.data.JobStatus
+import app.snaptok.security.CookieVault
+import app.snaptok.ui.DownloadRecoveryAction
+import app.snaptok.ui.downloadRecovery
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class JobCookiesTest {
+    @get:Rule val temp = TemporaryFolder()
+    private var reads = 0
+    private lateinit var vault: CookieVault
+    private lateinit var cache: File
+    private val job = DownloadJob("cookies", "https://www.youtube.com/watch?v=dQw4w9WgXcQ", useCookies = true)
+
+    @Before fun setup() = runBlocking {
+        cache = temp.newFolder("cache")
+        vault = CookieVault(temp.newFolder("vault"), object : CookieVault.CipherBackend {
+            override fun encrypt(plain: ByteArray) = ByteArray(16) + plain
+            override fun decrypt(blob: ByteArray): ByteArray { reads++; return blob.copyOfRange(16, blob.size) }
+        }, nowSeconds = { 1_750_000_000L })
+        vault.importCookies("# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t1893456000\tSID\ttest-token\n")
+        reads = 0
+    }
+
+    private fun cookiesPassed(job: DownloadJob, enabled: Boolean): Boolean = runBlocking {
+        withCookies(job.url, job.useCookies, vault, cache, { enabled }) { file ->
+            file != null && "test-token" in nativeDownloadOptions(job, cache, file).let { options ->
+                File(options[options.indexOf("--cookies") + 1]).readText()
+            }
+        }
+    }
+
+    @Test fun pausingAppliesToJobsQueuedWithCookiesWithoutReadingTheVault() {
+        assertFalse(cookiesPassed(job, enabled = false))
+        assertEquals(0, reads)
+        assertTrue(cache.walkTopDown().none { it.isFile })
+        assertTrue("The stored option is unchanged", job.useCookies)
+        // The same job uses cookies again once the vault is turned back on.
+        assertTrue(cookiesPassed(job, enabled = true))
+        assertEquals(1, reads)
+    }
+
+    @Test fun pausingWhileWaitingForTheVaultIsHonouredBeforeItIsRead() = runBlocking {
+        var checks = 0
+        try {
+            withCookies<Unit>(job.url, true, vault, cache, { checks++ == 0 }) { file ->
+                assertNull(file)
+                throw NativeExtractorException("ERROR: [youtube] abc: Sign in to confirm your age.")
+            }
+            throw AssertionError("Expected the extractor failure")
+        } catch (error: CookiesPausedException) {
+            assertEquals(2, checks)
+            assertEquals(0, reads)
+        }
+    }
+
+    @Test fun pausedMessageNeverReplacesAnExplicitRateLimit() {
+        for (stderr in listOf(
+            "ERROR: [youtube] abc: HTTP Error 429: Too Many Requests. Sign in to continue.",
+            "ERROR: [youtube] abc: The current session has been rate-limited. Log in or try again later; login may help.",
+            "ERROR: [Instagram] abc: Requested content is not available, rate-limit reached or login required.\n" +
+                "ERROR: [Instagram] def: Rate limit exceeded",
+        )) {
+            val result = failure(job, enabled = false, stderr)
+            assertTrue(result.message, result.message.startsWith("The source is limiting requests."))
+        }
+    }
+
+    @Test fun turningCookiesOnDoesNotAddThemToAJobQueuedWithout() {
+        assertFalse(cookiesPassed(job.copy(useCookies = false), enabled = true))
+        assertEquals(0, reads)
+    }
+
+    private fun failure(job: DownloadJob, enabled: Boolean, stderr: String) = runBlocking {
+        try {
+            withCookies<Unit>(job.url, job.useCookies, vault, cache, { enabled }) { throw NativeExtractorException(stderr) }
+            throw AssertionError("Expected the extractor failure")
+        } catch (error: NativeExtractorException) {
+            assertEquals(stderr, error.message)
+            FailurePolicy.classify(error)
+        }
+    }
+
+    @Test fun pausedJobThatNeedsSignInSaysSo() {
+        for (stderr in listOf(
+            "ERROR: [youtube] abc: Sign in to confirm your age. This video may be inappropriate for some users.",
+            "ERROR: [Instagram] abc: Requested content is not available, rate-limit reached or login required.",
+            "ERROR: [youtube] abc: Private video. You need to log in.",
+        )) {
+            val result = failure(job, enabled = false, stderr)
+            assertTrue(result.message, result.message.contains("Cookies Vault is paused"))
+            assertFalse(result.retryable)
+            val failed = job.copy(status = JobStatus.FAILED, error = result.message)
+            assertEquals(DownloadRecoveryAction.SIGN_IN_COOKIES, downloadRecovery(failed, false).action)
+        }
+    }
+
+    @Test fun pausedMessageIsLimitedToSignInFailuresOfJobsThatAskedForCookies() {
+        val signIn = "ERROR: [youtube] abc: Sign in to confirm your age."
+        assertFalse(failure(job, enabled = true, signIn).message.contains("paused"))
+        assertFalse(failure(job.copy(useCookies = false), enabled = false, signIn).message.contains("paused"))
+        assertFalse(failure(job, enabled = false, "ERROR: [youtube] abc: HTTP Error 503: Service Unavailable").message.contains("paused"))
+    }
+}

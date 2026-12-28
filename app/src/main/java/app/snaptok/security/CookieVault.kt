@@ -194,10 +194,12 @@ class CookieVault(
     suspend fun <T> useScopedTempFile(
         cacheDir: File,
         targetUrl: String,
+        enabled: () -> Boolean = { true },
         block: suspend (File?) -> T,
     ): T {
         val scopedBytes = lock.withLock {
             withContext(Dispatchers.IO) {
+                if (!enabled()) return@withContext null
                 if (!hasCookies()) throw IOException("No cookies are stored in the Cookies Vault.")
                 val meta = if (metaFile.isFile) {
                     runCatching { readMeta() }.getOrNull()

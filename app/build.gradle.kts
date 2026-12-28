@@ -96,7 +96,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.0")
     implementation("androidx.core:core-ktx:1.16.0")
-    implementation("androidx.work:work-runtime-ktx:2.10.1")
+    implementation("androidx.work:work-runtime-ktx:2.10.5")
     implementation("androidx.room:room-runtime:2.7.1")
     implementation("androidx.room:room-ktx:2.7.1")
     ksp("androidx.room:room-compiler:2.7.1")
@@ -107,6 +107,7 @@ dependencies {
     implementation("androidx.media3:media3-transformer:1.6.1")
     androidTestImplementation("androidx.room:room-testing:2.7.1")
     androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
+    androidTestImplementation("androidx.work:work-testing:2.10.5")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     testImplementation("junit:junit:4.13.2")
@@ -115,6 +116,6 @@ dependencies {
         exclude(group = "org.bouncycastle", module = "bcprov-jdk18on")
     }
     testImplementation("androidx.test:core:1.6.1")
-    testImplementation("androidx.work:work-testing:2.10.1")
+    testImplementation("androidx.work:work-testing:2.10.5")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
 }
