@@ -56,7 +56,8 @@ internal class EngineRelease(
                 throw EngineUpdateException("The download engine did not match the signed checksum.")
             }
             val archive = BundledExtractor.readReleaseMetadata(staged)
-            if (archive == null || archive.version != offer.version) {
+                ?: throw EngineUpdateException("The download engine archive could not be read.")
+            if (archive.version != offer.version) {
                 throw EngineUpdateException("The download engine version did not match the release.")
             }
             // Both fields are written by yt-dlp's release-time devscripts/update-version.py.

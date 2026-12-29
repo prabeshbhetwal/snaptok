@@ -345,7 +345,7 @@ fun LibraryScreen(
                         context.getSystemService(ClipboardManager::class.java)
                             ?.setPrimaryClip(ClipData.newPlainText("SnapTok diagnostics", report))
                     }.onSuccess {
-                        model.notify("Copied redacted diagnostics")
+                        model.notify("Copied redacted diagnostics. Check it before sharing.")
                     }.onFailure {
                         model.notify("Could not copy diagnostics.")
                     }
@@ -1534,7 +1534,7 @@ private fun LibraryCard(
                                 onClick = copyDiagnostics,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
-                            ) { Text("Copy safe diagnostics") }
+                            ) { Text("Copy redacted diagnostics") }
                         }
                         if (active && isDetail && job.status != JobStatus.SAVING) {
                             TextButton(onClick = cancel) { Text("Cancel download") }
@@ -1642,7 +1642,7 @@ private fun JobOverflowMenu(
             )
         }
         if (copyDiagnostics != null && (job.status == JobStatus.FAILED || job.status == JobStatus.RETRYING)) {
-            DropdownMenuItem(text = { Text("Copy safe diagnostics") }, onClick = { close(copyDiagnostics) })
+            DropdownMenuItem(text = { Text("Copy redacted diagnostics") }, onClick = { close(copyDiagnostics) })
         }
         if ((saved || ended) && !partial) {
             DropdownMenuItem(text = { Text("Remove history…") }, onClick = { close(remove) })

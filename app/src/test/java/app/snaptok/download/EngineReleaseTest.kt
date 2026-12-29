@@ -5,14 +5,8 @@ import androidx.test.core.app.ApplicationProvider
 import app.snaptok.ui.engineUpdateFailure
 import kotlinx.coroutines.test.runTest
 import org.bouncycastle.bcpg.HashAlgorithmTags
-import org.bouncycastle.bcpg.PublicKeyAlgorithmTags
 import org.bouncycastle.openpgp.PGPSignature
-import org.bouncycastle.openpgp.PGPSignatureGenerator
-import org.bouncycastle.openpgp.operator.bc.BcPGPContentSignerBuilder
-import org.bouncycastle.openpgp.operator.jcajce.JcaPGPKeyPair
 import org.bouncycastle.util.encoders.Hex
-import org.json.JSONArray
-import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -24,25 +18,16 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.file.FileSystemException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
-import java.security.KeyPairGenerator
-import java.util.Date
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], application = Application::class)
-class EngineReleaseTest {
+class EngineReleaseTest : FakeEngineRelease() {
     @get:Rule val directory = TemporaryFolder()
-
-    private val requests = mutableListOf<String>()
 
     @Test fun runsTheVerifiedArchiveBeforeAtomicallyReplacingTheInstalledEngine() {
         val installed = zip(BundledExtractor.VERSION)
@@ -63,6 +48,48 @@ class EngineReleaseTest {
         prepareInstalled(installed)
         assertArrayEquals(archive.readBytes(), installed.readBytes())
         assertNoStagedArchive()
+    }
+
+    /** Desktop Java's ZipFile accepts the line before the zip data and Android's does not. NativeEngineTest covers Android. */
+    @Test fun installsAnOfficialFileWithALauncherLineAndKeepsItAfterARestart() {
+        val installed = zip(BundledExtractor.VERSION)
+        val archive = zip(latest, launcher = LAUNCHER)
+        assertEquals(latest, offer(archive).update(installed) { latest })
+        assertArrayEquals(archive.readBytes(), installed.readBytes())
+        assertEquals(latest, BundledExtractor.readVersion(installed))
+        prepareInstalled(installed)
+        assertArrayEquals(archive.readBytes(), installed.readBytes())
+
+        requests.clear()
+        assertEquals("The same release is not offered again", latest, offer(archive).update(installed, unexpectedSmokeTest))
+        assertEquals(listOf(metadata), requests)
+        assertNoStagedArchive()
+    }
+
+    @Test fun readsTheBundledEngineThroughItsLauncherLine() {
+        val bundled = directory.newFile()
+        prepareInstalled(bundled)
+        assertEquals("#!", bundled.inputStream().use { input -> String(ByteArray(2) { input.read().toByte() }) })
+        assertEquals(BundledExtractor.ReleaseMetadata(BundledExtractor.VERSION, "stable", "yt-dlp/yt-dlp"),
+            BundledExtractor.readReleaseMetadata(bundled))
+    }
+
+    @Test fun acceptsOnlyOneShortLauncherLineBeforeTheZipData() {
+        assertEquals(latest, BundledExtractor.readVersion(zip(latest, launcher = "#!" + "x".repeat(125) + "\n")))
+        for (prefix in listOf("#!" + "x".repeat(126) + "\n", "\n", "python\n", "$LAUNCHER\n", LAUNCHER + LAUNCHER, "#!python", "MZ")) {
+            assertNull(prefix, BundledExtractor.readReleaseMetadata(zip(latest, launcher = prefix)))
+        }
+        for (content in listOf("", "#", "#!", LAUNCHER, "PK")) {
+            assertNull(content, BundledExtractor.readReleaseMetadata(directory.newFile().apply { writeText(content) }))
+        }
+        val error = assertRejected(offer(zip(latest, launcher = "MZ")))
+        assertTrue(error.message.orEmpty().contains("could not be read"))
+    }
+
+    @Test fun rejectsAnOversizedOrDamagedVersionFile() {
+        assertNull(BundledExtractor.readReleaseMetadata(zip(latest, origin = "x".repeat(4096))))
+        val whole = zip(latest).readBytes()
+        assertNull(BundledExtractor.readReleaseMetadata(directory.newFile().apply { writeBytes(whole.copyOf(60)) }))
     }
 
     @Test fun treatsAnAlreadyCurrentOrNewerEngineAsANoOp() {
@@ -353,98 +380,10 @@ class EngineReleaseTest {
         BundledExtractor.install(ApplicationProvider.getApplicationContext<Application>(), target)
     }
 
-    private fun offer(
-        archive: File,
-        tag: String = latest,
-        checksums: ByteArray = checksum(archive),
-        signedSums: ByteArray? = sign(checksums),
-        candidate: ByteArray = archive.readBytes(),
-        assetLocation: String = cdn,
-        rateLimited: Boolean = false,
-        fingerprint: String = Hex.toHexString(trustedKey.publicKey.fingerprint),
-        replyOverride: (URL) -> HttpURLConnection? = { null },
-    ): EngineRelease {
-        val releaseRoot = "https://github.com/yt-dlp/yt-dlp/releases/download/$tag"
-        return EngineRelease(EngineSignature(trustedKey.publicKey.encoded, fingerprint)) { url ->
-            val address = url.toString()
-            requests += address
-            replyOverride(url) ?: when (address) {
-                metadata -> if (rateLimited) reply(url, 403) else reply(url, 200, release(archive.length(), tag))
-                latestRedirect -> reply(url, 302, location = "https://github.com/yt-dlp/yt-dlp/releases/tag/$tag")
-                "$releaseRoot/SHA2-256SUMS" -> reply(url, 302, location = sumsCdn)
-                "$releaseRoot/SHA2-256SUMS.sig" -> if (signedSums != null) reply(url, 200, signedSums) else reply(url, 404)
-                "$releaseRoot/yt-dlp" -> reply(url, 302, location = assetLocation)
-                sumsCdn -> reply(url, 200, checksums)
-                cdn -> reply(url, 200, candidate)
-                else -> error("Unexpected URL: $url")
-            }
-        }
-    }
-
-    private fun checksum(file: File): ByteArray = "${BundledExtractor.digest(file)}  yt-dlp\n".toByteArray()
-
-    private fun zip(version: String, channel: String = "stable", origin: String = "yt-dlp/yt-dlp"): File = directory.newFile().apply {
-        ZipOutputStream(outputStream()).use { zip ->
-            zip.putNextEntry(ZipEntry("yt_dlp/version.py"))
-            zip.write("__version__ = '$version'\nCHANNEL = '$channel'\nORIGIN = '$origin'\n".toByteArray())
-            zip.closeEntry()
-        }
-    }
-
-    private fun release(size: Long, tag: String): ByteArray = JSONObject()
-        .put("tag_name", tag).put("draft", false).put("prerelease", false)
-        .put("assets", JSONArray().put(JSONObject()
-            .put("name", "yt-dlp").put("size", size)
-            .put("digest", "sha256:${"0".repeat(64)}")
-            .put("browser_download_url", "https://github.com/yt-dlp/yt-dlp/releases/download/$tag/yt-dlp")))
-        .toString().toByteArray()
-
-    private fun reply(
-        url: URL,
-        status: Int,
-        body: ByteArray = byteArrayOf(),
-        location: String? = null,
-        readFailure: IOException? = null,
-    ) =
-        object : HttpURLConnection(url) {
-            override fun connect() = Unit
-            override fun disconnect() = Unit
-            override fun usingProxy() = false
-            override fun getResponseCode() = status
-            override fun getInputStream() = if (readFailure != null) throw readFailure else ByteArrayInputStream(body)
-            override fun getHeaderField(name: String?) = if (name == "Location") location else null
-        }
+    private fun zip(version: String, channel: String = "stable", origin: String = "yt-dlp/yt-dlp", launcher: String = ""): File =
+        directory.newFile().apply { writeEngineArchive(this, version, channel, origin, launcher) }
 
     private companion object {
         val unexpectedSmokeTest: (File) -> String = { error("The candidate ran before it passed verification") }
-        val trustedKey by lazy { testKey() }
-        val otherKey by lazy { testKey() }
-
-        fun testKey(): JcaPGPKeyPair {
-            val generator = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }
-            return JcaPGPKeyPair(4, PublicKeyAlgorithmTags.RSA_GENERAL, generator.generateKeyPair(), Date(0))
-        }
-
-        fun sign(
-            sums: ByteArray,
-            key: JcaPGPKeyPair = trustedKey,
-            hash: Int = HashAlgorithmTags.SHA512,
-            type: Int = PGPSignature.BINARY_DOCUMENT,
-        ): ByteArray {
-            val signer = BcPGPContentSignerBuilder(key.publicKey.algorithm, hash)
-            return PGPSignatureGenerator(signer, key.publicKey).apply {
-                init(type, key.privateKey)
-                update(sums)
-            }.generate().encoded
-        }
-
-        const val latest = "2026.12.05"
-        const val metadata = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"
-        const val latestRedirect = "https://github.com/yt-dlp/yt-dlp/releases/latest"
-        const val asset = "https://github.com/yt-dlp/yt-dlp/releases/download/$latest/yt-dlp"
-        const val sums = "https://github.com/yt-dlp/yt-dlp/releases/download/$latest/SHA2-256SUMS"
-        const val signature = "$sums.sig"
-        const val sumsCdn = "https://release-assets.githubusercontent.com/github-production-release-asset/307260205/22222222-2222-3333-4444-555555555555"
-        const val cdn = "https://release-assets.githubusercontent.com/github-production-release-asset/307260205/11111111-2222-3333-4444-555555555555"
     }
 }

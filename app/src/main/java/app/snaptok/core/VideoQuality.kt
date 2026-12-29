@@ -39,6 +39,8 @@ data class AvailableQualities(
     val heights: List<Int>,
     val items: List<MediaChoice> = emptyList(),
     val isPlaylist: Boolean = false,
+    /** The playlist was read only up to the requested limit, so it may hold more. */
+    val capReached: Boolean = false,
 ) {
     private val everything = items.firstOrNull { it.position == null }?.index
 

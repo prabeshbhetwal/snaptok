@@ -106,6 +106,34 @@ class ShareActivityTest {
         }
     }
 
+    @Test fun laterSharesAreShownWithoutLosingOrRepeatingEarlierOnes() = runBlocking {
+        val savedSettings = container.preferences.snapshot()
+        val before = container.dao.all().map { it.id }.toSet()
+        fun share(handle: String) = context.startActivity(Intent(Intent.ACTION_SEND).setType("text/plain")
+            .setPackage(context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(Intent.EXTRA_TEXT, "https://www.tiktok.com/@$handle/video/1234567890123456789"))
+        fun assertShowing(handle: String) =
+            assertTrue("Sheet for $handle is not shown", device.wait(Until.hasObject(By.textContains("@$handle")), 10_000))
+        fun cancelSheet() = (device.wait(Until.findObject(By.text("Cancel")), 5000) ?: error("Cancel button missing")).click()
+        try {
+            container.preferences.update { it.copy(shareMode = "sheet") }
+            share("firstshare")
+            assertShowing("firstshare")
+            share("secondshare")
+            assertShowing("secondshare")
+            share("firstshare")
+            assertShowing("firstshare")
+            cancelSheet()
+            assertShowing("secondshare")
+            cancelSheet()
+            // Nothing is left: the first link was held once, not twice.
+            assertTrue(device.wait(Until.gone(By.text("Quick save")), 10_000))
+            assertEquals(before, container.dao.all().map { it.id }.toSet())
+        } finally {
+            container.preferences.update { savedSettings }
+        }
+    }
+
     @Test fun invalidSharedTextShowsRejectionAndReturnsWithoutAddingJob() = runBlocking {
         val before = container.dao.all().map { it.id }.toSet()
         shareAndReturn("not a video link", rejected = true)

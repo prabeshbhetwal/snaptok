@@ -16,8 +16,8 @@ android {
         applicationId = "app.snaptok"
         minSdk = 29
         targetSdk = 35
-        versionCode = 24
-        versionName = "2.1.0"
+        versionCode = 25
+        versionName = "2.1.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += runtimeAbis }
     }
@@ -61,6 +61,7 @@ android {
     sourceSets["main"].assets.srcDir(nativeRuntimeDirectory.resolve("assets"))
     sourceSets["main"].jniLibs.srcDir(nativeRuntimeDirectory.resolve("jniLibs"))
     sourceSets["androidTest"].assets.srcDir("$projectDir/schemas")
+    for (tests in listOf("test", "androidTest")) sourceSets[tests].java.srcDir("src/sharedTest/java")
     testOptions { unitTests.isIncludeAndroidResources = true }
     lint { abortOnError = true }
 }

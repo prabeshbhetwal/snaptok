@@ -334,6 +334,7 @@ class YtDlpEngine(
                         heights = VideoQuality.defaults.filter { it > 0 },
                         items = choices,
                         isPlaylist = true,
+                        capReached = entries.length() >= boundedCap,
                     )
                 } else {
                     val posts = (0 until (entries?.length() ?: 0)).mapNotNull { entries?.optJSONObject(it) }
@@ -603,10 +604,10 @@ internal suspend fun albumInsteadOf(
 /** A photo probe follows a definite native no-video result for a post with no selected video index. */
 internal fun nativeAlbumFallback(job: DownloadJob, stderr: String?): PhotoSource? {
     if (job.itemIndex != 1) return null
-    val (provider, id, reason) = terminalProviderError(stderr)?.destructured ?: return null
+    val (provider, _, reason) = terminalProviderError(stderr)?.destructured ?: return null
     return when {
+        // The error names another post if this one links to it. The photo lookup only ever reads the post in the job's link.
         provider.equals("twitter", ignoreCase = true) && XPhotoPost.isUnselectedStatus(job.url) &&
-            id == URI.create(job.url).rawPath.trimEnd('/').substringAfterLast('/') &&
             reason == "No video could be found in this tweet" -> PhotoSource.X
         provider.equals("instagram", ignoreCase = true) && InstagramPhotoPost.isSource(job.url) &&
             (reason == "There is no video in this post" || itemsNotReturned.matches(reason) ||

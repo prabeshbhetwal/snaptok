@@ -4,8 +4,10 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import app.snaptok.runBounded
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -225,6 +227,7 @@ class DownloadQueueTest {
         dao.saved(id, "Clip", "content://media/1")
         val subtitle = encodeOutputs(listOf(MediaOutput("content://media/2", "application/x-subrip", "Clip (SRT)")))
         dao.remainingOutputs(id, subtitle, null)
+        assertFalse(queue.filesAvailable(dao.get(id)!!))
         assertEquals("Saved file missing — downloading again", queue.enqueue(URL))
         assertEquals(JobStatus.QUEUED, dao.get(id)!!.status)
         assertEquals("The subtitle stays on record", subtitle, dao.get(id)!!.outputsJson)
@@ -368,6 +371,30 @@ class DownloadQueueTest {
         cancelledCallerSchedules { local.retryWithSizeLimit(id, 2048) }
         stored.saved(id, "Saved", "content://media/1")
         cancelledCallerSchedules { local.enqueue(URL) }
+    }
+
+    @Test fun aShareCancelledWhileItsEntryIsBeingDeletedWritesNothing() = runBounded {
+        queue.enqueue(URL)
+        val id = dao.incomplete().single().id
+        dao.failed(id, JobStatus.FAILED, "Fixture")
+        val before = dao.get(id)
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        coroutineScope {
+            val removal = launch { queue.removing(id) { started.complete(Unit); release.await() } }
+            started.await()
+            // Checking files takes no queue lock, so a delete never holds it up.
+            assertTrue(queue.filesAvailable(DownloadJob(id, URL, status = JobStatus.SAVED, title = "Video", mediaUri = "content://media/1")))
+            val share = launch(start = CoroutineStart.UNDISPATCHED) { queue.enqueue(URL) }
+            // Another download is let through, by which time the share is waiting for the delete.
+            queue.enqueue("https://www.tiktok.com/@author/video/9876543210")
+            assertFalse(share.isCompleted)
+            share.cancelAndJoin()
+            release.complete(Unit)
+            removal.join()
+        }
+        assertEquals(before, dao.get(id))
+        assertEquals("Queued again", queue.enqueue(URL))
     }
 
     @Test fun requeueingAnOlderEntryKeepsItsOnlyFileRecord() = runBlocking {

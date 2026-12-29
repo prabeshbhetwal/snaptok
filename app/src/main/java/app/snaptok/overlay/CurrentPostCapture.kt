@@ -299,6 +299,11 @@ internal object CurrentPostRules {
         return activeLocaleSelectors(language).any { label in it.systemSheetCopyLabels }
     }
 
+    private val count = Regex("^\\(?[0-9]+(?:[.,][0-9]+)*\\s*(?:[kmbt]|mil|mln|mio\\.?|tsd\\.?|тыс\\.?|млн|[万萬亿億만억])?\\)?$")
+
+    /** A bare number such as the share count shown under a Share icon. */
+    fun isCount(value: CharSequence?): Boolean = count.matches(label(value))
+
     /** Extracts a valid public URL from a browser address bar string (adding https:// if omitted by Chrome/Samsung). */
     fun extractBrowserUrl(rawText: CharSequence?, allowAnyHttps: Boolean = true, allowPlaylists: Boolean = true): String? {
         val cleaned = rawText?.toString()?.trim().orEmpty()
@@ -345,6 +350,10 @@ internal class CaptureTicketStore {
         val directUrl: String? = null,
     )
     private var ticket: Ticket? = null
+    private var issued: String? = null
+
+    /** True until another capture starts or this one is cleared, even after its ticket was taken. */
+    @Synchronized fun owns(token: String): Boolean = token == issued
 
     @Synchronized fun issue(
         token: String,
@@ -352,7 +361,10 @@ internal class CaptureTicketStore {
         elapsedNow: Long,
         sourcePackage: String = "com.zhiliaoapp.musically",
         directUrl: String? = null,
-    ): Ticket = Ticket(token, clickedAt, elapsedNow + CurrentPostRules.TIMEOUT_MS, sourcePackage, directUrl).also { ticket = it }
+    ): Ticket = Ticket(token, clickedAt, elapsedNow + CurrentPostRules.TIMEOUT_MS, sourcePackage, directUrl).also {
+        ticket = it
+        issued = token
+    }
 
     @Synchronized fun take(token: String?, elapsedNow: Long): Ticket? {
         val current = ticket ?: return null
@@ -362,7 +374,10 @@ internal class CaptureTicketStore {
         return current
     }
 
-    @Synchronized fun clear() { ticket = null }
+    @Synchronized fun clear() {
+        ticket = null
+        issued = null
+    }
 }
 
 internal enum class CaptureFailureReason {

@@ -328,16 +328,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (!batch && links.size == 1 && VideoLink.isPlaylistUrl(links.single().url)) {
                 val playlistUrl = links.single().url
                 if (settings.playlistMode == "whole") {
-                    val fetched = container.engine.inspect(playlistUrl, playlistCap = settings.playlistCap, useCookies = settings.options.useCookies)
-                    val itemUrls = fetched.items.mapNotNull { it.url.takeIf(String::isNotBlank) }
-                    if (itemUrls.isNotEmpty()) {
-                        val defaults = container.preferences.optionsFor(playlistUrl)
-                        val options = defaults.copy(qualityHeight = quality ?: defaults.qualityHeight, audioOnly = audio, itemIndex = 1)
-                        val summary = container.queue.enqueuePlaylist(itemUrls, options, cap = settings.playlistCap)
-                        accepted(text)
-                        message(summary)
-                        return@launch
-                    }
+                    val defaults = container.preferences.optionsFor(playlistUrl)
+                    val options = defaults.copy(qualityHeight = quality ?: defaults.qualityHeight, audioOnly = audio, itemIndex = 1)
+                    val result = container.linkSubmission().savePlaylist(playlistUrl, options)
+                    if (result.outcome != SaveOutcome.FAILED) accepted(text)
+                    message(result.message)
+                    return@launch
                 } else if (settings.playlistMode == "ask" && !playlistUrl.contains("watch?v=")) {
                     busy.value = false
                     inspect(playlistUrl)
@@ -348,6 +344,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             val chosen = if (batch) setOf(1) else indices.ifEmpty { setOf(1) }
             val note = batchLinks?.skippedNote().orEmpty()
+
+            // Pasted playlist links follow the playlist setting too. One plain link keeps the path below.
+            if (batch && (links.size > 1 || VideoLink.isPlaylistUrl(links.single().url))) {
+                val result = container.linkSubmission().saveBatch(links.map { it.url }) { url ->
+                    val defaults = container.preferences.optionsFor(url)
+                    defaults.copy(qualityHeight = quality ?: defaults.qualityHeight, itemIndex = 1, audioOnly = audio)
+                }
+                // Links that queued nothing stay in the box.
+                if (result.leftover.isEmpty()) accepted(text)
+                else if (input.value == text) input.value = result.leftover.joinToString("\n")
+                message(result.message + note)
+                return@launch
+            }
             var count = 0
             var last = ""
             for (link in links) for (index in chosen.sorted()) {

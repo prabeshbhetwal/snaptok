@@ -23,6 +23,14 @@ internal suspend fun DownloadDao.requestKeyFor(
         val earlier = if (findRequest(key) == null) findRequest(older) else null
         return if (earlier != null && earlier.holdsOneItemOfAPost() && available(earlier)) older else key
     }
+    return storedKey(key)
+}
+
+/**
+ * The key that a request with this plain [downloadRequestKey] is stored under, or would be. A whole post saved beside
+ * an older single item of it has a key of its own.
+ */
+internal suspend fun DownloadDao.storedKey(key: String): String {
     val whole = "$key|post"
     return if (findRequest(whole) != null || findRequest(key)?.holdsOneItemOfAPost() == true) whole else key
 }

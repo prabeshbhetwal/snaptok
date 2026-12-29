@@ -9,11 +9,18 @@ import app.snaptok.security.CustomArgsPolicy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+
+/** What the queue did with one link or one playlist. FAILED work may still have left a row behind. */
+data class Enqueued(val message: String, val outcome: SaveOutcome)
+
+private const val ALREADY_SAVED = "Already saved"
 
 class DownloadQueue(
     private val dao: DownloadDao,
@@ -57,6 +64,7 @@ class DownloadQueue(
         }
     }
 
+    /** Cancelling while this waits for the queue or looks the link up writes nothing. Once writing starts it finishes. */
     suspend fun enqueue(text: String, requested: DownloadOptions? = null): String {
         val link = VideoLink.parse(
             text = text,
@@ -73,16 +81,19 @@ class DownloadQueue(
 
         var key = ""
         return withEntry({
-            key = dao.requestKeyFor(link.url, options, ::isAvailable)
+            key = dao.requestKeyFor(link.url, options, ::filesAvailable)
             dao.findRequest(key)
         }) { existing -> enqueue(link.url, options, key, existing) }
     }
 
     private suspend fun enqueue(url: String, options: DownloadOptions, key: String, existing: DownloadJob?): String {
+        // Nothing may suspend between this check and the first write below; the file check repeats it.
+        currentCoroutineContext().ensureActive()
         if (existing != null) {
             if (existing.status == JobStatus.SAVED) {
-                val available = isAvailable(existing)
-                if (available && skipDuplicates()) return "Already saved"
+                val available = filesAvailable(existing)
+                currentCoroutineContext().ensureActive()
+                if (available && skipDuplicates()) return ALREADY_SAVED
                 if (available) {
                     // User disabled skipDuplicates: enqueue a distinct copy with a fresh requestKey suffix.
                     val copyId = UUID.randomUUID().toString()
@@ -90,8 +101,8 @@ class DownloadQueue(
                     insertAndSchedule(copyJob)
                     return "Queued — you can keep scrolling"
                 }
-                dao.requestOptions(existing.id, options.unmetered, options.charging, options.maxSizeMb)
                 requeue(existing.id) {
+                    dao.requestOptions(existing.id, options.unmetered, options.charging, options.maxSizeMb)
                     // Older entries hold their file only in mediaUri, which missing() clears.
                     dao.outputs(existing.id, encodeOutputs(existing.outputs()))
                     dao.missing(existing.id)
@@ -99,11 +110,13 @@ class DownloadQueue(
                 return "Saved file missing — downloading again"
             }
             if (existing.status in listOf(JobStatus.FAILED, JobStatus.CANCELLED)) {
-                dao.requestOptions(existing.id, options.unmetered, options.charging, options.maxSizeMb)
-                requeue(existing.id) { dao.reset(existing.id) }
+                requeue(existing.id) {
+                    dao.requestOptions(existing.id, options.unmetered, options.charging, options.maxSizeMb)
+                    dao.reset(existing.id)
+                }
                 return "Queued again"
             }
-            schedule(existing.id)
+            withContext(NonCancellable) { schedule(existing.id) }
             return "Already queued"
         }
 
@@ -112,28 +125,61 @@ class DownloadQueue(
         return "Queued — you can keep scrolling"
     }
 
+    /**
+     * False when any file of a saved [job] is gone, for example deleted in Gallery. An entry left with only subtitles,
+     * after its media was deleted, has nothing to open and can be downloaded again.
+     */
+    suspend fun filesAvailable(job: DownloadJob): Boolean = withContext(Dispatchers.IO) {
+        job.outputs().let { outputs -> outputs.any { it.isMedia } && outputs.all { fileExists(it.uri) } }
+    }
+
+    /** [enqueue] with a typed answer, so no caller has to read the message or the database. */
+    suspend fun enqueueForResult(text: String, requested: DownloadOptions? = null): Enqueued {
+        val message = enqueue(text, requested)
+        return Enqueued(message, if (message == ALREADY_SAVED) SaveOutcome.SAVED else SaveOutcome.QUEUED)
+    }
+
     suspend fun enqueuePlaylist(
         urls: List<String>,
         requested: DownloadOptions? = null,
         cap: Int = 50,
-    ): String {
+    ): String = enqueuePlaylistForResult(urls, requested, cap).message
+
+    /** Cancelling stops before the next item. An item that has started is stored and scheduled. */
+    suspend fun enqueuePlaylistForResult(
+        urls: List<String>,
+        requested: DownloadOptions? = null,
+        cap: Int = 50,
+    ): Enqueued {
         val bounded = urls.distinct().take(cap.coerceIn(1, 100))
-        if (bounded.isEmpty()) return "No downloadable items found in this playlist"
+        if (bounded.isEmpty()) return Enqueued("No downloadable items found in this playlist", SaveOutcome.FAILED)
         var queued = 0
         var existing = 0
+        var saved = 0
+        var failed = 0
         for (itemUrl in bounded) {
-            val result = runCatching { enqueue(itemUrl, requested) }.getOrNull()
-            when {
-                result == null -> Unit
-                result.startsWith("Already") -> existing++
-                else -> queued++
+            currentCoroutineContext().ensureActive()
+            val result = try {
+                enqueue(itemUrl, requested)
+            } catch (_: Exception) {
+                currentCoroutineContext().ensureActive()
+                failed++
+                continue
             }
+            if (result == ALREADY_SAVED) saved++
+            if (result.startsWith("Already")) existing++ else queued++
         }
-        return when {
+        val summary = when {
             queued > 0 && existing > 0 -> "Queued $queued items ($existing already in Library)"
             queued > 0 -> "Queued $queued playlist items"
             existing > 0 -> "All $existing playlist items are already in Library"
-            else -> "No supported items could be queued"
+            else -> "No playlist items could be queued"
+        }
+        return when {
+            failed > 0 && queued + existing > 0 -> Enqueued("$summary. $failed could not be queued.", SaveOutcome.FAILED)
+            failed > 0 -> Enqueued("$summary. Open SnapTok to recover the queue.", SaveOutcome.FAILED)
+            queued == 0 && saved == existing -> Enqueued(summary, SaveOutcome.SAVED)
+            else -> Enqueued(summary, SaveOutcome.QUEUED)
         }
     }
 
@@ -196,7 +242,7 @@ class DownloadQueue(
             job.requestKey
         } else {
             // The same rule as for a new request, which must find this entry again.
-            dao.requestKeyFor(job.url, options, ::isAvailable)
+            dao.requestKeyFor(job.url, options, ::filesAvailable)
         }
         val existing = dao.findRequest(key)
         require(existing == null || existing.id == id) { "This download already has an entry with those options. Check Library." }
@@ -232,11 +278,6 @@ class DownloadQueue(
             }
             schedule(job.id)
         }
-    }
-
-    /** An entry left with only subtitles, after its media was deleted, has nothing to open and can be downloaded again. */
-    private suspend fun isAvailable(job: DownloadJob) = withContext(Dispatchers.IO) {
-        job.outputs().let { outputs -> outputs.any { it.isMedia } && outputs.all { fileExists(it.uri) } }
     }
 
     private fun validateOptions(options: DownloadOptions) {

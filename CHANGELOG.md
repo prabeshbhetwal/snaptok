@@ -3,6 +3,34 @@
 All notable user-facing changes to SnapTok for Android are documented here.
 Release notes in GitHub Releases and the in-app updater are generated from this file.
 
+## [2.1.1] - 2026-12-29
+
+### New
+- Instagram posts with several photos and videos are now saved whole, in their original order. You can still pick a single video.
+- New "Best quality (MP4 or WebM)" format in Settings. New installs start with it. If you already use SnapTok, your format stays as it was: MP4, unless you changed it.
+
+### Improved
+- Downloads now pick the highest resolution your quality limit and chosen format allow.
+- An Instagram video download still waiting in the queue when you update saves the whole post, even if you had picked only its first item.
+- If part of an Instagram post cannot be saved, SnapTok saves the rest and tells you which items are missing.
+- Your playlist setting now also applies to shared links, copied links, Floating Save, and pasted lists. You can also cancel while a playlist is being read.
+- Posts that mix photos and videos, or hold several videos, open as one album in the Library.
+- If saving a post again fails, its Library entry offers Retry, and you can still open the files you already had.
+- Download engine updates are now verified, with clearer messages when an update fails.
+- The privacy notice and Accessibility description now explain more clearly what SnapTok reads and when.
+
+### Fixed
+- Saving a post again no longer removes your earlier files before the new ones are saved.
+- Deleting a Library entry no longer deletes a file that another entry still uses.
+- Tapping Select in the Library no longer selects the newest item by itself.
+- Retrying right after cancelling a download no longer mixes up the two attempts.
+- Pausing the Cookies Vault now also applies to downloads that are already waiting.
+- Sharing a second link while the first is still open no longer loses it.
+- The Floating Save button now shows the right symbol for saved, queued, and failed links, and is much less likely to mistake a comment for a Share button.
+- Library dialogs stay open when you rotate the screen.
+- Updating the download engine in Settings now works. Before, installing a new version always failed.
+- Saving an X photo post that contains a link no longer saves an unrelated video from that link.
+
 ## [2.1.0] - 2026-12-12
 
 ### New

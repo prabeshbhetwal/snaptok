@@ -71,7 +71,9 @@ class XPhotoPostTest {
         assertEquals(PhotoSource.X, nativeAlbumFallback(x, noXVideo))
         assertEquals(PhotoSource.X, nativeAlbumFallback(x, "WARNING: Recovered metadata request\n$noXVideo"))
         assertNull(nativeAlbumFallback(x, "ERROR: [twitter] $id: HTTP Error 429: Too Many Requests"))
-        assertNull(nativeAlbumFallback(x, "ERROR: [twitter] different: No video could be found in this tweet"))
+        assertEquals("The post links to another post without a video", PhotoSource.X,
+            nativeAlbumFallback(x, "ERROR: [twitter] 1000002: No video could be found in this tweet"))
+        assertNull(nativeAlbumFallback(x, "ERROR: [twitter:broadcast] 1abc: No video could be found in this tweet"))
         assertNull(nativeAlbumFallback(x.copy(itemIndex = 2), noXVideo))
         assertNull(nativeAlbumFallback(x.copy(url = "${x.url}/video/2"), noXVideo))
         assertNull(nativeAlbumFallback(x, "$noXVideo\nERROR: [twitter] $id: HTTP Error 403: Forbidden"))

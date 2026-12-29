@@ -45,6 +45,7 @@ import androidx.core.view.WindowInsetsCompat
 import app.snaptok.R
 import app.snaptok.SnapTokApplication
 import app.snaptok.data.JobStatus
+import app.snaptok.data.SaveOutcome
 import app.snaptok.ui.MainActivity
 import app.snaptok.ui.SnapTokMotion
 import kotlinx.coroutines.CoroutineScope
@@ -124,6 +125,7 @@ class FloatingSaveService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        FloatingPlaylistReads.start()
         manager = getSystemService(WindowManager::class.java)
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         prefs.registerOnSharedPreferenceChangeListener(changed)
@@ -140,7 +142,8 @@ class FloatingSaveService : Service() {
                     invalidate()
                 }
                 jobs.firstOrNull { previous?.get(it.id) != null && previous?.get(it.id) != it.status && it.status in listOf(JobStatus.SAVED, JobStatus.FAILED) }?.let {
-                    FloatingFeedback.latest.value = SaveFeedback(if (it.status == JobStatus.SAVED) "Saved" else "Needs attention")
+                    FloatingFeedback.latest.value = if (it.status == JobStatus.SAVED) SaveFeedback("Saved", SaveOutcome.SAVED)
+                    else SaveFeedback("Needs attention", SaveOutcome.FAILED)
                 }
                 previous = jobs.associate { it.id to it.status }
             }
@@ -150,12 +153,7 @@ class FloatingSaveService : Service() {
                 if (System.currentTimeMillis() - feedback.time < 5000 && feedback.text.isNotBlank()) {
                     activeFeedbackText = feedback.text
                     button?.apply {
-                        message = when {
-                            feedback.text.contains("saved", true) -> "✓"
-                            feedback.text.contains("queue", true) -> "+"
-                            feedback.text.startsWith("Captur") -> "…"
-                            else -> "!"
-                        }
+                        message = feedback.outcome.badge()
                         ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
                         rebuildContentDescription()
                         alpha = 1f
@@ -483,13 +481,17 @@ class FloatingSaveService : Service() {
         if (prefs.getBoolean(CurrentPostRules.MODE, false)) {
             if (!CurrentPostAccessibilityService.startCapture()) {
                 val message = "Enable SnapTok — Save current post in Android Accessibility settings, or select Save copied link."
-                FloatingFeedback.latest.value = SaveFeedback(message)
+                FloatingFeedback.latest.value = SaveFeedback(message, SaveOutcome.NEEDS_ACTION)
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             }
             return
         }
         try {
-            startActivity(Intent(this, SaveClipboardActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION))
+            startActivity(
+                Intent(this, SaveClipboardActivity::class.java)
+                    .putExtra(SaveClipboardActivity.EXTRA_FLOATING_SESSION, FloatingPlaylistReads.session)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION),
+            )
         } catch (_: Exception) {
             Toast.makeText(this, "Open SnapTok to save the copied link.", Toast.LENGTH_SHORT).show()
         }
@@ -664,6 +666,7 @@ class FloatingSaveService : Service() {
         activeTracker?.recycle()
         activeTracker = null
         if (CurrentPostCapture.busy.value) CurrentPostAccessibilityService.stopCapture()
+        FloatingPlaylistReads.end()
         val wasAttached = button?.isAttachedToWindow == true
         button?.let { runCatching { manager.removeView(it) } }
         button = null

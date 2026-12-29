@@ -12,7 +12,7 @@ The Preview manifest alone requests Android's permission to install packages and
 4. Sync `updates/preview.json` from `CHANGELOG.md` and the built universal APK, then run the release hygiene gate before pushing to `master`:
 
 ```sh
-node scripts/sync-preview-feed.mjs --apk path/to/SnapTok-2.1.0-build24-universal-preview.apk --tag v2.1.0-preview
+node scripts/sync-preview-feed.mjs --apk path/to/SnapTok-2.1.1-build25-universal-preview.apk --tag v2.1.1-preview
 sh scripts/check-release-hygiene.sh
 ```
 

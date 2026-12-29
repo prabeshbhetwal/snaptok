@@ -11,6 +11,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
 import app.snaptok.SnapTokApplication
+import app.snaptok.data.SaveOutcome
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.Locale
 import java.util.UUID
@@ -40,6 +41,8 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
     private sealed interface ControlLookup {
         data class Found(val control: Control) : ControlLookup
         data object NotFound : ControlLookup
+        /** The label is there, but only inside something clickable that does not carry it, such as a comment. */
+        data object Unclear : ControlLookup
         data object Ambiguous : ControlLookup
         data object TreeTruncated : ControlLookup
     }
@@ -100,7 +103,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         (application as? SnapTokApplication)?.container?.preferences?.snapshot()?.playlistMode != "off"
 
     private fun begin() {
-        if (CurrentPostCapture.busy.value) { feedback("Capturing this post… Please wait."); return }
+        if (CurrentPostCapture.busy.value) { feedback("Capturing this post… Please wait.", SaveOutcome.WORKING); return }
         handler.removeCallbacksAndMessages(null)
         if (!allowed()) {
             CurrentPostCapture.recordFailure(
@@ -108,7 +111,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                 null,
                 "Enable 1-tap current-post capture in Floating Save settings.",
             )
-            feedback("Enable Save current post in SnapTok’s Floating Save settings.")
+            feedback("Enable Save current post in SnapTok’s Floating Save settings.", SaveOutcome.NEEDS_ACTION)
             return
         }
         val root = rootInActiveWindow
@@ -121,7 +124,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                 null,
                 "Open a supported app or browser first, or use Share → SnapTok.",
             )
-            feedback("Open a supported app or browser page first, or use Share → SnapTok.")
+            feedback("Open a supported app or browser page first, or use Share → SnapTok.", SaveOutcome.NEEDS_ACTION)
             return
         }
         CurrentPostCapture.clearDiagnostic()
@@ -138,7 +141,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
             }
             when (lookup) {
                 is BrowserUrlLookup.Found -> {
-                    feedback("Capturing page…")
+                    feedback("Capturing page…", SaveOutcome.WORKING)
                     handOffDirect(active, lookup.url)
                 }
                 BrowserUrlLookup.AddressBarHidden -> cancel(
@@ -157,7 +160,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
 
         root?.let(::recycle)
         attempt = active
-        feedback("Capturing ${profile.name} post…")
+        feedback("Capturing ${profile.name} post…", SaveOutcome.WORKING)
         inspectSafely()
     }
 
@@ -262,7 +265,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                 cancel("You changed apps. Tap again on the $name post.", CaptureFailureReason.APP_SWITCHED, name)
                 return
             }
-            when (val copyLookup = uniqueControl(root) {
+            when (val copyLookup = uniqueControl(root, copyRows = true) {
                 if (onSystemSheet) CurrentPostRules.isSystemShareSheetCopy(it)
                 else CurrentPostRules.isCopy(it, active.profile)
             }) {
@@ -292,11 +295,12 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                     }, 650)
                     return
                 }
-                ControlLookup.NotFound -> Unit
+                // The real control may still appear, or Share may lead to it.
+                ControlLookup.NotFound, ControlLookup.Unclear -> Unit
             }
             if (!active.openedShare && !onSystemSheet) {
                 when (val shareLookup = uniqueControl(root) { CurrentPostRules.isShare(it, active.profile) }) {
-                    ControlLookup.Ambiguous -> {
+                    ControlLookup.Ambiguous, ControlLookup.Unclear -> {
                         cancel("$name’s Share controls are ambiguous. Use Share → SnapTok.", CaptureFailureReason.AMBIGUOUS_CONTROLS, name)
                         return
                     }
@@ -352,7 +356,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
             return
         }
         // Close only a share sheet we opened and can still recognise. Never blindly navigate Back.
-        val copyLookup = uniqueControl(root) {
+        val copyLookup = uniqueControl(root, copyRows = true) {
             if (allowedSheet) CurrentPostRules.isSystemShareSheetCopy(it)
             else CurrentPostRules.isCopy(it, active.profile)
         }
@@ -396,10 +400,18 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** One visible, enabled, non-password action only. No guessed coordinates or scrolling. */
-    private fun uniqueControl(root: AccessibilityNodeInfo, matches: (CharSequence?) -> Boolean): ControlLookup {
+    /**
+     * One visible, enabled, non-password action only. No guessed coordinates or scrolling. The clickable control must
+     * carry the label itself, name it on its action, or have a shape that [wrapsControl] accepts.
+     */
+    private fun uniqueControl(
+        root: AccessibilityNodeInfo,
+        copyRows: Boolean = false,
+        matches: (CharSequence?) -> Boolean,
+    ): ControlLookup {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         val found = mutableListOf<Control>()
+        var unclear = false
         @Suppress("DEPRECATION")
         queue.add(AccessibilityNodeInfo.obtain(root))
         var visited = 0
@@ -434,7 +446,12 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                             target = parent
                         }
                         if (target != null) {
-                            if (canClick(target) && target.isEnabled && target.isVisibleToUser && target.packageName?.toString() == rootPkg &&
+                            val usable = canClick(target) && !target.isPassword && target.isEnabled && target.isVisibleToUser &&
+                                target.packageName?.toString() == rootPkg
+                            val labelled = matches(target.text) || matches(target.contentDescription) ||
+                                wrapsControl(target, copyRows, matches)
+                            if (usable && !labelled) unclear = true
+                            if (usable && labelled &&
                                 found.none { sameControlNode(it.node, target) && it.actionId == AccessibilityNodeInfo.ACTION_CLICK }
                             ) {
                                 found += Control(target, AccessibilityNodeInfo.ACTION_CLICK)
@@ -456,11 +473,63 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                 found.forEach { recycle(it.node) }
                 return ControlLookup.TreeTruncated
             }
-            return found.singleOrNull()?.let(ControlLookup::Found) ?: ControlLookup.NotFound
+            return found.singleOrNull()?.let(ControlLookup::Found)
+                ?: if (unclear) ControlLookup.Unclear else ControlLookup.NotFound
         } finally {
             queue.forEach(::recycle)
         }
     }
+
+    /**
+     * True for a clickable parent that does not carry the label itself but is still clearly the control. Visible
+     * text alone never counts, because a comment can say "Share". Nothing else inside may be labelled or clickable.
+     * Two shapes are accepted: a parent the size of one button around one described icon, with or without one bare
+     * count, which the parent may show itself; and, for [copyRows], an unlabelled row holding the label both as
+     * text and as the description of its icon.
+     */
+    private fun wrapsControl(target: AccessibilityNodeInfo, copyRows: Boolean, matches: (CharSequence?) -> Boolean): Boolean {
+        val bounds = Rect().also { target.getBoundsInScreen(it) }
+        val limit = MAX_BUTTON_SIZE_DP * resources.displayMetrics.density
+        if (bounds.isEmpty || bounds.height() > limit) return false
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        @Suppress("DEPRECATION")
+        queue.add(AccessibilityNodeInfo.obtain(target))
+        var visited = 0
+        var texts = 0
+        var icons = 0
+        var counts = 0
+        try {
+            while (queue.isNotEmpty()) {
+                if (visited == MAX_BUTTON_NODES) return false
+                val node = queue.removeFirst()
+                val isTarget = visited == 0
+                visited++
+                try {
+                    if (!isTarget && !node.isVisibleToUser) continue
+                    if (node.isPassword || (!isTarget && canClick(node))) return false
+                    val labels = listOf(node.text, node.contentDescription).filterNot { it.isNullOrBlank() }
+                    when {
+                        labels.isEmpty() -> Unit
+                        labels.all(CurrentPostRules::isCount) -> counts++
+                        isTarget -> return false
+                        !labels.all(matches) -> return false
+                        node.text.isNullOrBlank() && !isTextView(node) -> icons++
+                        else -> texts++
+                    }
+                    for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+                } finally {
+                    recycle(node)
+                }
+            }
+            val iconButton = icons == 1 && texts == 0 && counts <= 1 && bounds.width() <= limit
+            return iconButton || (copyRows && icons > 0 && texts > 0 && counts == 0)
+        } finally {
+            queue.forEach(::recycle)
+        }
+    }
+
+    private fun isTextView(node: AccessibilityNodeInfo) =
+        node.className?.let { it.endsWith("TextView") || it.endsWith("EditText") } == true
 
     private fun sameControlNode(a: AccessibilityNodeInfo, b: AccessibilityNodeInfo): Boolean {
         if (a == b) return true
@@ -485,15 +554,17 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         CurrentPostCapture.tickets.clear()
         CurrentPostCapture.busy.value = false
         if (reason != null) CurrentPostCapture.recordFailure(reason, appName, message)
-        feedback(message)
+        feedback(message, SaveOutcome.FAILED)
     }
 
-    private fun feedback(message: String) {
-        FloatingFeedback.latest.value = SaveFeedback(message)
+    private fun feedback(message: String, outcome: SaveOutcome) {
+        FloatingFeedback.latest.value = SaveFeedback(message, outcome)
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
     }
 
     companion object {
+        private const val MAX_BUTTON_SIZE_DP = 120
+        private const val MAX_BUTTON_NODES = 24
         private var instance: CurrentPostAccessibilityService? = null
         internal val connected = MutableStateFlow(false)
 
@@ -505,7 +576,9 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
 
         internal fun stopCapture() { instance?.cancel("Capture stopped. No download was started.") }
 
-        internal fun finishCapture() {
+        /** Ends the capture that issued [token]. A reader left over from an earlier one changes nothing. */
+        internal fun finishCapture(token: String) {
+            if (!CurrentPostCapture.tickets.owns(token)) return
             instance?.handler?.removeCallbacksAndMessages(null)
             CurrentPostCapture.busy.value = false
             CurrentPostCapture.tickets.clear()
