@@ -1,5 +1,6 @@
 package app.snaptok.ui
 
+import app.snaptok.core.FailurePolicy
 import app.snaptok.data.DownloadJob
 import app.snaptok.data.DownloadOptions
 import app.snaptok.data.JobStatus
@@ -75,6 +76,12 @@ class DownloadPresentationTest {
         assertNull(downloadRecovery(failed.copy(requestKey = "export:fixture"), false).action)
         assertEquals(DownloadRecoveryAction.DELETE_PARTIAL, downloadRecovery(failed.copy(requestKey = "export:fixture", mediaUri = "content://media/1"), true).action)
         assertEquals(DownloadRecoveryAction.RETRY, downloadRecovery(job.copy(status = JobStatus.CANCELLED), false).action)
+    }
+
+    @Test fun anXPostWithoutAVideoOffersToOpenTheOriginal() {
+        val message = FailurePolicy.classify(java.io.IOException("ERROR: [twitter] 2051361508181856362: No video could be found in this tweet")).message
+        assertEquals(DownloadRecovery(DownloadRecoveryAction.OPEN_ORIGINAL, message),
+            downloadRecovery(job.copy(status = JobStatus.FAILED, error = message), false))
     }
 
     @Test fun onlyFailedRequestedSoundtracksOfferTheSilentRetry() {

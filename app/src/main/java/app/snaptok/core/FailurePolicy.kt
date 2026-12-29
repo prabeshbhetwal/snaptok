@@ -90,6 +90,9 @@ object FailurePolicy {
                 DownloadFailure("This post has no supported video or photo album. Live streams and inaccessible posts are not supported.", false)
             signInRequired(text, httpStatuses) ->
                 DownloadFailure("This post requires login or is not publicly accessible. Open the original post to check it.", false)
+            // SnapTok has looked for photos by now, which it does without cookies. Signing in would not show them.
+            "no video could be found in this tweet" in text ->
+                DownloadFailure("This post does not contain a downloadable video. If it has photos, X did not show them to SnapTok. Open the original post to check it.", false)
             "no video" in text -> DownloadFailure("This post does not contain a downloadable video.", false)
             privateMedia(text) ->
                 DownloadFailure(UNAVAILABLE_POST, false)

@@ -21,9 +21,9 @@ import java.util.zip.ZipInputStream
 /** [stdout] still holds the skip notices when a post was only partly downloaded. */
 internal open class NativeExtractorException(message: String, val stdout: String = "") : IOException(message)
 
-/** Runs a made-up post through both plugins. Only the marked lines count, so other output does not matter. */
+/** Runs a made-up post and a made-up link through the plugins. Only the marked lines count, so other output does not matter. */
 internal object PluginCheck {
-    const val URL = "snaptokcheck:post"
+    val URLS = listOf("snaptokcheck:post", "snaptokcheck:link")
     private const val MARK = "SNAPTOK-CHECK "
     const val TEMPLATE = "$MARK%(.{playlist_index,snaptok_kind,snaptok_count,height})j"
 
@@ -32,8 +32,8 @@ internal object PluginCheck {
             val item = runCatching { JSONObject(line.removePrefix(MARK)) }.getOrNull() ?: return false
             "${item.optInt("playlist_index")} ${item.optString("snaptok_kind")} ${item.optInt("snaptok_count")} ${item.optInt("height")}"
         }
-        // The source leaves out item 2 and prefers the smaller of the two videos.
-        return items == listOf("1 photo 3 0", "2 unavailable 3 0", "3 video 3 1080")
+        // The source leaves out item 2 and prefers the smaller of the two videos. The last line is the link, kept inside X.
+        return items == listOf("1 photo 3 0", "2 unavailable 3 0", "3 video 3 1080", "0 inside 0 360")
     }
 }
 
@@ -78,7 +78,7 @@ internal class NativeExtractor(private val context: Context) {
         prepare()
         val job = DownloadJob("check", "https://www.instagram.com/p/check/")
         val options = nativeDownloadOptions(job, context.cacheDir) +
-            listOf("--simulate", "--print", PluginCheck.TEMPLATE, "--", PluginCheck.URL)
+            listOf("--simulate", "--print", PluginCheck.TEMPLATE, "--") + PluginCheck.URLS
         val output = try {
             run(payload, options)
         } catch (error: NativeExtractorException) {
@@ -387,6 +387,7 @@ internal class NativeExtractor(private val context: Context) {
         const val MAX_STDERR_CHARS = 256 * 1024L
         val plugins = mapOf(
             R.raw.snaptok_instagram to "extractor/snaptok_instagram.py",
+            R.raw.snaptok_x to "extractor/snaptok_x.py",
             R.raw.snaptok_plan to "postprocessor/snaptok_plan.py",
         )
         val bit64Abis = setOf("arm64-v8a", "x86_64")

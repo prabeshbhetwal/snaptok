@@ -1,5 +1,7 @@
 package app.snaptok.core
 
+import app.snaptok.download.CookiesPausedException
+import app.snaptok.download.NativeExtractorException
 import app.snaptok.download.PhotoHttpException
 import app.snaptok.download.PhotoSoundtrackException
 import app.snaptok.download.PhotoSoundtrackTimeoutException
@@ -98,6 +100,15 @@ class FailurePolicyTest {
     @Test fun protectedOrVideoLessPostsFailWithoutPointlessRetries() {
         listOf("This tweet is protected", "Sign in to view this post", "No video could be found in this tweet").forEach {
             assertFalse(FailurePolicy.classify(IOException(it)).retryable)
+        }
+    }
+    @Test fun anXPostWithoutAVideoSaysThatItsPhotosWereNotShownAndNeverSuggestsSigningIn() {
+        val stderr = "ERROR: [twitter] 2051361508181856362: No video could be found in this tweet"
+        for (error in listOf(NativeExtractorException(stderr), CookiesPausedException(NativeExtractorException(stderr)))) {
+            val failure = FailurePolicy.classify(error)
+            assertFalse(failure.retryable)
+            assertTrue(failure.message, failure.message.startsWith("This post does not contain a downloadable video. If it has photos,"))
+            for (advice in listOf("sign in", "login", "cookies", "updat")) assertFalse(advice, failure.message.contains(advice, ignoreCase = true))
         }
     }
     @Test fun extractorErrorsGiveActionableAdviceWithoutLeakingRawLogs() {

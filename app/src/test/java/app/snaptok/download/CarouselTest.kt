@@ -140,14 +140,16 @@ class CarouselTest {
     @Test fun engineCheckReadsOnlyItsOwnLines() {
         fun line(index: Int, kind: String, count: String, height: String = "null") =
             "SNAPTOK-CHECK {\"playlist_index\": $index, \"snaptok_kind\": \"$kind\", \"snaptok_count\": $count, \"height\": $height}"
-        val good = listOf(line(1, "photo", "3"), line(2, "unavailable", "3"), line(3, "video", "3", "1080"))
+        val good = listOf(line(1, "photo", "3"), line(2, "unavailable", "3"), line(3, "video", "3", "1080"),
+            """SNAPTOK-CHECK {"snaptok_kind": "inside", "height": 360}""")
         assertTrue(PluginCheck.passed(good.joinToString("\n")))
         assertTrue(PluginCheck.passed((listOf("Deprecated Feature: fixture") + good + "[debug] done").joinToString("\r\n")))
         val wrong = listOf(
             emptyList(), good.take(2), good + good.last(), good.reversed(),
-            good.take(2) + line(3, "video", "3", "720"),
+            good.take(3), good.take(2) + line(3, "video", "3", "720") + good.last(),
+            good.map { it.replace("inside", "outside") },
             good.map { it.replace("\"snaptok_count\": 3", "\"snaptok_count\": null") },
-            good.take(2) + "SNAPTOK-CHECK {",
+            good.take(3) + "SNAPTOK-CHECK {",
         )
         for (lines in wrong) assertFalse(lines.toString(), PluginCheck.passed(lines.joinToString("\n")))
     }
