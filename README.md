@@ -1,56 +1,53 @@
 # SnapTok
 
-The original SnapTok Android app and its build tooling are licensed under [GPL‑3.0-only](LICENSE). Third-party components retain their own licences. This grant covers the Android project. [Third-party notices](THIRD_PARTY_NOTICES.md)
+SnapTok is an Android app for saving videos, photo posts, and audio from supported links. Your saved media stays on your device, where you can organise it and play it offline.
 
-## About
+[Download SnapTok for Android](https://github.com/prabeshbhetwal/snaptok/releases) · [What's new](CHANGELOG.md)
 
-SnapTok **2.1.1** is a private, commercial-grade Android media downloader and personal offline library built with Kotlin, Jetpack Compose, Room, WorkManager, Media3, and on-device `yt-dlp` + LGPL-2.1 FFmpeg 7.1.5 + CPython + QuickJS. It features a serene **Titanium Monochrome** design system (`Dark`, `AMOLED`, `Light`, plus optional Android 12+ dynamic colour) paired with **Apple + ColorOS 17 Living Flow** motion physics.
+## Screenshots
 
-SnapTok has no accounts, no remote backend, no analytics, and no advertising. Built for Android 10–15+ (`arm64-v8a`, `armeabi-v7a`, `x86_64`, and universal APK) across phones, foldables, and tablets.
+<p>
+  <a href="docs/screenshots/save.png"><img src="docs/screenshots/save.png" width="220" alt="Save tab with a link field, download options, and the gallery destination"></a>
+  <a href="docs/screenshots/library.png"><img src="docs/screenshots/library.png" width="220" alt="Library tab with a saved video, search, collections, and media filters"></a>
+  <a href="docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" width="220" alt="Settings tab with save location and subfolder options"></a>
+</p>
 
-## Features
+Save, Library, and Settings in Android Preview 2.1.0.
 
-- **Broad public HTTPS & playlist downloads:** Save public videos, photo carousels, audio tracks, and playlists from TikTok, YouTube, Instagram, X, Facebook, Reddit, Twitch, Vimeo, SoundCloud, Bluesky, Pinterest, Threads, and 1,000+ `yt-dlp`-supported public HTTPS sites with strict SSRF and private-IP validation.
-- **1-Tap Floating Capture & Instant Share:** Optional floating Titanium shutter with live size/visibility ColorOS pill sliders, damped spring edge-docking, instant browser URL-bar capture (Chrome, Brave, Firefox, Samsung Internet, Edge, Opera, Vivaldi, DuckDuckGo, Arc, Kiwi), and Share Sheet integration (`Instant background save` or compact `Quick options sheet`).
-- **2-Tier Settings Architecture:**
-  - **Everyday Settings:** Floating Save customisation, share behaviour, save folder & subfolder grouping, default quality, photo defaults, download notifications, Titanium theme (`System`/`Dark`/`AMOLED`/`Light`), independent `yt-dlp` engine updates, app updates, and storage cleanup.
-  - **Advanced Settings (Power Users):** Per-platform presets, parallel downloads (`1–3`, auto-clamped to `1` on low-RAM devices), unmetered/charging/size limits, playlist mode & cap (`25/50/100`), `Best quality (MP4 or WebM)`/`MP4`/`MKV` formats, `M4A (AAC)`/`Original` audio, lossless metadata embedding, sidecar `.srt`/`.vtt` subtitles, deterministic filename templates, AES-256-GCM **Cookies Vault**, guarded custom `yt-dlp` flags, and OEM battery reliability guide.
-- **Personal Media Library:** Search, favourites, collections, list/grid views, integrated Media3 player, non-destructive trim/audio export, and targeted one-tap failure recovery.
-- **Sub-45-Second 3-Step Setup:** Optional Titanium onboarding sheet with endowed progress bar for instant first-run configuration.
+## Install or update
 
-## Build & Validation
+SnapTok Preview requires **Android 10 or later**.
 
-Open this directory in Android Studio, use JDK 17, and install SDK 35 / Build Tools 35.0.0. The checked-in Gradle wrapper pins Gradle 8.11.1 and its distribution SHA-256.
+1. Open the [GitHub releases page](https://github.com/prabeshbhetwal/snaptok/releases) on your Android device.
+2. Under **Assets** for the newest Preview, download the **universal Preview APK**.
+3. Open the APK and follow Android's prompts. If Android asks, allow your browser or file manager to install the APK.
 
-Prepare the pinned Android native inputs before building the APK ([Native build and assembly](docs/android-native-source.md)), or point `SNAPTOK_NATIVE_DIR` to a staged multi-ABI runtime tree.
+Already using SnapTok Preview? Open **Settings → Updates → Check for app update**. You can read what's new before downloading or tap **Not now**. Install the update over your existing copy to keep your Library and settings.
 
-```sh
-sh scripts/build-local.sh :app:testDebugUnitTest :app:lintPreview :app:assemblePreview :app:assembleDebugAndroidTest \
-  --no-daemon --no-parallel --max-workers=2
-```
+## Save your first post
 
-Offline Android 15 instrumentation suite on a disposable emulator ([Android validation](docs/android-ci.md)):
+1. Copy a link and tap **Paste link** in SnapTok's **Save** tab, or choose **SnapTok** from Android's **Share** menu in the source app or browser.
+2. Open **Options** to choose a video quality or save audio only. For supported photo posts, you can keep the images, make a slideshow, or save both.
+3. Tap **Download post**. Open **Library** to see progress and play your saved file when it finishes.
 
-```sh
-ANDROID_SERIAL=emulator-5554 sh scripts/test-android-offline.sh
-```
+SnapTok can save supported public links from sites such as TikTok, YouTube, Instagram, X, and Reddit, as well as direct media links. Availability depends on the individual post, the source site, and the formats it offers.
 
-Do not run two Gradle builds concurrently against the same checkout. Never commit signing keys, keystores, or `local.properties`.
+For several links, choose **Options → Batch links**. For a supported playlist, use **Inspect playlist** to pick the entries you want. In Settings, you can also choose whether sharing a link to SnapTok saves it in the background or opens the **Quick options sheet**.
 
-## Architecture & Security
+## Library and settings
 
-- **Room v5 (`downloads.db`)** with tested migrations from v1 through v5 (`MIGRATION_1_2` → `MIGRATION_4_5`).
-- **Atomic publication:** MediaStore `IS_PENDING` publication (`Movies/SnapTok`, `Pictures/SnapTok`, `Music/SnapTok`, `Download/SnapTok`, plus optional platform/creator subfolders) and verified SAF partial-write-and-rename for custom user folders.
-- **Encrypted Cookies Vault:** Netscape `cookies.txt` encrypted at rest with Android Keystore AES-256-GCM under `noBackupFilesDir/vault/`, materialised only as an owner-only (`0600`) temporary file for the duration of an extraction and zero-overwritten on exit.
-- **Guarded Custom Flags:** `CustomArgsPolicy` tokenises and blocks command execution (`--exec`), plugins, external configs, arbitrary output paths, credential flags, external binaries, and positional URL smuggling.
-- **Zero-paywall `Entitlements` hook:** Internal `Entitlements` boundary prepared for future trial/subscription plans with full access unlocked today.
+- **Find and organise media.** Search, switch between list and grid views, filter by media type, and keep favourites or collections. Long-press an item to select several files for sharing or organising.
+- **Play, view, and export.** Watch videos, listen to audio, and browse photo albums in the Library. Use **Trim / export audio** on a saved video to create a separate clip or audio file.
+- **Choose where files go.** Save to the gallery or pick a folder in **Settings → Save location**. You can group new files in subfolders by platform or creator.
+- **Set your defaults.** Choose download quality, photo options, notifications, and appearance in Settings. Advanced settings include options for Wi-Fi-only downloads and playlists.
+- **Turn on Floating Save if you want a shortcut.** The optional button appears over other apps and can save the current post in supported apps or browsers when you tap it. Android may ask for permission to display the button and to find the current post link.
 
-## Release status
+## Privacy and support
 
-**Android 2.1.1, build 25** is a reliability update to the Titanium design introduced in 2.0.0. It saves whole Instagram posts, picks the best available resolution, protects saved files during repeat saves and deletes, and applies the playlist setting to every way of saving a link. [Changelog](CHANGELOG.md) GitHub Actions runs the unit tests, Preview lint and assembly, and **56 offline Android 15 instrumentation tests**. [Android validation](docs/android-ci.md)
+SnapTok processes downloads on your device. There are no SnapTok accounts, ads, or analytics. An internet connection is needed to fetch online media and check for updates. Use SnapTok with media you own or have permission to save, and follow the source site's terms.
 
-A separate local `ios/` implementation remains paused and is outside this Android update.
+If a save fails, look under **Needs attention** in the Library for the available next steps. If a site has stopped working, check **Settings → Updates** for a download engine update.
 
-## Documentation and licence
+To report an app problem, include your Android version, SnapTok version, and the steps to reproduce it. Keep personal links and details out of public reports. [Report an issue](https://github.com/prabeshbhetwal/snaptok/issues)
 
-See [MOBILE-DESIGN.md](MOBILE-DESIGN.md), [Android validation](docs/android-ci.md), [authorised use and privacy](docs/android-terms.md), and [third-party notices](THIRD_PARTY_NOTICES.md).
+The Android app is licensed under [GPL-3.0-only](LICENSE). [Third-party notices](THIRD_PARTY_NOTICES.md)
