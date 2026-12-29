@@ -295,11 +295,16 @@ class MediaPipelineTest {
             .putOpt("card", card)
         val player = JSONObject().put("name", "player").put("binding_values", JSONObject().put("player_url",
             JSONObject().put("type", "STRING").put("string_value", "https://www.youtube.com/embed/F9C3tc-ws7M")))
+        val shortLink = JSONObject().put("name", "summary").put("binding_values", JSONObject().put("card_url",
+            JSONObject().put("type", "STRING").put("string_value", "https://t.co/fixture")))
         val outside = "https://www.youtube.com/watch?v=F9C3tc-ws7M"
-        val photos = listOf(status(outside, null, media("photo"), media("photo")), status(card = player), status("https://x.com.example.org/i/status/1000001"), status())
+        // The fixture lets every page that is not a post lead to a video on another site, as a redirect would.
+        val photos = listOf(status(outside, null, media("photo"), media("photo")), status(card = player), status("https://x.com.example.org/i/status/1000001"), status(),
+            status("https://x.com/fixture", null, media("photo")), status("https://x.com/i/redirect?url=https%3A%2F%2Fexample.org%2Fvideo"), status(card = shortLink))
         val watchable = listOf(status(outside, null, media("video")), status(card = player, media = arrayOf(media("video"))),
-            status("https://x.com/i/status/1000101"), status("https://twitter.com/i/broadcasts/1abc"))
-        val posts = JSONObject()
+            status("https://x.com/i/status/1000101"), status("https://twitter.com/i/broadcasts/1abc"), status("https://video.twimg.com/ext_tw_video/1/pu/vid/1.mp4"))
+        val linksToPhotoPost = 1000201
+        val posts = JSONObject().put("$linksToPhotoPost", status("https://x.com/i/status/1000001", null, media("photo")))
         photos.forEachIndexed { index, post -> posts.put("${1000001 + index}", post) }
         watchable.forEachIndexed { index, post -> posts.put("${1000101 + index}", post) }
         File(plugin.parentFile, "status.json").writeText(posts.toString())
@@ -312,12 +317,17 @@ class MediaPipelineTest {
             val error = assertThrows(NativeExtractorException::class.java) { extractor.execute(options + fixtures + listOf("--", job(1000001).url)) }
             assertEquals(error.message, PhotoSource.X, nativeAlbumFallback(job(1000001), error.message))
         }
+        val linked = assertThrows(NativeExtractorException::class.java) {
+            extractor.execute(nativeDownloadOptions(job(linksToPhotoPost), root) + fixtures + listOf("--", job(linksToPhotoPost).url))
+        }.message
+        assertTrue(linked, linked!!.contains("ERROR: [twitter] 1000001: No video could be found in this tweet"))
+        assertEquals(PhotoSource.X, nativeAlbumFallback(job(linksToPhotoPost), linked))
         val simulate = nativeDownloadOptions(job(1000001), root) + fixtures + listOf("--no-abort-on-error", "--simulate", "--print", "%(extractor)s %(id)s", "--")
         val refused = assertThrows(NativeExtractorException::class.java) { extractor.execute(simulate + links(1000001, photos)) }
         assertEquals("", refused.stdout.trim())
         assertEquals(photos.indices.map { "ERROR: [twitter] ${1000001 + it}: No video could be found in this tweet" },
             refused.message!!.lines().filter { it.startsWith("ERROR:") })
-        assertEquals(listOf("twitter 7video", "twitter 7video", "twitter 7video", "twitter:broadcast 1abc"),
+        assertEquals(listOf("twitter 7video", "twitter 7video", "twitter 7video", "twitter:broadcast 1abc", "generic file"),
             extractor.execute(simulate + links(1000101, watchable)).trim().lines())
         assertTrue(root.list()!!.none { it.startsWith("video.") })
 
