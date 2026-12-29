@@ -28,6 +28,8 @@ Release notes in GitHub Releases and the in-app updater are generated from this 
 - Sharing a second link while the first is still open no longer loses it.
 - The Floating Save button now shows the right symbol for saved, queued, and failed links, and is much less likely to mistake a comment for a Share button.
 - Library dialogs stay open when you rotate the screen.
+- "Update engine now" installs new download engine versions again instead of always failing.
+- Saving an X photo post that contains a link no longer saves an unrelated video from that link.
 
 ## [2.1.0] - 2026-12-12
 

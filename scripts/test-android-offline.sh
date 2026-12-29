@@ -65,8 +65,8 @@ import xml.etree.ElementTree as ET
 build = Path('work/build-directory.txt').read_text().strip()
 cases = [case for path in Path(build, 'outputs/androidTest-results/connected').rglob('*.xml')
          for case in ET.parse(path).getroot().iter('testcase')]
-assert len(cases) == 54, f'Expected 54 native tests, found {len(cases)}'
+assert len(cases) == 56, f'Expected 56 native tests, found {len(cases)}'
 assert all(not any(case.find(tag) is not None for tag in ('failure', 'error', 'skipped'))
            for case in cases), 'Native tests failed, errored or skipped'
-print('Offline Android integration: 54 passed; 0 failures/errors/skips')
+print('Offline Android integration: 56 passed; 0 failures/errors/skips')
 PY

@@ -47,7 +47,7 @@ Do not run two Gradle builds concurrently against the same checkout. Never commi
 
 ## Release status
 
-**Android 2.1.1, build 25** is a reliability update to the Titanium design introduced in 2.0.0. It saves whole Instagram posts, picks the best available resolution, protects saved files during repeat saves and deletes, and applies the playlist setting to every way of saving a link. [Changelog](CHANGELOG.md) GitHub Actions runs the unit tests, Preview lint and assembly, and **54 offline Android 15 instrumentation tests**. [Android validation](docs/android-ci.md)
+**Android 2.1.1, build 25** is a reliability update to the Titanium design introduced in 2.0.0. It saves whole Instagram posts, picks the best available resolution, protects saved files during repeat saves and deletes, and applies the playlist setting to every way of saving a link. [Changelog](CHANGELOG.md) GitHub Actions runs the unit tests, Preview lint and assembly, and **56 offline Android 15 instrumentation tests**. [Android validation](docs/android-ci.md)
 
 A separate local `ios/` implementation remains paused and is outside this Android update.
 
