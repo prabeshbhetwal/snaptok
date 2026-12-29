@@ -61,6 +61,7 @@ android {
     sourceSets["main"].assets.srcDir(nativeRuntimeDirectory.resolve("assets"))
     sourceSets["main"].jniLibs.srcDir(nativeRuntimeDirectory.resolve("jniLibs"))
     sourceSets["androidTest"].assets.srcDir("$projectDir/schemas")
+    for (tests in listOf("test", "androidTest")) sourceSets[tests].java.srcDir("src/sharedTest/java")
     testOptions { unitTests.isIncludeAndroidResources = true }
     lint { abortOnError = true }
 }

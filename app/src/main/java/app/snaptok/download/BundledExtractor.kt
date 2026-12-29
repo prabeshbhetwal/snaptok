@@ -2,17 +2,20 @@ package app.snaptok.download
 
 import android.content.Context
 import app.snaptok.R
-import java.io.DataInputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
-import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 
 internal object BundledExtractor {
     const val VERSION = "2026.11.23"
     const val SHA256 = "e8665ed64d6b9172773e812f891fb707a0cb1ee8d9ef4fc1acb00cabee4c5256"
+    private const val MAX_VERSION_BYTES = 4096
+    private const val MAX_LAUNCHER_LINE = 128
+    private val zipSignature = listOf<Byte>(0x50, 0x4b, 3, 4)
     private val dateVersion = Regex("[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}(?:\\.[0-9]{6})?")
     private val versionAssignment = Regex("(?m)^__version__ = '([^']+)'$")
     private val channelAssignment = Regex("(?m)^CHANNEL = '([^']+)'$")
@@ -98,17 +101,26 @@ internal object BundledExtractor {
 
     fun readVersion(payload: File): String? = readReleaseMetadata(payload)?.version
 
+    /**
+     * Reads what yt-dlp recorded about its own release, or returns null if [payload] is not such an archive.
+     *
+     * An official release file has a line such as `#!/usr/bin/env python3` before its zip data. Python accepts that, but
+     * Android's ZipFile does not, so the entries are read in order from the point where the zip data starts.
+     */
     fun readReleaseMetadata(payload: File): ReleaseMetadata? {
         if (!payload.isFile) return null
-        return runCatching {
-            ZipFile(payload).use { zip ->
-                val entry = zip.getEntry("yt_dlp/version.py") ?: return null
-                if (entry.size !in 1..4096) return null
-                val bytes = ByteArray(entry.size.toInt())
-                DataInputStream(zip.getInputStream(entry)).use {
-                    it.readFully(bytes)
-                    if (it.read() != -1) return null
+        return try {
+            payload.inputStream().use { file ->
+                val start = zipStart(file) ?: return null
+                file.channel.position(start)
+                val bytes = ZipInputStream(file.buffered()).use { zip ->
+                    while (true) {
+                        val entry = zip.nextEntry ?: return null
+                        if (entry.name == "yt_dlp/version.py") break
+                    }
+                    zip.readAtMost(MAX_VERSION_BYTES + 1)
                 }
+                if (bytes.size !in 1..MAX_VERSION_BYTES) return null
                 val text = bytes.toString(Charsets.UTF_8)
                 val version = versionAssignment.find(text)?.groupValues?.get(1)?.takeIf(::isVersion) ?: return null
                 ReleaseMetadata(
@@ -117,7 +129,31 @@ internal object BundledExtractor {
                     originAssignment.find(text)?.groupValues?.get(1),
                 )
             }
-        }.getOrNull()
+        } catch (_: IOException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            // An entry name that is not valid text.
+            null
+        }
+    }
+
+    /** Where the zip data starts: at once, or right after one short `#!` line. Nothing else may come before it. */
+    private fun zipStart(input: InputStream): Long? {
+        val head = input.readAtMost(MAX_LAUNCHER_LINE + zipSignature.size)
+        val launcher = head.size > 1 && head[0] == '#'.code.toByte() && head[1] == '!'.code.toByte()
+        val start = if (launcher) head.indexOf('\n'.code.toByte()) + 1 else 0
+        return start.toLong().takeIf { head.drop(start).take(zipSignature.size) == zipSignature }
+    }
+
+    private fun InputStream.readAtMost(limit: Int): ByteArray {
+        val bytes = ByteArray(limit)
+        var size = 0
+        while (size < limit) {
+            val count = read(bytes, size, limit - size)
+            if (count < 0) break
+            size += count
+        }
+        return bytes.copyOf(size)
     }
 
     fun digest(file: File): String {
