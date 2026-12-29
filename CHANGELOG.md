@@ -3,7 +3,7 @@
 All notable user-facing changes to SnapTok for Android are documented here.
 Release notes in GitHub Releases and the in-app updater are generated from this file.
 
-## [2.1.1] - 2026-12-28
+## [2.1.1] - 2026-12-29
 
 ### New
 - Instagram posts with several photos and videos are now saved whole, in their original order. You can still pick a single video.
@@ -28,7 +28,7 @@ Release notes in GitHub Releases and the in-app updater are generated from this 
 - Sharing a second link while the first is still open no longer loses it.
 - The Floating Save button now shows the right symbol for saved, queued, and failed links, and is much less likely to mistake a comment for a Share button.
 - Library dialogs stay open when you rotate the screen.
-- "Update engine now" installs new download engine versions again instead of always failing.
+- Updating the download engine in Settings now works. Before, installing a new version always failed.
 - Saving an X photo post that contains a link no longer saves an unrelated video from that link.
 
 ## [2.1.0] - 2026-12-12
