@@ -1,6 +1,6 @@
 # SnapTok for Android
 
-This privacy notice describes SnapTok 2.2.0. See the [2.1.1 notice](https://github.com/prabeshbhetwal/snaptok/blob/v2.1.1-preview/docs/android-terms.md) for the earlier version.
+This privacy notice describes SnapTok 2.2.1. [2.2.0 notice](https://github.com/prabeshbhetwal/snaptok/blob/v2.2.0-preview/docs/android-terms.md) · [2.1.1 notice](https://github.com/prabeshbhetwal/snaptok/blob/v2.1.1-preview/docs/android-terms.md)
 
 ## Authorised use
 
@@ -51,19 +51,48 @@ SnapTok keeps account cookies only if you import or paste a cookies.txt file you
 
 ### Clipboard
 
-SnapTok does not watch your clipboard in the background. It reads it when you tap **Paste link**, **Paste & Save** or **Save copied link**, use the Quick Settings tile or app shortcut, or tap the Floating Save button while current-post capture is off. During current-post capture it may look at new clipboard text for a few seconds to check whether it is a link.
+SnapTok does not watch your clipboard in the background. It reads it when you tap **Paste link**, **Paste & Save** or **Save copied link**, use the Quick Settings tile or app shortcut, or tap the Floating Save button while current-post capture is off. During current-post capture it may briefly check for a fresh link from a Copy link action in that capture. If capture fails, it never falls back to an older clipboard link.
 
 **Copy redacted diagnostics** puts a report on your clipboard. It includes versions, platform, status, attempt count, whether cookies were enabled and any available failure category or HTTP status. Links, file paths and provider messages stay out of the report. Check it before sharing.
 
 ### Floating Save and Accessibility
 
-The Floating Save button needs Android’s permission to display over other apps. Current-post capture is optional and also needs SnapTok’s Accessibility service, which you turn on in Android settings. It works in TikTok and TikTok Lite.
+The Floating Save button needs Android’s permission to display over other apps. To capture a current post, opt in through Floating Save settings and enable SnapTok’s Accessibility service in Android settings. If you previously enabled TikTok-only capture, you can still tap to capture in TikTok and TikTok Lite. To allow capture in the other supported apps and browsers, opt in separately in Floating Save settings.
 
-- Android keeps the service connected and sends it window changes from supported TikTok apps. SnapTok checks visible controls only after you tap Floating Save.
-- To find Share and Copy link, SnapTok reads visible text and labels in TikTok. These can include captions, comments or messages. Copying the link replaces what was on your clipboard.
-- If Android’s share sheet opens, choose SnapTok yourself. In other apps and browsers, use Share → SnapTok or copy and paste the link.
-- It skips password fields and takes no screenshots. Apart from the post link, it does not save or send what it reads. If a capture fails, the app name and a short hint are kept in memory until dismissed or replaced.
-- Capture can fail, for example when a button is not recognised, or ask you to choose what to save.
+- SnapTok inspects the screen only after you tap Floating Save. In a supported browser it reads the current address only from a recognised address bar that is visible and out of focus.
+- In a supported native app, SnapTok checks visible controls and acts only on a unique, exact match for Share or Copy link. It can use a recognised copy control in Android’s share sheet only if it opened Share during the same capture. Copying the link replaces the clipboard contents.
+- SnapTok skips password fields and takes no screenshots. It uses recognised controls directly and never taps by screen coordinates. Apart from the captured link, it does not save or send screen content. If capture fails, the app name and a short hint are kept in memory until dismissed or replaced.
+- If the address or control is unavailable, you can use the source app’s Share → SnapTok or copy the link and use Paste. Both work independently of capture and its Accessibility permission.
+
+#### Eligible Android apps and browsers
+
+Floating Save covers the same 33 source packages as SnapTok 2.1.1. An eligible app still needs to show an address bar or control SnapTok recognises.
+
+| Browser (17 variants) | Android package IDs |
+| --- | --- |
+| Google Chrome, Chrome Beta, Chrome Dev | `com.android.chrome`, `com.chrome.beta`, `com.chrome.dev` |
+| Samsung Internet, Samsung Internet Beta | `com.sec.android.app.sbrowser`, `com.sec.android.app.sbrowser.beta` |
+| Firefox, Firefox Beta, Firefox Nightly, Firefox Focus | `org.mozilla.firefox`, `org.mozilla.firefox_beta`, `org.mozilla.fenix`, `org.mozilla.focus` |
+| Brave | `com.brave.browser` |
+| Microsoft Edge | `com.microsoft.emmx` |
+| Opera, Opera GX | `com.opera.browser`, `com.opera.gx` |
+| Vivaldi | `com.vivaldi.browser` |
+| DuckDuckGo Browser | `com.duckduckgo.mobile.android` |
+| Arc Search | `company.thebrowser.arc` |
+| Kiwi Browser | `com.kiwibrowser.browser` |
+
+| Native app (16 variants across 10 services) | Android package IDs |
+| --- | --- |
+| TikTok and TikTok Lite (two regional variants each) | `com.zhiliaoapp.musically`, `com.ss.android.ugc.trill`, `com.zhiliaoapp.musically.go`, `com.ss.android.ugc.trill.go` |
+| YouTube, YouTube Music, YouTube ReVanced | `com.google.android.youtube`, `com.google.android.apps.youtube.music`, `app.revanced.android.youtube` |
+| Instagram | `com.instagram.android` |
+| X | `com.twitter.android` |
+| Reddit | `com.reddit.frontpage` |
+| Facebook, Facebook Lite | `com.facebook.katana`, `com.facebook.lite` |
+| Twitch | `tv.twitch.android.app` |
+| Pinterest | `com.pinterest` |
+| Threads | `com.instagram.barcelona` |
+| Bluesky | `xyz.blueskyweb.app` |
 
 ### Where files are saved
 

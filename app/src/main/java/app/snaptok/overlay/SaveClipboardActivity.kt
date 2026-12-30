@@ -125,7 +125,15 @@ class SaveClipboardActivity : ComponentActivity() {
             if (capture != null) failCapture(capture) else finish()
             return
         }
+        val app = application as SnapTokApplication
+        val settings = app.container.preferences.snapshot()
         if (capture != null) {
+            val direct = capture.directUrl
+            if (direct != null) {
+                val confirmed = CurrentPostRules.extractBrowserUrl(direct, settings.allowAnyHttps, settings.playlistMode != "off")
+                if (confirmed == direct) enqueue(direct) else failCapture(capture)
+                return
+            }
             lifecycleScope.launch {
                 val clipboard = getSystemService(ClipboardManager::class.java)
                 val clipEvents = Channel<Unit>(Channel.CONFLATED)
@@ -146,7 +154,9 @@ class SaveClipboardActivity : ComponentActivity() {
                         val descTimestamp = if (hasWindowFocus()) {
                             runCatching { clipboard.primaryClipDescription?.timestamp ?: 0L }.getOrDefault(0L)
                         } else 0L
-                        if (descTimestamp > capture.clickedAt && descTimestamp != lastReadTimestamp && hasWindowFocus()) {
+                        if (descTimestamp > capture.clickedAt && descTimestamp <= System.currentTimeMillis() &&
+                            descTimestamp != lastReadTimestamp && hasWindowFocus()
+                        ) {
                             val clip = runCatching { clipboard.primaryClip }.getOrNull()
                             if (clip != null && clip.description.timestamp == descTimestamp) {
                                 lastReadTimestamp = descTimestamp
@@ -157,6 +167,8 @@ class SaveClipboardActivity : ComponentActivity() {
                                     clickedAt = capture.clickedAt,
                                     now = System.currentTimeMillis(),
                                     sourcePackage = capture.sourcePackage,
+                                    allowAnyHttps = settings.allowAnyHttps,
+                                    allowPlaylists = settings.playlistMode != "off",
                                 )
                                 if (link != null && hasWindowFocus() && canReadCapture(capture)) {
                                     CurrentPostCapture.clearDiagnostic()
@@ -200,10 +212,10 @@ class SaveClipboardActivity : ComponentActivity() {
 
     private fun canReadCapture(capture: CaptureTicketStore.Ticket): Boolean {
         val prefs = getSharedPreferences(FloatingSaveService.PREFS, MODE_PRIVATE)
-        return capture.sourcePackage in CurrentPostRules.packages && !isFinishing &&
-            CurrentPostCapture.tickets.owns(capture.token) && CurrentPostCapture.busy.value &&
-            SystemClock.elapsedRealtime() < capture.expiresAt && !getSystemService(KeyguardManager::class.java).isKeyguardLocked &&
-            prefs.getBoolean(CurrentPostRules.MODE, false) && prefs.getBoolean(CurrentPostRules.CONSENT, false)
+        val profile = CurrentPostRules.profileFor(capture.sourcePackage) ?: return false
+        return profile.isBrowser == (capture.directUrl != null) && CurrentPostRules.allowed(prefs, profile) &&
+            !isFinishing && CurrentPostCapture.tickets.owns(capture.token) && CurrentPostCapture.busy.value &&
+            SystemClock.elapsedRealtime() < capture.expiresAt && !getSystemService(KeyguardManager::class.java).isKeyguardLocked
     }
 
     override fun onPause() {
@@ -220,7 +232,7 @@ class SaveClipboardActivity : ComponentActivity() {
         if (isFinishing) return
         // A stopped or replaced capture has already reported its outcome.
         if (CurrentPostCapture.tickets.owns(capture.token)) {
-            CurrentPostCapture.recordFailure(reason, CurrentPostRules.APP, message)
+            CurrentPostCapture.recordFailure(reason, CurrentPostRules.profileFor(capture.sourcePackage)?.name, message)
             FloatingFeedback.latest.value = SaveFeedback(message, SaveOutcome.FAILED)
             Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             CurrentPostAccessibilityService.finishCapture(capture.token)
@@ -237,7 +249,13 @@ class SaveClipboardActivity : ComponentActivity() {
     private fun enqueue(text: String) {
         val app = application as SnapTokApplication
         // The link is in hand, so the capture deadline must not report a timeout while it is queued.
-        ticket?.let { CurrentPostAccessibilityService.finishCapture(it.token) }
+        ticket?.let {
+            if (!canReadCapture(it) || !hasWindowFocus()) {
+                failCapture(it)
+                return
+            }
+            CurrentPostAccessibilityService.finishCapture(it.token)
+        }
         // Only a tap on the floating button may expand a whole playlist without asking.
         val session = intent.getStringExtra(EXTRA_FLOATING_SESSION)
         // Floating Save was turned off after the tap: no playlist may start, and nothing more is shown for one.
