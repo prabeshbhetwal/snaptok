@@ -1,5 +1,7 @@
 #!/bin/sh
 set -eu
+# Keep Finder metadata and extended attributes out of the public source archive.
+export COPYFILE_DISABLE=1
 
 if [ "$#" -ne 4 ]; then
     echo 'Usage: sh scripts/package-android-source.sh GIT_REVISION MEDIA_BUILD_ROOT PYTHON_BUILD_ROOT NEW_SOURCE_TARBALL' >&2
@@ -60,3 +62,8 @@ else
     (cd "$bundle" && sha256sum upstream/* > UPSTREAM-SHA256SUMS)
 fi
 tar -czf "$output" -C "$scratch" snaptok-android-source
+tar -tzf "$output" > "$scratch/entries"
+if grep -Eq '(^|/)(\._[^/]*|\.DS_Store|local\.properties|[^/]*\.(keystore|jks|p12|p8))$' "$scratch/entries"; then
+    echo 'Unexpected local files in the source archive. Do not publish it.' >&2
+    exit 1
+fi
