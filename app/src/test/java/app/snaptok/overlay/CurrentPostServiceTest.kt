@@ -1,5 +1,6 @@
 package app.snaptok.overlay
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.Application
 import android.content.Context
 import android.content.pm.ApplicationInfo
@@ -8,6 +9,7 @@ import android.graphics.Rect
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import app.snaptok.data.SaveOutcome
 import org.junit.*
 import org.junit.Assert.*
@@ -75,13 +77,36 @@ class CurrentPostServiceTest {
         children.forEach { shadowOf(this).addChild(it) }
     }
     private fun advance(millis: Long) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(millis)) }
-    @Test fun accessibilityPackagesMatchOnlyReleasedSourcesAndSystemChoosers() {
+    @Test fun systemEventScopeStartsClosedAndTracksCurrentConsent() {
+        val legacy = setOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill",
+            "com.zhiliaoapp.musically.go", "com.ss.android.ugc.trill.go")
+        val android = "http://schemas.android.com/apk/res/android"
         service.resources.getXml(app.snaptok.R.xml.current_post_accessibility).use { xml ->
             if (xml.next() == org.xmlpull.v1.XmlPullParser.START_DOCUMENT) xml.nextTag()
-            val packages = xml.getAttributeValue("http://schemas.android.com/apk/res/android", "packageNames").split(",")
-            assertEquals(36, packages.size)
-            assertEquals(CurrentPostRules.packages + CurrentPostRules.systemShareSheetPackages, packages.toSet())
+            assertEquals(legacy, xml.getAttributeValue(android, "packageNames").split(",").toSet())
+            assertNull(xml.getAttributeValue(android, "accessibilityEventTypes"))
+            assertNull(xml.getAttributeValue(android, "accessibilityFlags"))
         }
+        val info = AccessibilityServiceInfo()
+        val ids = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+        val types = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        prefs.edit().remove(CurrentPostRules.EXPANDED_CONSENT).commit()
+        service.configureScope(info)
+        assertEquals(legacy, info.packageNames.toSet())
+        assertEquals(types, info.eventTypes)
+        assertEquals(0, info.flags and ids)
+
+        prefs.edit().putBoolean(CurrentPostRules.EXPANDED_CONSENT, true).commit()
+        service.configureScope(info)
+        assertEquals(36, info.packageNames.size)
+        assertEquals(CurrentPostRules.packages + CurrentPostRules.systemShareSheetPackages, info.packageNames.toSet())
+        assertEquals(ids, info.flags and ids)
+        prefs.edit().putBoolean(CurrentPostRules.MODE, false).commit()
+        service.configureScope(info)
+        assertEquals(legacy, info.packageNames.toSet())
+        assertEquals(0, info.eventTypes)
+        assertEquals(0, info.flags and ids)
+        assertEquals(0, service.reads)
     }
 
     @Test fun idleEventsDoNotReadOtherApps() {
@@ -314,6 +339,33 @@ class CurrentPostServiceTest {
         service.tree = tree(node("Share", action = { service.tree = tree(pkg = "other.app"); true }))
         CurrentPostAccessibilityService.startCapture(); advance(1000)
         assertEquals(listOf("Share"), clicks); assertFalse(CurrentPostCapture.busy.value)
+        assertNull(shadowOf(service).nextStartedActivity)
+    }
+
+    private fun AccessibilityNodeInfo.inWindow(id: Int): AccessibilityNodeInfo = apply {
+        val window = AccessibilityWindowInfo()
+        shadowOf(window).setId(id)
+        shadowOf(this).setAccessibilityWindowInfo(window)
+    }
+
+    @Test fun copyingFromAnAlreadyOpenNativeDialogCanReturnToThePost() {
+        val post = tree().inWindow(71)
+        val copy = node("Copy link", action = { service.tree = post; true }).inWindow(72)
+        service.tree = tree(copy).inWindow(72)
+        assertNotEquals(post.windowId, service.tree!!.windowId)
+        CurrentPostAccessibilityService.startCapture()
+        advance(600)
+        assertEquals(listOf("Copy link"), clicks)
+        assertNotNull(shadowOf(service).nextStartedActivity)
+    }
+
+    @Test fun movingToAnotherWindowBeforeAnActionCancelsEvenInTheSameApp() {
+        service.tree = tree().inWindow(71)
+        CurrentPostAccessibilityService.startCapture()
+        service.tree = tree(node("Copy link", action = { true }).inWindow(72)).inWindow(72)
+        advance(600)
+        assertEquals(CaptureFailureReason.APP_SWITCHED, CurrentPostCapture.lastDiagnostic.value?.reason)
+        assertTrue(clicks.isEmpty())
         assertNull(shadowOf(service).nextStartedActivity)
     }
 
@@ -571,6 +623,7 @@ class CurrentPostServiceTest {
         service.tree = tree(address(), pkg = chrome)
         service.onLookup = { prefs.edit().remove(CurrentPostRules.EXPANDED_CONSENT).commit() }
         CurrentPostAccessibilityService.startCapture()
+        assertEquals(CaptureFailureReason.CONSENT_REQUIRED, CurrentPostCapture.lastDiagnostic.value?.reason)
         assertNull(shadowOf(service).nextStartedActivity)
         assertFalse(CurrentPostCapture.busy.value)
     }

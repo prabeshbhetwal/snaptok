@@ -121,6 +121,7 @@ internal object CurrentPostRules {
     )
 
     val packages: Set<String> = profiles.flatMap { it.packages }.toSet()
+    val legacyPackages = profiles.single { it.name == "TikTok" }.packages
 
     fun profileFor(packageName: String?): AppCaptureProfile? =
         if (packageName.isNullOrBlank()) null else profiles.firstOrNull { packageName in it.packages }
@@ -134,7 +135,7 @@ internal object CurrentPostRules {
     fun enabled(prefs: SharedPreferences) = prefs.getBoolean(MODE, false) && prefs.getBoolean(CONSENT, false)
 
     fun allowed(prefs: SharedPreferences, profile: AppCaptureProfile) =
-        enabled(prefs) && (profile.name == "TikTok" || prefs.getBoolean(EXPANDED_CONSENT, false))
+        enabled(prefs) && (profile.packages == legacyPackages || prefs.getBoolean(EXPANDED_CONSENT, false))
 
     private val labelWhitespace = Regex("\\s+")
     private fun label(value: CharSequence?): String {
@@ -254,6 +255,15 @@ internal object CurrentPostRules {
         return if (primary != null && code != "en") listOf(primary, english) else listOf(english)
     }
 
+    // These classify only labels that already matched an exact translation or anchored count.
+    private val translatedSubjects = mapOf(
+        "share reel" to Regex("reel"),
+        "share short" to Regex("short"),
+        "share photo" to Regex("foto|photo"),
+        "share video" to Regex("video|vídeo|vidéo|видео|動画|동영상|视频|影片|الفيديو|वीडियो"),
+        "share post" to Regex("publica|beitrag|post|gönderi|публикац|пост|投稿|게시물|帖子|貼文|المنشور|पोस्ट|bài viết"),
+    )
+
     fun isShare(
         value: CharSequence?,
         profile: AppCaptureProfile? = null,
@@ -267,10 +277,13 @@ internal object CurrentPostRules {
             val counted = englishCountedShare.matchEntire(label)
             if (counted != null) return counted.groupValues[1] in profile.shareLabels
         }
-        return activeLocaleSelectors(language).any { sel ->
+        val recognised = activeLocaleSelectors(language).any { sel ->
             (profile == null || sel !== localeSelectors["en"]) &&
                 (label in sel.shareLabels || sel.countedShare?.matches(label) == true)
         }
+        if (!recognised || profile == null) return recognised
+        val action = translatedSubjects.entries.firstOrNull { it.value.containsMatchIn(label) }?.key ?: "share"
+        return action in profile.shareLabels
     }
 
     fun isCopy(
@@ -320,6 +333,8 @@ internal object CurrentPostRules {
         }.getOrNull()
     }
 
+    private val regionalPinterest = Regex("[a-z]{2}\\.pinterest\\.com")
+
     fun freshLink(
         text: String?,
         copiedAt: Long,
@@ -333,7 +348,9 @@ internal object CurrentPostRules {
         val profile = profileFor(sourcePackage) ?: return null
         if (profile.isBrowser || text == null) return null
         val link = runCatching { VideoLink.parse(text, allowAnyHttps, allowPlaylists) }.getOrNull() ?: return null
-        return link.url.takeIf { URI(it).host in profile.expectedHosts }
+        val uri = URI(link.url)
+        val regionalPin = profile.name == "Pinterest" && regionalPinterest.matches(uri.host) && uri.rawPath.startsWith("/pin/")
+        return link.url.takeIf { uri.host in profile.expectedHosts || regionalPin }
     }
 }
 
@@ -363,11 +380,14 @@ internal class CaptureTicketStore {
         issued = token
     }
 
-    @Synchronized fun take(token: String?, elapsedNow: Long): Ticket? {
+    @Synchronized fun take(token: String?, elapsedNow: Long, onExpired: (String) -> Unit = {}): Ticket? {
         val current = ticket ?: return null
-        if (elapsedNow > current.expiresAt) { ticket = null; return null }
         if (token != current.token) return null
         ticket = null
+        if (elapsedNow >= current.expiresAt) {
+            onExpired(current.token)
+            return null
+        }
         return current
     }
 

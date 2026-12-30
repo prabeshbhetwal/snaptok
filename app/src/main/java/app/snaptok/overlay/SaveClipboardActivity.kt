@@ -63,7 +63,9 @@ class SaveClipboardActivity : ComponentActivity() {
         captureRequested = intent.hasExtra(CurrentPostCapture.EXTRA_TOKEN)
         if (savedInstanceState != null) { finish(); return }
         if (captureRequested) {
-            ticket = CurrentPostCapture.tickets.take(intent.getStringExtra(CurrentPostCapture.EXTRA_TOKEN), SystemClock.elapsedRealtime())
+            ticket = CurrentPostCapture.tickets.take(
+                intent.getStringExtra(CurrentPostCapture.EXTRA_TOKEN), SystemClock.elapsedRealtime(),
+            ) { CurrentPostAccessibilityService.finishCapture(it) }
             if (ticket == null) {
                 Toast.makeText(this, "Capture expired. Tap the floating button again.", Toast.LENGTH_LONG).show()
                 finish()
@@ -242,6 +244,7 @@ class SaveClipboardActivity : ComponentActivity() {
 
     /** Stops a playlist read. A single link already handed over is still queued. */
     private fun cancel() {
+        ticket?.let { CurrentPostAccessibilityService.finishCapture(it.token) }
         submission?.cancel()
         finish()
     }

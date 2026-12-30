@@ -415,6 +415,29 @@ class ShareLifecycleTest {
         assertFalse(reading)
     }
 
+    @Test fun cancellingWhileWaitingReleasesTheCaptureBeforeDestruction() {
+        val activity = capture(System.currentTimeMillis() - 1000)
+        assertTrue(CurrentPostCapture.busy.value)
+        activity.onBackPressedDispatcher.onBackPressed()
+        assertTrue(activity.isFinishing)
+        assertFalse(CurrentPostCapture.busy.value)
+        assertFalse(CurrentPostCapture.tickets.owns("capture"))
+        copied(System.currentTimeMillis())
+        settle()
+        assertTrue(jobs().isEmpty())
+    }
+
+    @Test fun expiredReaderReleasesOnlyItsOwnOutstandingTicket() {
+        CurrentPostCapture.busy.value = true
+        CurrentPostCapture.tickets.issue("expired", System.currentTimeMillis() - 9000, SystemClock.elapsedRealtime() - 9000)
+        assertTrue(openReader(token = "other").get().isFinishing)
+        assertTrue(CurrentPostCapture.busy.value)
+        assertTrue(openReader(token = "expired").get().isFinishing)
+        assertFalse(CurrentPostCapture.busy.value)
+        assertFalse(CurrentPostCapture.tickets.owns("expired"))
+        assertTrue(jobs().isEmpty())
+    }
+
     @Test fun aClipCopiedAfterThePressIsSaved() {
         val now = System.currentTimeMillis()
         copied(now - 500)

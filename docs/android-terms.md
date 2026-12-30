@@ -59,8 +59,9 @@ SnapTok does not watch your clipboard in the background. It reads it when you ta
 
 The Floating Save button needs Android’s permission to display over other apps. To capture a current post, opt in through Floating Save settings and enable SnapTok’s Accessibility service in Android settings. If you previously enabled TikTok-only capture, you can still tap to capture in TikTok and TikTok Lite. To allow capture in the other supported apps and browsers, opt in separately in Floating Save settings.
 
+- While capture is on, Android keeps the service connected and sends window changes for the apps you allowed. The wider setting includes the Android share sheet. Turning off capture stops these requests.
 - SnapTok inspects the screen only after you tap Floating Save. In a supported browser it reads the current address only from a recognised address bar that is visible and out of focus.
-- In a supported native app, SnapTok checks visible controls and acts only on a unique, exact match for Share or Copy link. It can use a recognised copy control in Android’s share sheet only if it opened Share during the same capture. Copying the link replaces the clipboard contents.
+- In a supported native app, SnapTok checks visible text and labels, which can include captions, comments or messages. It acts only on a unique, exact match for Share or Copy link. It can use a recognised copy control in Android’s share sheet only if it opened Share during the same capture. Copying the link replaces the clipboard contents.
 - SnapTok skips password fields and takes no screenshots. It uses recognised controls directly and never taps by screen coordinates. Apart from the captured link, it does not save or send screen content. If capture fails, the app name and a short hint are kept in memory until dismissed or replaced.
 - If the address or control is unavailable, you can use the source app’s Share → SnapTok or copy the link and use Paste. Both work independently of capture and its Accessibility permission.
 

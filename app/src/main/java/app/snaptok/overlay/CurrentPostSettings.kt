@@ -103,6 +103,7 @@ internal fun CurrentPostSettings() {
                         remove(CurrentPostRules.EXPANDED_CONSENT)
                     }
                     if (CurrentPostCapture.busy.value) CurrentPostAccessibilityService.stopCapture()
+                    CurrentPostAccessibilityService.refreshConsent()
                 }
             },
         verticalAlignment = Alignment.CenterVertically,
@@ -196,6 +197,7 @@ internal fun CurrentPostSettings() {
                 expanded = true
                 disclosure = false
                 CurrentPostCapture.clearDiagnostic()
+                CurrentPostAccessibilityService.refreshConsent()
                 if (!connected) openSettings()
             }) { Text(if (connected) "Agree and enable" else "Agree and open settings") }
         },

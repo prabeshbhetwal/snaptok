@@ -1,6 +1,7 @@
 package app.snaptok.overlay
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.KeyguardManager
 import android.content.Intent
 import android.content.pm.ApplicationInfo
@@ -58,7 +59,27 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         instance = this
+        refreshScope()
         connected.value = true
+    }
+
+    internal fun configureScope(info: AccessibilityServiceInfo) {
+        val enabled = CurrentPostRules.enabled(capturePrefs)
+        val expanded = enabled && capturePrefs.getBoolean(CurrentPostRules.EXPANDED_CONSENT, false)
+        val packages = if (expanded) CurrentPostRules.packages + CurrentPostRules.systemShareSheetPackages
+            else CurrentPostRules.legacyPackages
+        info.packageNames = packages.toTypedArray()
+        info.eventTypes = if (enabled) AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED else 0
+        val ids = AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
+        info.flags = if (expanded) info.flags or ids else info.flags and ids.inv()
+    }
+
+    private fun refreshScope() {
+        val info = serviceInfo ?: return
+        configureScope(info)
+        serviceInfo = info
+        if (Build.VERSION.SDK_INT >= 33) clearCache()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -376,7 +397,11 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         } finally {
             root?.let(::recycle)
         }
-        if (!confirmed || !allowed(active.profile) || SystemClock.elapsedRealtime() >= active.deadline) {
+        if (!allowed(active.profile)) {
+            cancel("Capture stopped. No download was started.", CaptureFailureReason.CONSENT_REQUIRED, active.profile.name)
+            return
+        }
+        if (!confirmed || SystemClock.elapsedRealtime() >= active.deadline) {
             cancel("The page changed. Tap again on the post.", CaptureFailureReason.APP_SWITCHED, active.profile.name)
             return
         }
@@ -400,7 +425,8 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                 val root = readActiveRoot()
                 val rootPkg = root?.packageName?.toString()
                 val sameSheet = rootPkg != null && rootPkg == sheetPackage && root?.windowId == copyWindow
-                val sameSource = rootPkg == active.source && (root?.windowId == active.sourceWindow ||
+                // Copy in a pre-opened native dialog can return to its underlying post window.
+                val sameSource = rootPkg == active.source && (!active.openedShare || root?.windowId == active.sourceWindow ||
                     (sheetPackage == null && root?.windowId == copyWindow))
                 root?.let(::recycle)
                 if (root == null && SystemClock.elapsedRealtime() < windowDeadline) {
@@ -667,6 +693,8 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
             runCatching { service.begin() }.onFailure { service.cancel("Capture is unavailable. Use Share → SnapTok.") }
             return true
         }
+
+        internal fun refreshConsent() { instance?.refreshScope() }
 
         internal fun stopCapture() { instance?.cancel("Capture stopped. No download was started.") }
 

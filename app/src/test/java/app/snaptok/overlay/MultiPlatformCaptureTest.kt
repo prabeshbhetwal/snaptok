@@ -94,6 +94,33 @@ class MultiPlatformCaptureTest {
         assertFalse(CurrentPostRules.isCopy("Copy URL", instagram))
     }
 
+    @Test fun regionalPinsStayWithinThePinterestDomainAndWebsitePreference() {
+        val pin = "https://au.pinterest.com/pin/123456/"
+        fun read(url: String, websites: Boolean = true) =
+            CurrentPostRules.freshLink(url, 1001, 1000, 1100, "com.pinterest", allowAnyHttps = websites)
+        assertEquals(pin, read(pin))
+        assertNull(read(pin, websites = false))
+        assertNull(read("https://au.pinterest.com/settings/"))
+        assertNull(read("https://au.pinterest.com.example.org/pin/123456/"))
+        assertNull(read("https://other.pinterest.com/pin/123456/"))
+    }
+
+    @Test fun translatedShareSubjectsMustBelongToTheActiveApp() {
+        val tiktok = CurrentPostRules.profileFor("com.zhiliaoapp.musically")
+        val instagram = CurrentPostRules.profileFor("com.instagram.android")
+        val youtube = CurrentPostRules.profileFor("com.google.android.youtube")
+        val x = CurrentPostRules.profileFor("com.twitter.android")
+        assertTrue(CurrentPostRules.isShare("Compartir reel 21", instagram, "es"))
+        assertFalse(CurrentPostRules.isShare("Compartir reel 21", tiktok, "es"))
+        assertTrue(CurrentPostRules.isShare("Compartir short", youtube, "es"))
+        assertFalse(CurrentPostRules.isShare("Compartir short", instagram, "es"))
+        assertFalse(CurrentPostRules.isShare("Partager la vidéo 12,4K partages", x, "fr"))
+        assertFalse(CurrentPostRules.isShare("Foto teilen", youtube, "de"))
+        assertFalse(CurrentPostRules.isShare("投稿を共有", youtube, "ja"))
+        assertTrue(CurrentPostRules.isShare("投稿を共有", x, "ja"))
+        assertTrue(CurrentPostRules.isShare("シェア 2.5万", youtube, "ja"))
+    }
+
     @Test fun freshLinkRejectsOtherAppsEvenIfTheLinkItselfIsValid() {
         for (pkg in listOf("com.google.android.youtube", "com.android.chrome", "android", "com.example", null)) {
             assertNull(CurrentPostRules.freshLink("https://vt.tiktok.com/ZSbQFueH8/", 9500L, 9000L, 10000L, pkg))
