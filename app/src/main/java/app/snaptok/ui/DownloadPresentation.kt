@@ -1,5 +1,6 @@
 package app.snaptok.ui
 
+import androidx.work.WorkInfo
 import app.snaptok.core.VideoLink
 import app.snaptok.core.VideoQuality
 import app.snaptok.core.usesPhotoPostRoute
@@ -12,6 +13,14 @@ import app.snaptok.data.outputs
 import app.snaptok.data.unfinishedOutputs
 import app.snaptok.download.RETRY_WITHOUT_MUSIC_GUIDANCE
 import java.net.URI
+
+internal fun exportResultMessage(state: WorkInfo.State, receipt: DownloadJob?, error: String?): String = when {
+    receipt?.status == JobStatus.SAVED -> "Export saved · ${receipt.destinationLabel}"
+    state == WorkInfo.State.SUCCEEDED -> "Export finished. Check Library."
+    receipt?.error != null -> receipt.error
+    state == WorkInfo.State.CANCELLED -> "Export cancelled."
+    else -> error ?: "The export could not finish. Try again from the original file."
+}
 
 internal fun formatSizeLimitMb(mb: Int): String =
     if (mb >= 1024 && mb % 1024 == 0) "${mb / 1024} GB" else "$mb MB"

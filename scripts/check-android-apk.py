@@ -11,14 +11,17 @@ EXECUTABLES = ("libsnaptok_python.so", "libqjs.so", "libffmpeg.so", "libffprobe.
 NOTICES = ("SnapTok-GPL-3.0.txt", "THIRD_PARTY_NOTICES.md", "FFmpeg-LGPL-2.1.txt",
            "QuickJS-LICENSE.txt", "python/CPython-LICENSE.txt", "yt-dlp.txt",
            "yt-dlp-ejs.txt", "bouncy-castle.txt")
-# Build 25 measured 135.49 MB universal and 67.83 MB ARM64 after subtracting
-# foreign archives. The 32-bit and x86_64 budgets allow for their different runtime sizes.
+# Build 26 retains FFprobe on every target with headroom for engine updates.
 MAX_APK_BYTES = {
-    "universal": 141_000_000,
-    "arm64-v8a": 73_000_000,
-    "armeabi-v7a": 85_000_000,
-    "x86_64": 78_000_000,
+    "universal": 96_000_000,
+    "arm64-v8a": 40_000_000,
+    "armeabi-v7a": 43_000_000,
+    "x86_64": 41_000_000,
 }
+TELEMETRY_MARKERS = (
+    "io.sentry.", "com.google.firebase.analytics.", "com.google.firebase.crashlytics.",
+    ".ingest.sentry.io/", ".ingest.us.sentry.io/", ".ingest.de.sentry.io/",
+)
 
 
 def check_apk(path, target):
@@ -29,13 +32,17 @@ def check_apk(path, target):
         for notice in NOTICES:
             if f"assets/open-source/{notice}" not in names:
                 raise ValueError(f"Missing notice: {notice}")
+        for profile in ("baseline.prof", "baseline.profm"):
+            if f"assets/dexopt/{profile}" not in names:
+                raise ValueError(f"Missing baseline profile: {profile}")
         for entry in files:
-            if entry.filename.startswith("classes") and entry.filename.endswith(".dex"):
-                dex = apk.read(entry)
-                if any(marker in dex for marker in (
-                    b"Lio/sentry/", b"Lcom/google/firebase/analytics/", b"Lcom/google/firebase/crashlytics/",
-                    b".ingest.sentry.io/", b".ingest.us.sentry.io/", b".ingest.de.sentry.io/",
-                )):
+            is_dex = entry.filename.startswith("classes") and entry.filename.endswith(".dex")
+            if not is_dex and entry.filename not in ("AndroidManifest.xml", "resources.arsc"):
+                continue
+            data = apk.read(entry)
+            for marker in TELEMETRY_MARKERS:
+                if (marker.encode() in data or marker.encode("utf-16le") in data
+                        or (is_dex and marker.replace(".", "/").encode() in data)):
                     raise ValueError("Public builds must exclude telemetry")
         payload = [
             entry for entry in files

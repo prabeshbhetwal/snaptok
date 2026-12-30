@@ -6,13 +6,13 @@ GitHub Actions runs Android validation on pull requests targeting `master`, push
 
 ## Local checks
 
-Run the release checks, unit tests, lint and assembly serially.
+Run the release checks, unit tests, lint and assembly serially. The CI validation job explicitly sets `-PsnaptokValidationBuild=true`. This permits a disposable Preview certificate and records Compose compiler metrics under `compose-metrics`. Never publish that APK. A CI packaging job must supply complete signing settings. The Preview packaging script also checks the previous certificate before distributing anything.
 
 ```sh
 sh scripts/check-release-hygiene.sh --pending-release
 node --test scripts/feed-signature.test.mjs
 python3 -B -m unittest discover -s scripts -p 'test_*.py'
-sh scripts/build-local.sh :app:testDebugUnitTest :app:lintPreview :app:assemblePreview :app:assembleDebugAndroidTest \
+sh scripts/build-local.sh :app:testDebugUnitTest :app:lintPreview :app:assemblePreview :app:assembleDebugAndroidTest -PsnaptokValidationBuild=true \
   --no-daemon --no-parallel --max-workers=2
 python3 -B scripts/check-android-apk.py universal "$(cat work/build-directory.txt)/outputs/apk/preview/app-preview.apk"
 ```

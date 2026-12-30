@@ -65,7 +65,7 @@ class CurrentPostServiceTest {
     private fun advance(millis: Long) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(millis)) }
     @Test fun idleEventsDoNotReadOtherApps() {
         service.tree = tree(node("Share", action = { true }))
-        repeat(5) { service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)) }
+        repeat(5) { service.onAccessibilityEvent(AccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)) }
         advance(1000)
         assertEquals(0, service.reads); assertTrue(clicks.isEmpty())
     }
@@ -321,7 +321,7 @@ class CurrentPostServiceTest {
     @Test fun repeatedEventsCannotPreventTimeout() {
         service.tree = tree(node("Share", action = { service.tree = tree(); true }))
         CurrentPostAccessibilityService.startCapture()
-        repeat(90) { service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)); advance(100) }
+        repeat(90) { service.onAccessibilityEvent(AccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)); advance(100) }
         assertEquals(listOf("Share"), clicks); assertFalse(CurrentPostCapture.busy.value)
         assertNull(shadowOf(service).nextStartedActivity)
     }

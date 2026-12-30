@@ -171,7 +171,9 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         val name = CurrentPostRules.APP
         val rootPkg = root.packageName?.toString()
         if (rootPkg != active.source || (!active.openedShare && root.windowId != active.sourceWindow)) {
-            cancel("The active window changed. Tap again on the $name post.", CaptureFailureReason.APP_SWITCHED, name)
+            val message = if (active.openedShare) "If the share sheet is open, choose SnapTok to finish."
+                else "The active window changed. Tap again on the $name post."
+            cancel(message, CaptureFailureReason.APP_SWITCHED, name)
             return
         }
         val copy = Selector(copyRows = true) { CurrentPostRules.isCopy(it) }

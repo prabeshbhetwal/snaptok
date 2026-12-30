@@ -298,11 +298,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 exportInfo.value = it.takeUnless { info -> info.state.isFinished }
                 it.state.isFinished
             }
-            when (result.state) {
-                WorkInfo.State.SUCCEEDED -> message("Export saved · ${container.dao.get(id.toString())?.destinationLabel ?: "Library"}")
-                WorkInfo.State.CANCELLED -> message("Export cancelled.")
-                else -> message(result.outputData.getString("message") ?: "The export could not finish. Try again from the original file.")
-            }
+            // WorkManager can be cancelled while a non-cancellable publication finishes.
+            val receipt = container.exportLock.withLock { container.dao.get(id.toString()) }
+            message(exportResultMessage(result.state, receipt, result.outputData.getString("message")))
         } finally {
             exportInfo.value = null
             exporting = false

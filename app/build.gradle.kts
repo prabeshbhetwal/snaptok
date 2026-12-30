@@ -44,6 +44,8 @@ fun signingValues(channel: String, required: Boolean = false): Map<String, Strin
 }
 
 val previewSigningValues = signingValues("PREVIEW")
+val validationBuild = providers.gradleProperty("snaptokValidationBuild").orNull == "true"
+val onCi = providers.environmentVariable("CI").orNull?.lowercase() in setOf("1", "true")
 val releaseSigningValues = signingValues(
     "RELEASE",
     required = providers.gradleProperty("snaptokRequireReleaseSigning").orNull == "true"
@@ -83,7 +85,7 @@ android {
             signingConfig = signingConfigs.findByName("releaseSigning")
         }
         // A complete SNAPTOK_PREVIEW_* configuration selects the dedicated keystore.
-        // With no Preview configuration, local builds keep the existing debug signing fallback.
+        // Local installers also have to match the previous Preview certificate in the packaging script.
         create("preview") {
             initWith(getByName("release"))
             signingConfig = signingConfigs.findByName("previewSigning") ?: signingConfigs.getByName("debug")
@@ -153,6 +155,20 @@ val verifyPackagedRuntime = tasks.register("verifyPackagedRuntime") {
                 check(file.isFile && file.length() > 0) {
                     "Missing native runtime asset $file. See docs/android-native-source.md."
                 }
+            }
+        }
+    }
+}
+if (validationBuild) {
+    composeCompiler { metricsDestination.set(layout.buildDirectory.dir("compose-metrics")) }
+}
+if (onCi) {
+    tasks.matching { it.name == "prePreviewBuild" || it.name == "preReleaseBuild" }.configureEach {
+        val preview = name == "prePreviewBuild"
+        val configured = if (preview) previewSigningValues.isNotEmpty() || validationBuild else releaseSigningValues.isNotEmpty()
+        doFirst {
+            check(configured) {
+                "Publishing from CI requires explicit ${if (preview) "PREVIEW" else "RELEASE"} signing settings."
             }
         }
     }

@@ -9,7 +9,7 @@ import android.view.accessibility.AccessibilityManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -52,7 +52,7 @@ internal fun PlayerSurface(
     val latestLevel by rememberUpdatedState(onLevel)
     val context = LocalContext.current
     val manager = context.getSystemService(AccessibilityManager::class.java)
-    var timeout by remember(context) { mutableStateOf(controlsTimeout(context)) }
+    var timeout by remember(context) { mutableIntStateOf(controlsTimeout(context)) }
     DisposableEffect(manager) {
         val listener = AccessibilityManager.TouchExplorationStateChangeListener { timeout = controlsTimeout(context) }
         manager?.addTouchExplorationStateChangeListener(listener)

@@ -24,7 +24,7 @@ Use `sh scripts/package-android-apks.sh preview NEW_DIRECTORY PREVIOUS_UNIVERSAL
 4. Sync `updates/preview.json` from `CHANGELOG.md` and the built universal APK, then run the release hygiene gate before pushing to `master`:
 
 ```sh
-node scripts/sync-preview-feed.mjs --apk path/to/SnapTok-2.1.1-build25-universal-preview.apk --tag v2.1.1-preview
+node scripts/sync-preview-feed.mjs --apk path/to/SnapTok-2.2.0-build26-universal-preview.apk --tag v2.2.0-preview
 sh scripts/check-release-hygiene.sh
 ```
 

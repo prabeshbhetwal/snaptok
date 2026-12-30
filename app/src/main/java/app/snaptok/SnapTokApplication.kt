@@ -2,8 +2,8 @@ package app.snaptok
 
 import android.app.ActivityManager
 import android.app.Application
-import android.content.Context
 import android.content.ComponentCallbacks2
+import android.content.Context
 import androidx.core.net.toUri
 import androidx.room.Room
 import app.snaptok.core.Entitlements

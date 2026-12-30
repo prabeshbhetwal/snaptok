@@ -103,11 +103,14 @@ jobs:
       - name: Unit tests, lint and Preview assembly
         run: |
           sh scripts/build-local.sh :app:testDebugUnitTest :app:lintPreview :app:assemblePreview :app:assembleDebugAndroidTest \
-            --no-daemon --no-parallel --max-workers=4 \
+            -PsnaptokValidationBuild=true --no-daemon --no-parallel --max-workers=4 \
             -Dorg.gradle.jvmargs='-Xmx4g -Dfile.encoding=UTF-8' \
             -Pkotlin.compiler.execution.strategy=in-process
-      - name: Verify universal Preview size, notices and native payload
-        run: python3 -B scripts/check-android-apk.py universal "$(cat work/build-directory.txt)/outputs/apk/preview/app-preview.apk"
+      - name: Verify Preview payload, baseline profile and Compose compiler metrics
+        run: |
+          build_dir=$(cat work/build-directory.txt)
+          python3 -B scripts/check-android-apk.py universal "$build_dir/outputs/apk/preview/app-preview.apk"
+          test -s "$build_dir/compose-metrics/app_preview-module.json"
       - name: Locate build reports
         if: always()
         id: reports
@@ -123,6 +126,7 @@ jobs:
           path: |
             ${{ steps.reports.outputs.path }}/reports/
             ${{ steps.reports.outputs.path }}/test-results/
+            ${{ steps.reports.outputs.path }}/compose-metrics/
           retention-days: 7
           if-no-files-found: warn
 

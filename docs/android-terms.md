@@ -1,6 +1,6 @@
 # SnapTok for Android
 
-The privacy notice on this page describes SnapTok 2.1.1 and later.
+This privacy notice describes SnapTok 2.2.0. See the [2.1.1 notice](https://github.com/prabeshbhetwal/snaptok/blob/v2.1.1-preview/docs/android-terms.md) for the earlier version.
 
 ## Authorised use
 

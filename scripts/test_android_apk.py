@@ -12,7 +12,7 @@ ABIS = ("arm64-v8a", "armeabi-v7a", "x86_64")
 
 class ApkPayloadTest(unittest.TestCase):
     def check(self, target, included, *, foreign_archive=None, foreign_lib=None, missing_lib=None,
-              oversize=False, no_notices=False, telemetry=False):
+              oversize=False, no_notices=False, telemetry=False, no_profile=False, report_url=False):
         with tempfile.TemporaryDirectory() as directory:
             apk = Path(directory, "fixture.apk")
             with zipfile.ZipFile(apk, "w") as package:
@@ -21,6 +21,11 @@ class ApkPayloadTest(unittest.TestCase):
                                  "QuickJS-LICENSE.txt", "python/CPython-LICENSE.txt", "yt-dlp.txt",
                                  "yt-dlp-ejs.txt", "bouncy-castle.txt"):
                         package.writestr("assets/open-source/" + name, b"notice")
+                if not no_profile:
+                    for name in ("baseline.prof", "baseline.profm"):
+                        package.writestr("assets/dexopt/" + name, b"profile")
+                if report_url:
+                    package.writestr("resources.arsc", "https://fixture.ingest.sentry.io/1".encode("utf-16le"))
                 if telemetry:
                     package.writestr("classes2.dex", b"Lio/sentry/Test;")
                 for abi in included:
@@ -36,7 +41,7 @@ class ApkPayloadTest(unittest.TestCase):
                 # A sparse prefix increases measured size while preserving the ZIP entries.
                 data = apk.read_bytes()
                 with apk.open("wb") as padded:
-                    padded.seek(73_000_000)
+                    padded.seek(40_000_000)
                     padded.write(data)
             return subprocess.run(
                 [sys.executable, CHECK, target, apk], capture_output=True, text=True, check=False
@@ -76,10 +81,14 @@ class ApkPayloadTest(unittest.TestCase):
         self.assertIn("Missing notice", self.check(ABIS[0], ABIS[:1], no_notices=True).stderr)
         self.assertIn("exclude telemetry", self.check(ABIS[0], ABIS[:1], telemetry=True).stderr)
 
+    def test_missing_startup_profile_and_embedded_diagnostics_endpoint_are_rejected(self):
+        self.assertIn("Missing baseline profile", self.check(ABIS[0], ABIS[:1], no_profile=True).stderr)
+        self.assertIn("exclude telemetry", self.check(ABIS[0], ABIS[:1], report_url=True).stderr)
+
     def test_correct_payload_still_has_a_size_budget(self):
         result = self.check(ABIS[0], ABIS[:1], oversize=True)
         self.assertEqual(result.returncode, 1)
-        self.assertIn("over its 73,000,000-byte budget", result.stderr)
+        self.assertIn("over its 40,000,000-byte budget", result.stderr)
 
 
 if __name__ == "__main__":

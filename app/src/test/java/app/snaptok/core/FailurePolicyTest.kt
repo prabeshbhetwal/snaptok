@@ -53,7 +53,8 @@ class FailurePolicyTest {
         for (failure in listOf(error, CookiesPausedException(error)).map { FailurePolicy.classify(it) }) {
             assertFalse(failure.retryable)
             assertTrue(failure.message.startsWith("The source blocked this request."))
-            assertTrue(failure.message.contains("complete its bot check"))
+            assertTrue(failure.message.contains("bot check may prevent saving"))
+            assertTrue(failure.message.contains("open the original post"))
         }
     }
     @Test fun unsupportedLinksAndIncidentalWordsDoNotPromptSignIn() {

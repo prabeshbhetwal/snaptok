@@ -89,7 +89,7 @@ object FailurePolicy {
             } ->
                 DownloadFailure("The source is limiting requests. Wait a while before retrying, or open the original post.", false)
             "captcha" in text || "not a bot" in text || "bot check" in text || "bot-check" in text ->
-                DownloadFailure("The source blocked this request. Open the original post in the source app or browser to complete its bot check.", false)
+                DownloadFailure("The source blocked this request. Its bot check may prevent saving. Wait before retrying or open the original post.", false)
             outage ->
                 DownloadFailure("The source is temporarily unavailable. Try again later.", true)
             error is CookiesPausedException && (signInRequired(text, httpStatuses) || privateMedia(text) || itemsWithheld(text)) ->
