@@ -448,6 +448,9 @@ class LibraryTrustTest {
         val previous = container.preferences.snapshot()
         val kept = UUID.randomUUID().toString()
         val incomplete = UUID.randomUUID().toString()
+        val unrelated = UUID.randomUUID().toString()
+        val keptTitle = "Kept grid fixture"
+        val partialTitle = "Partial grid fixture"
         val files = listOf(photo("grid-$kept.jpg"), photo("grid-$kept-new.jpg"), photo("grid-$incomplete.jpg"))
         val soon = System.currentTimeMillis() + 1_000
         try {
@@ -455,60 +458,72 @@ class LibraryTrustTest {
             device.executeShellCommand("dumpsys battery set status 3")
             container.preferences.update { it.copy(grid = true) }
             container.dao.insert(DownloadJob(kept, "https://www.tiktok.com/@trusttest/photo/999999999999999981",
-                title = "Kept grid fixture", status = JobStatus.FAILED,
+                title = keptTitle, status = JobStatus.FAILED,
                 error = "The download failed and some new files could not be removed. Your earlier files were kept. Restore folder access, then retry.",
                 charging = true, requestKey = "trust-$kept",
                 createdAt = soon, outputsJson = encodeOutputs(files.take(2).mapIndexed { index, file ->
                     MediaOutput(Uri.fromFile(file).toString(), "image/jpeg", file.name, unfinished = index == 1)
                 })))
+            // Another visible download can legitimately have its own Retry button.
+            container.dao.insert(DownloadJob(unrelated, "https://www.tiktok.com/@trusttest/photo/999999999999999972",
+                title = "Other grid fixture", status = JobStatus.FAILED, charging = true, requestKey = "trust-$unrelated",
+                createdAt = soon - 1, error = "The source is temporarily unavailable."))
             container.dao.insert(DownloadJob(incomplete, "https://www.tiktok.com/@trusttest/photo/999999999999999982",
-                status = JobStatus.FAILED, charging = true, requestKey = "trust-$incomplete",
-                createdAt = soon - 1, outputsJson = outputs(files.drop(2), unfinished = true),
+                title = partialTitle, status = JobStatus.FAILED, charging = true, requestKey = "trust-$incomplete",
+                createdAt = soon - 2, outputsJson = outputs(files.drop(2), unfinished = true),
                 error = "The download failed and some published files could not be removed. Restore folder access, then choose Delete partial files."))
             launch { putExtra("showLibrary", true) }
-            assertShown(By.text("Kept grid fixture"))
+            assertShown(By.text(keptTitle))
             // A clipped button is already in the accessibility tree. Bring its whole touch
             // target into the grid before tapping, including on shorter displays.
-            fun action(label: String, down: Boolean = true): UiObject2 {
+            fun action(title: String, label: String, down: Boolean = true): UiObject2 {
+                // The overflow label stays beside the action even when the title scrolls offscreen.
+                val row = By.clickable(true).hasDescendant(By.descEndsWith("actions · $title"))
+                    .hasDescendant(By.text(label))
                 val minimum = 36 * context.resources.displayMetrics.density
-                repeat(8) {
+                repeat(12) {
                     device.waitForIdle()
-                    val button = generateSequence(device.findObject(By.text(label))) { it.parent }
+                    val card = device.findObject(row)
+                    val button = generateSequence(card?.findObject(By.text(label))) { it.parent }
                         .firstOrNull { it.isClickable }
-                    if (button != null && button.visibleBounds.height() >= minimum) {
+                    if (card != null && button != null && button.visibleBounds.height() >= minimum) {
                         assertTrue(button.isEnabled)
+                        assertEquals("Retry actions on $title", if (label == "Retry") 1 else 0,
+                            card.findObjects(By.text("Retry")).size)
                         return button
                     }
                     val x = device.displayWidth / 2
                     val y = device.displayHeight / 2
                     device.swipe(x, y, x, y + (if (down) -1 else 1) * y / 3, 60)
                 }
-                error("Could not bring $label into view")
+                error("Could not bring $label on $title into view")
             }
-            action("Delete partial files…").click()
+            action(keptTitle, "Retry")
+            action(partialTitle, "Delete partial files…").click()
             assertShown(By.text("Delete partial files?"))
             find(By.text("Cancel")).click()
             assertTrue(device.wait(Until.gone(By.text("Delete partial files?")), 10_000))
-            action("Retry", down = false)
-            assertEquals("Only the item with good files leads with Retry", 1, device.findObjects(By.text("Retry")).size)
 
             // An entry with no files offers the action its error needs, as it does in the list.
             container.dao.outputs(incomplete, "[]")
             container.dao.failed(incomplete, JobStatus.FAILED, "Folder access was revoked. Choose the folder again in Settings, then retry.")
             assertShown(By.text("Change folder"))
-            action("Change folder").click()
+            action(partialTitle, "Change folder").click()
             assertShown(By.text("Change save location"))
             find(By.text("Cancel")).click()
             assertTrue(device.wait(Until.gone(By.text("Change save location")), 10_000))
 
-            action("Retry", down = false).click()
+            action(keptTitle, "Retry", down = false).click()
             withTimeout(10_000) { while (container.dao.get(kept)!!.status != JobStatus.QUEUED) delay(50) }
             assertEquals(JobStatus.FAILED, container.dao.get(incomplete)!!.status)
+            assertEquals(JobStatus.FAILED, container.dao.get(unrelated)!!.status)
             assertTrue(files.all { it.isFile })
         } finally {
             container.queue.cancel(kept)
+            container.queue.cancel(unrelated)
             deleteRow(kept)
             deleteRow(incomplete)
+            deleteRow(unrelated)
             files.forEach { it.delete() }
             container.preferences.update { previous }
             device.executeShellCommand("dumpsys battery reset")
