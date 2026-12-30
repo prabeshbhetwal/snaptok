@@ -7,12 +7,12 @@ SnapTok is an Android app for saving videos, photo posts, and audio from support
 ## Screenshots
 
 <p>
-  <a href="docs/screenshots/save.png"><img src="docs/screenshots/save.png" width="220" alt="Save tab with a link field, download options, and the gallery destination"></a>
-  <a href="docs/screenshots/library.png"><img src="docs/screenshots/library.png" width="220" alt="Library tab with a saved video, search, collections, and media filters"></a>
-  <a href="docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" width="220" alt="Settings tab with save location and subfolder options"></a>
+  <a href="docs/screenshots/library.png"><img src="docs/screenshots/library.png" width="220" alt="Library grid with two saved videos, search, and Filter &amp; sort controls"></a>
+  <a href="docs/screenshots/save.png"><img src="docs/screenshots/save.png" width="220" alt="Save tab with a media link field, Paste &amp; Save, and a recent download"></a>
+  <a href="docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" width="220" alt="Settings with Save location expanded and By platform selected for subfolders"></a>
 </p>
 
-Save, Library, and Settings in Android Preview 2.1.0.
+Library, Save, and Settings in Android Preview 2.2.0.
 
 ## Install or update
 
