@@ -32,6 +32,13 @@ class DownloadDiagnosticsTest {
         assertTrue(FailurePolicy.classify(error, engineStale = true).message.contains("more than ${DownloadDiagnostics.STALE_DAYS} days old"))
         assertFalse(FailurePolicy.classify(IOException("Connection reset"), engineStale = true).message.contains("days old"))
     }
+    @Test fun storedFailureDetailsKeepOnlyTheCategoryAndHttpStatus() {
+        val failure = IOException("HTTP Error 503: https://example.org/private-name?secret=private /data/private")
+        assertEquals("I/O · HTTP 503 · temporary", DownloadDiagnostics.failureDetail(failure, true))
+        assertEquals("Host lookup · action needed",
+            DownloadDiagnostics.failureDetail(java.net.UnknownHostException("hidden.example"), false))
+    }
+
     @Test fun sanitizesCookiesHeadersTokensUrlsAndPaths() {
         val raw = """
             Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secretpayload

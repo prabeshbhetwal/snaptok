@@ -46,14 +46,16 @@ internal class NativeExtractor(private val context: Context) {
     private val python by lazy { File(nativeDirectory, "libsnaptok_python.so") }
     private val quickjs by lazy { File(nativeDirectory, "libqjs.so") }
     private val ffmpeg by lazy { File(nativeDirectory, "libffmpeg.so") }
+    private val ffprobe by lazy { File(nativeDirectory, "libffprobe.so") }
     private var runtimeReady = false
     private var lastCaFingerprint: String? = null
     private val healthChanges = MutableStateFlow(0)
     val healthRevision = healthChanges.asStateFlow()
 
-    fun execute(arguments: List<String>, progress: (Int) -> Unit = {}): String {
+    /** [staging] is where the run writes its media. Files that change there show that a silent process still works. */
+    fun execute(arguments: List<String>, staging: File? = null, onTransfer: ((TransferDetails) -> Unit)? = null): String {
         prepare()
-        return run(extractor, arguments, progress)
+        return run(extractor, arguments, staging, onTransfer)
     }
 
     fun update(): String = try {
@@ -95,7 +97,7 @@ internal class NativeExtractor(private val context: Context) {
     @Synchronized
     private fun prepare() {
         if (!runtimeReady) {
-            listOf(python, quickjs, ffmpeg).forEach { check(it.canExecute()) { "The Android download runtime is incomplete." } }
+            listOf(python, quickjs, ffmpeg, ffprobe).forEach { check(it.canExecute()) { "The Android download runtime is incomplete." } }
             if (!runtimeDirectory.isDirectory) installRuntime()
             pruneStaleRuntimes()
             ensurePythonNetworkGuard()
@@ -119,6 +121,7 @@ internal class NativeExtractor(private val context: Context) {
             context.assets.open("native-runtime/$preferredAbi/python.zip").use { asset ->
                 ZipInputStream(asset.buffered()).use { zip -> unpackPython(zip, staged) }
             }
+            restoreLibraryAliases(File(staged, "lib"))
             writeSystemCaBundle(staged)
             installPythonNetworkGuard(staged)
             try {
@@ -290,47 +293,65 @@ internal class NativeExtractor(private val context: Context) {
         }
     }
 
-    private fun run(payload: File, arguments: List<String>, progress: (Int) -> Unit = {}): String {
+    private fun run(
+        payload: File,
+        arguments: List<String>,
+        staging: File? = null,
+        onTransfer: ((TransferDetails) -> Unit)? = null,
+    ): String {
+        val transfer = onTransfer?.let(::TransferProgress)
         val command = listOf(
             python.absolutePath, payload.absolutePath,
             "--ignore-config", "--no-plugin-dirs", "--plugin-dirs", pluginDirectory.absolutePath, "--no-allow-unplayable-formats", "--no-cache-dir", "--no-color",
             "--ffmpeg-location", ffmpeg.absolutePath, "--js-runtimes", "quickjs:${quickjs.absolutePath}",
-        ) + arguments
-        val caBundlePath = File(runtimeDirectory, "android-ca.pem").absolutePath
-        val builder = ProcessBuilder(command).directory(runtimeDirectory)
-        builder.environment().apply {
-            put("HOME", runtimeDirectory.absolutePath)
-            put("TMPDIR", context.cacheDir.absolutePath)
-            put("PYTHONHOME", runtimeDirectory.absolutePath)
-            put("PYTHONDONTWRITEBYTECODE", "1")
-            put("PYTHONNOUSERSITE", "1")
-            remove("PYTHONPATH")
-            put("LD_LIBRARY_PATH", File(runtimeDirectory, "lib").absolutePath)
-            put("SSL_CERT_FILE", caBundlePath)
-            put("REQUESTS_CA_BUNDLE", caBundlePath)
-            put("SNAPTOK_BLOCK_PRIVATE_NET", "1")
+        ) + transfer?.options.orEmpty() + arguments
+        return runEngineProcess(process(command), staging, transfer) { exitCode, stdout, stderr ->
+            if (exitCode != 0) throw NativeExtractorException(stderr.failureText(), stdout.text())
+            stdout.collect()
         }
-        val process = builder.start()
-        process.outputStream.close()
-        val stdout = ProcessLog(process.inputStream, progress)
-        val stderr = ProcessLog(process.errorStream, maxChars = MAX_STDERR_CHARS, rollingTail = true)
-        try {
-            val result = process.waitFor()
-            stdout.join()
-            stderr.join()
-            if (result != 0) throw NativeExtractorException(stderr.failureText(), stdout.text())
-            return stdout.collect()
-        } finally {
-            // The native launcher terminates its process group, including FFmpeg and QuickJS.
-            if (process.isAlive) process.destroy()
-            stdout.close()
-            stderr.close()
+    }
+
+    /** The staged file as audio only. The sound itself is never changed. */
+    fun sound(file: File): SoundFile {
+        prepare()
+        return soundOf(file, this::probe, this::copyAudio)
+    }
+
+    private fun probe(file: File): MediaProbe =
+        runEngineProcess(process(listOf(ffprobe.absolutePath) + MediaProbe.ARGUMENTS + file.absolutePath)) { exitCode, stdout, _ ->
+            if (exitCode != 0) throw MediaVerificationException("Downloaded media failed verification: its streams could not be read")
+            MediaProbe.parse(stdout.collect())
+        }
+
+    private fun copyAudio(source: File, stream: Int, target: File) =
+        runEngineProcess(process(listOf(ffmpeg.absolutePath) + copyAudioArguments(source, stream, target)), target.parentFile) { exitCode, _, stderr ->
+            if (exitCode != 0) {
+                if ("No space left" in stderr.text()) throw IOException("No space left for staging")
+                throw MediaVerificationException("Downloaded media failed verification: its audio could not be copied")
+            }
+        }
+
+    private fun process(command: List<String>): ProcessBuilder {
+        val caBundlePath = File(runtimeDirectory, "android-ca.pem").absolutePath
+        return ProcessBuilder(command).directory(runtimeDirectory).apply {
+            environment().apply {
+                put("HOME", runtimeDirectory.absolutePath)
+                put("TMPDIR", context.cacheDir.absolutePath)
+                put("PYTHONHOME", runtimeDirectory.absolutePath)
+                put("PYTHONDONTWRITEBYTECODE", "1")
+                put("PYTHONNOUSERSITE", "1")
+                remove("PYTHONPATH")
+                put("LD_LIBRARY_PATH", File(runtimeDirectory, "lib").absolutePath)
+                put("SSL_CERT_FILE", caBundlePath)
+                put("REQUESTS_CA_BUNDLE", caBundlePath)
+                put("SNAPTOK_BLOCK_PRIVATE_NET", "1")
+            }
         }
     }
 
     internal class ProcessLog(
-        input: java.io.InputStream,
-        progress: ((Int) -> Unit)? = null,
+        private val input: java.io.InputStream,
+        progress: TransferProgress? = null,
         private val maxChars: Long = MAX_LOG_CHARS,
         private val rollingTail: Boolean = false,
     ) {
@@ -338,16 +359,14 @@ internal class NativeExtractor(private val context: Context) {
         private val output = StringBuilder()
         private var truncated = false
         private var failure: IOException? = null
+        /** Grows with every line, including progress. Only the reader thread writes it. */
+        @Volatile var lines = 0L
+            private set
         private val thread = Thread {
             try {
                 stream.forEachLine { line ->
-                    if (progress != null) {
-                        val value = progressLine.matchEntire(line)?.groupValues?.get(1)?.toDoubleOrNull()
-                        if (value != null) {
-                            progress(value.toInt().coerceIn(0, 100))
-                            return@forEachLine
-                        }
-                    }
+                    lines++
+                    if (progress?.consume(line) == true) return@forEachLine
                     val addition = line.length + 1L
                     if (output.length.toLong() + addition <= maxChars) {
                         output.appendLine(line)
@@ -369,7 +388,11 @@ internal class NativeExtractor(private val context: Context) {
             }
         }.apply { isDaemon = true; start() }
 
-        fun join() = thread.join()
+        /** False when the output is still open after [timeoutMs]. */
+        fun join(timeoutMs: Long = DRAIN_MS): Boolean {
+            thread.join(timeoutMs)
+            return !thread.isAlive
+        }
         fun collect(): String {
             failure?.let { throw it }
             if (truncated) throw IOException("The download engine returned too much data.")
@@ -377,22 +400,41 @@ internal class NativeExtractor(private val context: Context) {
         }
         fun text(): String = output.toString()
         fun failureText(): String = output.toString().ifBlank { "The download engine exited before returning media." }
-        fun close() { runCatching { stream.close() } }
+        /** Closes the pipe itself. Closing the reader would wait for a read that may never return. */
+        fun close() { runCatching { input.close() } }
     }
 
-    private companion object {
-        const val MAX_RUNTIME_BYTES = 192 * 1024 * 1024L
-        const val MAX_RUNTIME_ENTRIES = 16_000
-        const val MAX_LOG_CHARS = 8 * 1024 * 1024L
+    internal companion object {
+        /** Only fixed, local names are allowed here. Older archives already contain the aliases. */
+        internal fun restoreLibraryAliases(directory: File) {
+            for ((alias, source) in mapOf(
+                "libcrypto.so" to "libcrypto_python.so", "libssl.so" to "libssl_python.so",
+                "libsqlite3.so" to "libsqlite3_python.so", "libsqlite3.so.0" to "libsqlite3_python.so",
+            )) {
+                val original = File(directory, source)
+                val dest = File(directory, alias)
+                if (dest.exists() || !original.isFile) continue
+                try {
+                    Files.createLink(dest.toPath(), original.toPath())
+                } catch (_: IOException) {
+                    original.copyTo(dest)
+                    check(dest.setReadOnly()) { "Could not protect the Python library." }
+                }
+            }
+        }
+
+        private const val MAX_RUNTIME_BYTES = 192 * 1024 * 1024L
+        private const val MAX_RUNTIME_ENTRIES = 16_000
+        private const val MAX_LOG_CHARS = 8 * 1024 * 1024L
         const val MAX_STDERR_CHARS = 256 * 1024L
-        val plugins = mapOf(
+        const val DRAIN_MS = 10_000L
+        private val plugins = mapOf(
             R.raw.snaptok_instagram to "extractor/snaptok_instagram.py",
             R.raw.snaptok_x to "extractor/snaptok_x.py",
             R.raw.snaptok_plan to "postprocessor/snaptok_plan.py",
         )
-        val bit64Abis = setOf("arm64-v8a", "x86_64")
-        val invalidPathSegments = setOf("", ".", "..")
-        val certificateName = Regex("[a-f0-9]{8}\\.[0-9]+")
-        val progressLine = Regex("\\[download]\\s+([0-9]+(?:\\.[0-9]+)?)%.*")
+        private val bit64Abis = setOf("arm64-v8a", "x86_64")
+        private val invalidPathSegments = setOf("", ".", "..")
+        private val certificateName = Regex("[a-f0-9]{8}\\.[0-9]+")
     }
 }

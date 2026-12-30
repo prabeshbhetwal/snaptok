@@ -247,6 +247,31 @@ class DownloadQueueTest {
         assertEquals(250,dao.get(id)!!.maxSizeMb);assertTrue(dao.get(id)!!.charging)
         assertEquals(1,dao.incomplete().size)
     }
+    @Test fun newRequestRefreshesOutputPreferencesButRetryKeepsItsSnapshot() = runBlocking {
+        val old = DownloadOptions(filenameTemplate = "creator_title", subfolderMode = "creator")
+        queue.enqueue(URL, old)
+        val job = dao.incomplete().single()
+        dao.failed(job.id, JobStatus.FAILED, "Simulated interruption")
+        queue.retry(job.id)
+        assertEquals(job, dao.get(job.id))
+        dao.failed(job.id, JobStatus.FAILED, "Simulated interruption")
+        queue.enqueue(URL, DownloadOptions(embedMetadata = false, charging = true))
+        val next = dao.incomplete().single()
+        assertEquals(job.id, next.id)
+        assertTrue(next.charging)
+        assertFalse(next.embedMetadata)
+        assertEquals("none", next.subfolderMode)
+        assertEquals("id", next.filenameTemplate)
+    }
+
+    @Test fun loweredPlaylistLimitDoesNotDiscardTheLastSelections() = runBlocking {
+        val selected = (1..30).map { "https://www.youtube.com/watch?v=abcdefgh" + it.toString().padStart(3, '0') }
+        val result = queue.enqueuePlaylistForResult(selected, cap = 25)
+        assertEquals(SaveOutcome.NEEDS_ACTION, result.outcome)
+        assertTrue(result.message.contains("25"))
+        assertTrue(dao.incomplete().isEmpty())
+    }
+
     @Test fun folderRecoveryKeepsTheJobAndItsOriginalOptions() = runBlocking {
         val original = DownloadOptions(720, "content://test/tree/old", "Old folder", unmetered = true,
             charging = true, maxSizeMb = 250, itemIndex = 3, photoMode = "both", slideSeconds = 6, slideMusic = false)

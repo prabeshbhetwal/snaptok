@@ -20,14 +20,17 @@ class FeatureOptionsTest {
         assertEquals("light",restored.theme); assertTrue(restored.grid); assertTrue(restored.reduceMotion)
         assertTrue(restored.options.unmetered); assertTrue(restored.options.charging); assertEquals(250,restored.options.maxSizeMb)
     }
-    @Test fun onlyANewInstallStartsWithTheBestQualityContainer() {
+    @Test fun freshInstallUsesCompatibleMp4AndGridAndDoesNotChangeEarlierChoices() {
         val context = ApplicationProvider.getApplicationContext<Application>()
         val stored = context.getSharedPreferences("download-settings", 0)
         fun container() = DownloadPreferences(context).snapshot().options.container
         try {
             stored.edit().clear().commit()
+            assertEquals("mp4", container())
+            assertTrue(DownloadPreferences(context).snapshot().grid)
+            stored.edit().putString("container", "auto").putBoolean("grid", false).commit()
             assertEquals("auto", container())
-            assertEquals("The choice must not change once the app has been used", "auto", container())
+            assertFalse(DownloadPreferences(context).snapshot().grid)
 
             // Settings of an earlier version, from before a container could be chosen.
             stored.edit().clear().putInt("quality", 1080).commit()

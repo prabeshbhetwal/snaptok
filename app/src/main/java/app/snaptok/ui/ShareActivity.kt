@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewModelScope
 import app.snaptok.SnapTokApplication
 import app.snaptok.core.VideoLink
@@ -55,6 +56,7 @@ import app.snaptok.data.storedKey
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** One shared link waiting on this screen. */
@@ -77,8 +79,19 @@ internal class PendingShare(val text: String, val link: String?, val sheet: Bool
 internal class PendingShares : ViewModel() {
     // Newest last. The last entry is on screen; older ones wait until saved or dismissed.
     val entries = mutableStateListOf<PendingShare>()
-    /** The screen showing the entries now. */
-    var screen: ShareActivity? = null
+    var initialized = false
+
+    fun answer(entry: PendingShare, result: SaveResult) {
+        entry.submitting = false
+        entry.reading = false
+        val index = entries.indexOf(entry)
+        when {
+            result.outcome == SaveOutcome.NEEDS_ACTION && !entry.sheet && index >= 0 ->
+                entries[index] = PendingShare(entry.text, entry.link, sheet = true)
+            result.failed -> entry.error = result.message
+            else -> entries.remove(entry)
+        }
+    }
 
     /** The screen is gone for good. Playlist reads stop; a single link handed over is still queued. */
     override fun onCleared() = entries.forEach { if (it.reading) it.job?.cancel() }
@@ -93,11 +106,13 @@ class ShareActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        shares.screen = this
-        when {
-            pending.isNotEmpty() -> Unit
-            savedInstanceState?.containsKey(STATE_TEXTS) == true -> restore(savedInstanceState)
-            else -> accept(intent)
+        if (!shares.initialized) {
+            shares.initialized = true
+            if (savedInstanceState?.containsKey(STATE_TEXTS) == true) restore(savedInstanceState) else accept(intent)
+        }
+        lifecycleScope.launch {
+            snapshotFlow { pending.isEmpty() }.first { it }
+            finish()
         }
 
         setContent {
@@ -135,11 +150,6 @@ class ShareActivity : ComponentActivity() {
         outState.putStringArrayList(STATE_ERRORS, ArrayList(pending.map { it.error.orEmpty() }))
     }
 
-    override fun onDestroy() {
-        if (shares.screen === this) shares.screen = null
-        super.onDestroy()
-    }
-
     /** Puts the entries back without submitting any of them again. */
     private fun restore(state: Bundle) {
         val texts = state.getStringArrayList(STATE_TEXTS).orEmpty()
@@ -169,10 +179,12 @@ class ShareActivity : ComponentActivity() {
         val shares = shares
         val dao = container.dao
         val queue = container.queue
+        val app = applicationContext
         shares.viewModelScope.launch {
             val job = entry.requestKey?.let { dao.findRequest(dao.storedKey(it)) }
             if (job != null && (job.status in RUNNING || job.status == JobStatus.SAVED && queue.filesAvailable(job))) {
-                shares.screen?.saved(entry, "Already in your Library")
+                shares.entries.remove(entry)
+                Toast.makeText(app, "Already in your Library", Toast.LENGTH_SHORT).show()
             } else {
                 entry.submitting = false
                 entry.unconfirmed = true
@@ -243,40 +255,15 @@ class ShareActivity : ComponentActivity() {
         val app = applicationContext
         entry.job = container.scope.launch(Dispatchers.Main.immediate, CoroutineStart.UNDISPATCHED) {
             val result = save()
-            entry.submitting = false
-            entry.reading = false
-            // The screen may have been recreated since, so the one showing the entry now gets the answer.
-            val screen = shares.screen
-            if (screen != null) screen.answer(entry, result)
-            else if (!result.failed) Toast.makeText(app, result.message, Toast.LENGTH_SHORT).show()
+            shares.answer(entry, result)
+            if (!result.failed) Toast.makeText(app, result.message, Toast.LENGTH_SHORT).show()
         }
-    }
-
-    private fun answer(entry: PendingShare, result: SaveResult) {
-        val index = pending.indexOf(entry)
-        when {
-            result.outcome == SaveOutcome.NEEDS_ACTION && !entry.sheet && index >= 0 ->
-                pending[index] = PendingShare(entry.text, entry.link, sheet = true)
-            result.failed -> entry.error = result.message
-            else -> saved(entry, result.message)
-        }
-    }
-
-    private fun saved(entry: PendingShare, message: String) {
-        Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
-        done(entry)
     }
 
     /** Back, Cancel and a tap outside. A playlist read stops; a single link handed over is still saved. */
     private fun dismiss(entry: PendingShare) {
-        entry.job?.cancel()
-        done(entry)
-    }
-
-    /** Closes the screen only when nothing else is waiting on it. */
-    private fun done(entry: PendingShare) {
-        if (entry !in pending) return
-        if (pending.size > 1) pending.remove(entry) else finish()
+        if (entry.reading) entry.job?.cancel()
+        if (pending.remove(entry) && pending.isEmpty()) finish()
     }
 
     @Composable
@@ -467,11 +454,12 @@ class ShareActivity : ComponentActivity() {
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            listOf(0, 1080, 720, 480).forEach { h ->
+                            VideoQuality.defaults.forEach { h ->
                                 FilterChip(
                                     selected = quality == h,
                                     onClick = { quality = h },
-                                    label = { Text(VideoQuality.label(h)) },
+                                    enabled = !entry.submitting,
+                                    label = { Text(if (h == 2160) "4K (2160p)" else VideoQuality.label(h)) },
                                     modifier = Modifier.semantics {
                                         role = Role.RadioButton
                                         stateDescription = if (quality == h) "Selected" else "Not selected"

@@ -47,6 +47,40 @@ class StorageValidationTest {
         }
     }
 
+    @Test fun safDisplayLabelNeverDuplicatesSubfolderAcrossRepeatRepairs() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val storage = FolderStorage(app)
+
+        // Synthetic/non-externalstorage provider fallback strips an already-appended subfolder.
+        assertEquals(
+            "Folder · Videos/YouTube",
+            storage.displayDestinationLabel("content://review/tree/videos", "Folder · Videos", "YouTube", "YouTube"),
+        )
+        assertEquals(
+            "Folder · Videos/YouTube",
+            storage.displayDestinationLabel("content://review/tree/videos", "Folder · Videos/YouTube", "YouTube", "YouTube"),
+        )
+        assertEquals(
+            "Folder · Videos/YouTube",
+            storage.displayDestinationLabel("content://review/tree/videos", "Folder · Videos/YouTube/YouTube", "YouTube", "YouTube"),
+        )
+        // Creator subfolder change replaces the prior subfolder rather than nesting both.
+        assertEquals(
+            "Folder · Videos/NewCreator",
+            storage.displayDestinationLabel("content://review/tree/videos", "Folder · Videos/OldCreator", "NewCreator", "OldCreator"),
+        )
+        // Real externalstorage tree URI whose own folder ends with YouTube preserves its base path without duplicating on repeat.
+        val treeEndingInYouTube = "content://com.android.externalstorage.documents/tree/primary%3AMovies%2FYouTube"
+        assertEquals(
+            "Folder · Movies/YouTube/YouTube",
+            storage.displayDestinationLabel(treeEndingInYouTube, "Folder · Movies/YouTube", "YouTube", "YouTube"),
+        )
+        assertEquals(
+            "Folder · Movies/YouTube/YouTube",
+            storage.displayDestinationLabel(treeEndingInYouTube, "Folder · Movies/YouTube/YouTube", "YouTube", "YouTube"),
+        )
+    }
+
     @Test fun fallbackMimeTypeMatchesContainerAndAudioFormat() {
         val mkv = DownloadJob(
             id = "mkv",

@@ -8,6 +8,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -16,18 +17,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -36,13 +34,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -50,15 +48,14 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.snaptok.core.matchesLibrarySearch
 import app.snaptok.core.videoPlatform
 import app.snaptok.data.*
 import kotlinx.coroutines.Dispatchers
@@ -93,6 +90,7 @@ fun LibraryScreen(
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+    val focusManager = LocalFocusManager.current
     var search by rememberSaveable { mutableStateOf("") }
     var filtersVisible by rememberSaveable { mutableStateOf(false) }
     var filter by rememberSaveable { mutableStateOf("All") }
@@ -104,7 +102,6 @@ fun LibraryScreen(
     var selectionMode by rememberSaveable { mutableStateOf(false) }
     var selectedIds by rememberSaveable(stateSaver = stringSetSaver) { mutableStateOf(emptySet<String>()) }
     var inspectorId by rememberSaveable { mutableStateOf<String?>(null) }
-    var metadataTick by remember { mutableIntStateOf(0) }
     val gridState = rememberLazyGridState()
     var collectionsMenu by remember(focusedDownloadId) { mutableStateOf(false) }
     var sortMenu by remember(focusedDownloadId) { mutableStateOf(false) }
@@ -128,32 +125,24 @@ fun LibraryScreen(
         selectedIds = emptySet()
     }
 
-    val active = jobs.filter(::activeDownload)
-    val needsAttention = jobs.filter {
-        it.status == JobStatus.FAILED || (it.status == JobStatus.CANCELLED && it.outputs().isNotEmpty())
+    val active = remember(jobs) { jobs.filter(::activeDownload) }
+    val needsAttention = remember(jobs) {
+        jobs.filter { it.status == JobStatus.FAILED || (it.status == JobStatus.CANCELLED && it.outputs().isNotEmpty()) }
     }
-    val filtered = remember(jobs, collection, search, filter, mediaTypeFilter, platformFilter, sort, metadataTick) {
-        jobs.filter { job ->
-            (collection.isEmpty() || job.collection == collection) &&
-                matchesLibrarySearch("${job.title} ${job.creator} ${job.caption} ${job.collection}", job.url, search) &&
-                when (filter) {
-                    "Saved" -> job.status == JobStatus.SAVED
-                    "Favourites" -> job.favourite
-                    else -> true
-                } &&
-                (mediaTypeFilter == "All" || jobMediaType(job) == mediaTypeFilter) &&
-                (platformFilter == "All" || platformDisplayName(videoPlatform(job.url)) == platformFilter)
-        }.let { list ->
-            when (sort) {
-                "Oldest" -> list.sortedBy { it.createdAt }
-                "Title" -> list.sortedBy { it.title.lowercase() }
-                "Creator" -> list.sortedWith(compareBy<DownloadJob> { it.creator.isBlank() }.thenBy { it.creator.lowercase() }.thenByDescending { it.createdAt })
-                "Largest file" -> list.sortedByDescending { it.mediaUri?.let(SavedMediaCache::peek)?.bytes ?: -1L }
-                "Longest" -> list.sortedByDescending { it.mediaUri?.let(SavedMediaCache::peek)?.durationMs ?: -1L }
-                else -> list
-            }
-        }
+    val query = LibraryQuery(collection, search, filter, mediaTypeFilter, platformFilter, sort)
+    val sortUris = remember(jobs, query.needsFiles) {
+        if (query.needsFiles) jobs.mapNotNull { it.mediaUri }.distinct() else emptyList()
     }
+    val metadata by produceState<Map<String, MediaStats>?>(null, sortUris, sort) {
+        value = null
+        if (sortUris.isNotEmpty()) value = model.sortMetadata(sortUris, sort == "Longest")
+    }
+    var matches by remember(query, jobs) { mutableStateOf<List<DownloadJob>?>(if (query.isDefault) jobs else null) }
+    LaunchedEffect(query, jobs, metadata) {
+        val stats = metadata.orEmpty()
+        if (!query.isDefault) matches = withContext(Dispatchers.Default) { query.apply(jobs, stats) }
+    }
+    val filtered = matches.orEmpty()
 
     // Bulk actions only ever reach items that are both selected and shown in the current list.
     val shownJobs = when (queueView) {
@@ -163,7 +152,8 @@ fun LibraryScreen(
     }
     val selectedJobs = remember(shownJobs, selectedIds) { shownJobs.filter { it.id in selectedIds } }
 
-    LaunchedEffect(shownJobs) {
+    LaunchedEffect(shownJobs, matches != null) {
+        if (queueView == null && matches == null) return@LaunchedEffect
         if (selectedIds.isNotEmpty()) {
             val pruned = selectedJobs.mapTo(HashSet()) { it.id }
             if (pruned.size != selectedIds.size) selectedIds = pruned
@@ -192,24 +182,6 @@ fun LibraryScreen(
     fun closeDeletePrompt() {
         deletePrompt = false
         model.deleteRequest = null
-    }
-
-    // Warm cached file sizes & durations on demand when sorting by Largest file or Longest.
-    LaunchedEffect(sort, jobs) {
-        if (sort == "Largest file" || sort == "Longest") {
-            val savedUris = jobs.asSequence()
-                .filter { it.status == JobStatus.SAVED && !it.mediaUri.isNullOrBlank() }
-                .mapNotNull { it.mediaUri }
-                .distinct()
-                .toList()
-            var loadedAny = false
-            for (uri in savedUris) {
-                if (SavedMediaCache.peek(uri) == null) {
-                    if (SavedMediaCache.getOrLoad(context, uri) != null) loadedAny = true
-                }
-            }
-            if (loadedAny) metadataTick++
-        }
     }
 
     LaunchedEffect(model) {
@@ -247,13 +219,13 @@ fun LibraryScreen(
             .sortedBy { it.key.lowercase() }
             .map { it.key to it.value }
     }
-    val availablePlatforms = remember(jobs) {
-        jobs.asSequence()
+    val availablePlatforms by produceState(emptyList<String>(), jobs, filtersVisible) {
+        if (filtersVisible) value = withContext(Dispatchers.Default) { jobs.asSequence()
             .filterNot { it.requestKey.startsWith("import:") || it.url == "snaptok:import" }
             .map { platformDisplayName(videoPlatform(it.url)) }
             .distinct()
             .sorted()
-            .toList()
+            .toList() }
     }
 
     @Composable
@@ -282,7 +254,7 @@ fun LibraryScreen(
                 DownloadRecoveryAction.DELETE_PARTIAL -> askToDelete(listOf(job), bulk = false)
             }
         }
-        if (cardSettings.grid && !isDetail) {
+        if (cardSettings.grid && job.status == JobStatus.SAVED && !isDetail) {
             MediaFirstGridCard(
                 job = job,
                 settings = cardSettings,
@@ -290,6 +262,7 @@ fun LibraryScreen(
                 selectionMode = selectionMode,
                 selected = isSelected,
                 highlighted = highlighted,
+                opensInspector = onSelectCard != null,
                 onTap = {
                     when {
                         selectionMode -> toggleSelection(job.id)
@@ -304,12 +277,7 @@ fun LibraryScreen(
                 remove = { removeId = job.id },
                 delete = { askToDelete(listOf(job), bulk = false) },
                 edit = { editId = job.id },
-                retry = { model.retry(job.id) },
-                cancel = { model.cancel(job.id) },
-                retryCurrent = { model.retryInCurrentFolder(job) },
-                defaultsDiffer = currentDefaultsDiffer(job, model.optionsForUrl(job.url)),
                 showDownload = { showDownload(job.id) },
-                recover = recover,
             )
         } else {
             LibraryCard(
@@ -451,7 +419,14 @@ fun LibraryScreen(
             },
         )
     }
-    jobs.firstOrNull { it.id == editId }?.let { job -> ExportDialog(job, { editId = null }) { start, end, audio -> model.exportMedia(job, start, end, audio); editId = null } }
+    jobs.firstOrNull { it.id == editId && it.status == JobStatus.SAVED && it.mediaUri != null }?.let { job ->
+        key(job.id, job.mediaUri) {
+            LibraryExportDialog(job, { editId = null }) { startMs, endMs, audio ->
+                model.exportMedia(job, startMs = startMs, endMs = endMs, audio = audio)
+                editId = null
+            }
+        }
+    }
     jobs.firstOrNull { it.id == adjustLimitId }?.let { job ->
         RetrySizeDialog(job, { adjustLimitId = null }) { maxSizeMb ->
             adjustLimitId = null
@@ -541,11 +516,9 @@ fun LibraryScreen(
         return
     }
 
-    val hasActiveFilters = search.isNotBlank() ||
-        filter != "All" ||
-        mediaTypeFilter != "All" ||
-        platformFilter != "All" ||
-        collection.isNotEmpty()
+    val hasFilterOptions = filter != "All" || mediaTypeFilter != "All" ||
+        platformFilter != "All" || collection.isNotEmpty()
+    val hasActiveFilters = search.isNotBlank() || hasFilterOptions
 
     fun clearAllFilters() {
         search = ""
@@ -582,16 +555,16 @@ fun LibraryScreen(
         }
     }
 
-    val compactLargeFont = layout.widthClass == WindowWidthClass.Compact && LocalDensity.current.fontScale >= 1.5f
-    val gridColumns = if (settings.grid && !compactLargeFont) {
-        if (layout.widthClass == WindowWidthClass.Compact) GridCells.Fixed(2)
-        else GridCells.Adaptive(SnapTokLayout.GridMinTileWidth)
-    } else {
-        GridCells.Fixed(1)
+    val largeText = LocalDensity.current.fontScale >= 1.5f
+    val gridColumns = when {
+        !settings.grid -> GridCells.Fixed(1)
+        layout.widthClass == WindowWidthClass.Compact ->
+            GridCells.Fixed(if (largeText || layout.widthDp < 340.dp) 1 else 2)
+        else -> GridCells.Adaptive(SnapTokLayout.GridMinTileWidth * (if (largeText) 1.5f else 1f))
     }
 
     val listBottomPadding = when {
-        selectionMode -> 88.dp
+        selectionMode -> 128.dp
         layout.useRail -> SnapTokLayout.BottomClearance
         else -> SnapTokLayout.PagePadding
     }
@@ -613,57 +586,106 @@ fun LibraryScreen(
                 verticalArrangement = Arrangement.spacedBy(if (settings.grid) 12.dp else SnapTokLayout.GroupGap),
             ) {
                 item(key = "lib-heading", span = { GridItemSpan(maxLineSpan) }) {
-                    if (selectionMode) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(Modifier.weight(1f)) {
-                                PageHeading(
-                                    title = "${selectedJobs.size} selected",
-                                    description = "Tap items to toggle selection",
-                                )
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(onClick = {
-                                    val allFilteredIds = filtered.mapTo(HashSet()) { it.id }
-                                    selectedIds = if (selectedIds.containsAll(allFilteredIds) && allFilteredIds.isNotEmpty()) {
-                                        emptySet()
-                                    } else {
-                                        allFilteredIds
-                                    }
-                                }) {
-                                    Text(if (filtered.isNotEmpty() && filtered.all { it.id in selectedIds }) "Clear all" else "Select all")
-                                }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            if (selectionMode) "Select items" else "Library",
+                            modifier = Modifier.align(Alignment.CenterVertically).semantics { heading() },
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                        if (selectionMode) {
+                            FlowRow(Modifier.align(Alignment.CenterVertically)) {
+                                val allSelected = filtered.isNotEmpty() && filtered.all { it.id in selectedIds }
+                                TextButton(
+                                    onClick = { selectedIds = if (allSelected) emptySet() else filtered.mapTo(HashSet()) { it.id } },
+                                    enabled = filtered.isNotEmpty(),
+                                ) { Text(if (allSelected) "Clear all" else "Select all") }
                                 TextButton(onClick = ::exitSelection) { Text("Done") }
                             }
-                        }
-                    } else {
-                        val savedCount = jobs.count { it.status == JobStatus.SAVED }
-                        val favCount = jobs.count { it.favourite }
-                        val desc = if (hasActiveFilters) {
-                            "${filtered.size} shown · $savedCount saved · $favCount favourites"
                         } else {
-                            "$savedCount saved · $favCount favourites"
-                        }
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Box(Modifier.weight(1f)) {
-                                PageHeading(title = "Library", description = desc)
-                            }
-                            if (filtered.isNotEmpty()) {
-                                IconButton(onClick = { selectionMode = true }) {
-                                    Icon(SnapIcons.SelectAll, "Select items", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            FlowRow(Modifier.align(Alignment.CenterVertically)) {
+                                val activeOptions = hasFilterOptions || sort != "Newest"
+                                TextButton(
+                                    onClick = {
+                                        focusManager.clearFocus()
+                                        filtersVisible = !filtersVisible
+                                    },
+                                    colors = if (filtersVisible || activeOptions) {
+                                        ButtonDefaults.textButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                                        )
+                                    } else ButtonDefaults.textButtonColors(),
+                                    modifier = Modifier.align(Alignment.CenterVertically).semantics {
+                                        stateDescription = when {
+                                            filtersVisible -> "Expanded"
+                                            activeOptions -> "Collapsed, options applied"
+                                            else -> "Collapsed"
+                                        }
+                                    },
+                                ) {
+                                    Icon(SnapIcons.Tune, if (filtersVisible) "Hide library filters" else "Show library filters", Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Filter & sort")
+                                }
+                                IconButton(
+                                    onClick = { model.changeSettings { it.copy(grid = !it.grid) } },
+                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                ) {
+                                    TitaniumBlurIconSwap(
+                                        showAlternate = settings.grid,
+                                        reduceMotion = settings.reduceMotion,
+                                        primary = { Icon(SnapIcons.GridView, "Use grid view") },
+                                        alternate = { Icon(SnapIcons.ViewList, "Use list view") },
+                                    )
+                                }
+                                if (filtered.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { selectionMode = true },
+                                        modifier = Modifier.align(Alignment.CenterVertically),
+                                    ) {
+                                        Icon(SnapIcons.SelectAll, "Select items")
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
+                if (!selectionMode) {
+                    item(key = "lib-search", span = { GridItemSpan(maxLineSpan) }) {
+                        OutlinedTextField(
+                            search,
+                            { search = it },
+                            Modifier.fillMaxWidth(),
+                            label = { Text("Search downloads") },
+                            leadingIcon = { Icon(SnapIcons.Search, null) },
+                            trailingIcon = {
+                                if (search.isNotEmpty()) IconButton(onClick = { search = "" }) { Icon(SnapIcons.Close, "Clear search") }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                    }
+                }
+
+                if (!selectionMode && !filtersVisible && (hasFilterOptions || sort != "Newest")) {
+                    item(key = "lib-filter-summary", span = { GridItemSpan(maxLineSpan) }) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            val summary = (query.filters + sort).joinToString(" · ")
+                            Text("${filtered.size} shown · $summary", Modifier.weight(1f), maxLines = 2,
+                                overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { clearAllFilters(); sort = "Newest" }) { Text("Clear filters") }
+                        }
+                    }
+                }
+                if (matches == null || (sortUris.isNotEmpty() && metadata == null)) {
+                    item(key = "lib-sorting", span = { GridItemSpan(maxLineSpan) }) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                }
                 if (!selectionMode && (active.isNotEmpty() || needsAttention.isNotEmpty())) {
                     item(key = "lib-queue-pills", span = { GridItemSpan(maxLineSpan) }) {
                         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
@@ -689,22 +711,7 @@ fun LibraryScreen(
                     }
                 }
 
-                if (!selectionMode) {
-                    item(key = "lib-search", span = { GridItemSpan(maxLineSpan) }) {
-                        OutlinedTextField(
-                            search,
-                            { search = it },
-                            Modifier.fillMaxWidth(),
-                            label = { Text("Search downloads") },
-                            leadingIcon = { Icon(SnapIcons.Search, null) },
-                            trailingIcon = {
-                                if (search.isNotEmpty()) IconButton(onClick = { search = "" }) { Icon(SnapIcons.Close, "Clear search") }
-                            },
-                            singleLine = true,
-                            shape = RoundedCornerShape(18.dp),
-                        )
-                    }
-
+                if (!selectionMode && filtersVisible) {
                     item(key = "lib-controls", span = { GridItemSpan(maxLineSpan) }) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -717,7 +724,7 @@ fun LibraryScreen(
                                             stateDescription = if (collectionsMenu) "Expanded" else "Collapsed"
                                         },
                                     ) {
-                                        Text(collectionLabel)
+                                        Text(collectionLabel, Modifier.weight(1f, fill = false), maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         Icon(SnapIcons.ArrowDropDown, null)
                                     }
                                     DropdownMenu(collectionsMenu, { collectionsMenu = false }) {
@@ -748,7 +755,7 @@ fun LibraryScreen(
                                             stateDescription = if (sortMenu) "Expanded" else "Collapsed"
                                         },
                                     ) {
-                                        Text(sort)
+                                        Text("Sort · $sort", Modifier.weight(1f, fill = false))
                                         Icon(SnapIcons.ArrowDropDown, null)
                                     }
                                     DropdownMenu(sortMenu, { sortMenu = false }) {
@@ -757,39 +764,15 @@ fun LibraryScreen(
                                         }
                                     }
                                 }
-                                IconButton(
-                                    onClick = { filtersVisible = !filtersVisible },
-                                    modifier = Modifier.semantics { stateDescription = if (filtersVisible) "Expanded" else "Collapsed" },
-                                ) {
-                                    Icon(
-                                        SnapIcons.Tune,
-                                        if (filtersVisible) "Hide library filters" else "Show library filters",
-                                        tint = if (filter != "All" || mediaTypeFilter != "All" || platformFilter != "All") {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                    )
-                                }
-                                IconButton(onClick = { model.changeSettings { it.copy(grid = !it.grid) } }) {
-                                    TitaniumBlurIconSwap(
-                                        showAlternate = settings.grid,
-                                        reduceMotion = settings.reduceMotion,
-                                        primary = { Icon(SnapIcons.GridView, "Use grid view") },
-                                        alternate = { Icon(SnapIcons.ViewList, "Use list view") },
-                                    )
-                                }
                             }
-                            if (filtersVisible) {
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
-                                    listOf("All", "Saved", "Favourites").forEach { value ->
-                                        FilterChip(selected = filter == value, onClick = { filter = value }, label = { Text(value) })
-                                    }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
+                                listOf("All", "Saved", "Favourites").forEach { value ->
+                                    FilterChip(selected = filter == value, onClick = { filter = value }, label = { Text(value) })
                                 }
                             }
                             if (jobs.isNotEmpty()) {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
-                                    items(listOf("Video", "Photos", "Audio")) { type ->
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
+                                    listOf("Video", "Photos", "Audio").forEach { type ->
                                         val selected = mediaTypeFilter == type
                                         FilterChip(
                                             selected = selected,
@@ -797,24 +780,22 @@ fun LibraryScreen(
                                             label = { Text(type) },
                                         )
                                     }
-                                    items(availablePlatforms) { platform ->
-                                        val selected = platformFilter == platform
-                                        FilterChip(
-                                            selected = selected,
-                                            onClick = { platformFilter = if (selected) "All" else platform },
-                                            label = { Text(platform) },
-                                        )
-                                    }
-                                    if (hasActiveFilters) {
-                                        item("clear-filters-chip") {
-                                            AssistChip(
-                                                onClick = ::clearAllFilters,
-                                                label = { Text("Clear filters") },
-                                                leadingIcon = { Icon(SnapIcons.Close, null, Modifier.size(16.dp)) },
+                                }
+                                if (availablePlatforms.isNotEmpty()) {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
+                                        availablePlatforms.forEach { platform ->
+                                            val selected = platformFilter == platform
+                                            FilterChip(
+                                                selected = selected,
+                                                onClick = { platformFilter = if (selected) "All" else platform },
+                                                label = { Text(platform) },
                                             )
                                         }
                                     }
                                 }
+                            }
+                            if (hasActiveFilters) {
+                                TextButton(onClick = ::clearAllFilters) { Text("Clear filters") }
                             }
                         }
                     }
@@ -846,7 +827,7 @@ fun LibraryScreen(
                     }
                 }
 
-                if (filtered.isEmpty()) {
+                if (matches != null && filtered.isEmpty()) {
                     item(key = "lib-empty", span = { GridItemSpan(maxLineSpan) }) {
                         Column(
                             Modifier.fillMaxWidth().padding(vertical = 44.dp),
@@ -867,7 +848,7 @@ fun LibraryScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            if (jobs.isNotEmpty() && hasActiveFilters) {
+                            if (jobs.isNotEmpty() && hasActiveFilters && !filtersVisible) {
                                 FilledTonalButton(
                                     onClick = ::clearAllFilters,
                                     shape = RoundedCornerShape(14.dp),
@@ -880,13 +861,14 @@ fun LibraryScreen(
                     }
                 }
 
-                itemsIndexed(filtered, key = { _, job -> job.id }) { index, job ->
+                items(filtered, key = { it.id }, span = { job ->
+                    // Keep the chosen sort order even when a recovery row follows an unpaired tile.
+                    GridItemSpan(if (job.status == JobStatus.SAVED) 1 else maxLineSpan)
+                }) { job ->
                     JobCard(
                         job = job,
                         cardSettings = settings,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .titaniumStaggerEnter(index, settings.reduceMotion),
+                        modifier = Modifier.fillMaxWidth(),
                         highlighted = useTwoPane && activeInspectorJob?.id == job.id,
                         onSelectCard = if (useTwoPane) ({
                             inspectorId = job.id
@@ -898,7 +880,9 @@ fun LibraryScreen(
 
             if (selectionMode) {
                 val allFavourited = selectedJobs.isNotEmpty() && selectedJobs.all { it.favourite }
-                val shareable = selectedJobs.filter { it.status == JobStatus.SAVED && it.outputs().isNotEmpty() }
+                val shareable = remember(selectedJobs) {
+                    selectedJobs.filter { it.status == JobStatus.SAVED }.flatMap { it.outputs() }.filterNot { it.unfinished }
+                }
                 BulkSelectionBar(
                     count = selectedJobs.size,
                     allFavourited = allFavourited,
@@ -906,10 +890,7 @@ fun LibraryScreen(
                     canDelete = selectedJobs.any { it.canDelete() },
                     reduceMotion = settings.reduceMotion,
                     onCollection = { bulkCollectionDialog = true },
-                    onShare = {
-                        shareSavedMultiple(context, shareable)
-                        exitSelection()
-                    },
+                    onShare = rememberFileShare(shareable, ::exitSelection),
                     onFavourite = {
                         model.setFavouriteBulk(selectedJobs.map { it.id }, !allFavourited)
                         exitSelection()
@@ -1013,6 +994,7 @@ private fun CaptionDetailsCard(current: DownloadJob) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BulkSelectionBar(
     count: Int,
@@ -1037,13 +1019,17 @@ private fun BulkSelectionBar(
         color = semantics.capsule,
         shadowElevation = 6.dp,
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.Center,
         ) {
-            Text("$count selected", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "$count selected",
+                modifier = Modifier.align(Alignment.CenterVertically).padding(horizontal = 8.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.labelLarge,
+            )
+            Row(Modifier.align(Alignment.CenterVertically)) {
                 IconButton(onClick = onCollection, enabled = enabled, modifier = Modifier.titaniumPressScale(enabled = enabled, reduceMotion = reduceMotion)) {
                     Icon(SnapIcons.Collections, "Move selected to collection")
                 }
@@ -1065,6 +1051,9 @@ private fun BulkSelectionBar(
     }
 }
 
+private val libraryWhitespace = Regex("[\\s\\p{Z}]+")
+private val DownloadJob.libraryTitle get() = title.replace(libraryWhitespace, " ").trim().ifBlank { "Untitled download" }
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MediaFirstGridCard(
@@ -1074,6 +1063,7 @@ private fun MediaFirstGridCard(
     selectionMode: Boolean,
     selected: Boolean,
     highlighted: Boolean,
+    opensInspector: Boolean,
     onTap: () -> Unit,
     onLongPress: () -> Unit,
     favourite: () -> Unit,
@@ -1081,58 +1071,65 @@ private fun MediaFirstGridCard(
     remove: () -> Unit,
     delete: () -> Unit,
     edit: () -> Unit,
-    retry: () -> Unit,
-    cancel: () -> Unit,
-    retryCurrent: () -> Unit,
-    defaultsDiffer: Boolean,
     showDownload: () -> Unit,
-    recover: (DownloadRecoveryAction) -> Unit,
 ) {
     val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
     val semantics = LocalSnapTokSemanticColors.current
     val outputs = remember(job.outputsJson, job.mediaUri) { job.outputs() }
     val album = remember(outputs) { AlbumMedia(outputs) }
-    val saved = job.status == JobStatus.SAVED
-    val ended = job.status == JobStatus.FAILED || job.status == JobStatus.CANCELLED
-    val active = activeDownload(job)
-    val partial = ended && outputs.isNotEmpty()
+    val shareAlbum = album.pages.size > 1
+    val shareFiles = rememberFileShare(outputs)
     val imported = job.requestKey.startsWith("import:") || job.url == "snaptok:import"
-    val canRetry = canRetryDownload(job)
-    val recovery = downloadRecovery(job, outputs.isNotEmpty())
     val openOriginal: (() -> Unit)? = openableOriginalUrl(job.url)?.takeUnless { imported }?.let { url ->
         { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }; Unit }
     }
-    val recoveryAction = recovery.action?.takeIf { it != DownloadRecoveryAction.OPEN_ORIGINAL || openOriginal != null }
-    val mediaState = rememberSavedMedia(if (saved) job.mediaUri else null)
-    val media = mediaState.second
+    val media = rememberSavedMedia(job.mediaUri).second
+    val title = job.libraryTitle
+    val creator = job.creator.replace(libraryWhitespace, " ").trim()
+    val badge = when {
+        album.isAlbum -> album.countLabel
+        job.mediaUri == null -> "Files only"
+        media?.photo == true -> "Photo"
+        job.audioOnly -> "Audio"
+        else -> "Video"
+    }
+    val duration = media?.durationMs?.takeIf { it > 0L && !album.isAlbum }
+    val durationLabel = duration?.let { if (it < 1_000L) formatTrimTime(it) else formatDurationClock(it / 1_000L) }
+    val label = if (durationLabel != null) "$badge · $durationLabel" else badge
+    val darkBadge = Color(0xFF141418)
+    val shape = RoundedCornerShape(20.dp)
     var menu by remember { mutableStateOf(false) }
-
-    val borderWidth = if (selected || highlighted) 2.dp else SnapTokLayout.CardBorder
-    val borderColor = if (selected || highlighted) MaterialTheme.colorScheme.primary else semantics.hairline
 
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(20.dp))
-            .border(borderWidth, borderColor, RoundedCornerShape(20.dp))
+            .clip(shape)
+            .border(
+                if (selected || highlighted) 2.dp else SnapTokLayout.CardBorder,
+                if (selected || highlighted) colors.primary else semantics.hairline,
+                shape,
+            )
+            .semantics { if (selectionMode) this.selected = selected }
             .combinedClickable(
                 onClick = onTap,
                 onLongClick = onLongPress,
+                onLongClickLabel = "Select item",
+                role = Role.Button,
                 onClickLabel = when {
-                    selectionMode -> if (selected) "Deselect ${job.title}" else "Select ${job.title}"
-                    saved && job.mediaUri != null -> "${if (album.isAlbum) album.openLabel else "Play"} ${job.title}"
-                    else -> "View ${job.title}"
+                    selectionMode -> if (selected) "Deselect $title" else "Select $title"
+                    opensInspector || job.mediaUri == null -> "View details for $title"
+                    else -> "${if (album.isAlbum) album.openLabel else "Play"} $title"
                 },
             ),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = shape,
+        color = if (selected) colors.surfaceContainerHighest else colors.surfaceContainer,
     ) {
         Column {
-            // Full-bleed 4:5 media thumbnail with scrim overlays
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(0.84f)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                    .aspectRatio(if (LocalDensity.current.fontScale >= 1.5f) 16f / 9f else 1f)
+                    .background(colors.surfaceContainerHigh),
                 contentAlignment = Alignment.Center,
             ) {
                 val thumb = media?.thumbnail
@@ -1147,205 +1144,137 @@ private fun MediaFirstGridCard(
                         },
                         null,
                         Modifier.size(36.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = colors.onSurfaceVariant,
                     )
                 }
 
-                // Top & bottom scrim gradients guarantee >= 7:1 contrast for badges over any image
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(44.dp)
-                        .align(Alignment.TopCenter)
-                        .background(Brush.verticalGradient(listOf(Color(0x99060608), Color.Transparent))),
-                )
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .align(Alignment.BottomCenter)
-                        .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xBA060608)))),
-                )
-
-                // Top-left platform badge
                 Surface(
-                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
-                    shape = RoundedCornerShape(999.dp),
-                    color = Color(0xB8060608),
+                    modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 8.dp, end = 48.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    color = darkBadge,
+                    contentColor = Color.White,
                 ) {
                     Text(
                         if (imported) "Imported" else platformDisplayName(videoPlatform(job.url)),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFF5F5F7),
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
 
-                // Top-right selection checkbox or favourite icon
+                Surface(
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    color = darkBadge,
+                    contentColor = Color.White,
+                ) {
+                    Text(
+                        label,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
+                }
+
                 if (selectionMode) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(8.dp)
-                            .size(26.dp)
-                            .clip(CircleShape)
-                            .background(if (selected) Color.White else Color(0x73060608)),
-                        contentAlignment = Alignment.Center,
+                    Surface(
+                        modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(32.dp),
+                        shape = CircleShape,
+                        color = if (selected) Color.White else darkBadge,
+                        contentColor = if (selected) darkBadge else Color.White,
+                        border = BorderStroke(1.dp, if (selected) darkBadge else Color.White),
                     ) {
-                        Icon(
-                            if (selected) SnapIcons.Check else SnapIcons.RadioUnchecked,
-                            if (selected) "Selected" else "Not selected",
-                            Modifier.size(16.dp),
-                            tint = if (selected) Color(0xFF060608) else Color.White,
-                        )
-                    }
-                } else if (saved) {
-                    IconButton(
-                        onClick = favourite,
-                        modifier = Modifier.align(Alignment.TopEnd).size(SnapTokLayout.TouchTarget),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .background(Color(0x8A060608)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            TitaniumBlurIconSwap(
-                                showAlternate = job.favourite,
-                                reduceMotion = settings.reduceMotion,
-                                primary = {
-                                    Icon(
-                                        SnapIcons.FavoriteBorder,
-                                        "Favourite · ${job.title}",
-                                        Modifier.size(16.dp),
-                                        tint = Color.White,
-                                    )
-                                },
-                                alternate = {
-                                    Icon(
-                                        SnapIcons.Favorite,
-                                        "Remove favourite · ${job.title}",
-                                        Modifier.size(16.dp),
-                                        tint = Color.White,
-                                    )
-                                },
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                if (selected) SnapIcons.Check else SnapIcons.RadioUnchecked,
+                                if (selected) "Selected" else "Not selected",
+                                Modifier.size(18.dp),
                             )
                         }
                     }
-                }
-
-                // Bottom-right duration / photo-count / audio / active status pill
-                val overlayBadge = when {
-                    !saved -> capsuleSubtitle(job)
-                    album.isAlbum -> album.countLabel
-                    media?.photo == true -> "Photo"
-                    job.audioOnly -> {
-                        val secs = (media?.durationMs ?: 0L) / 1000L
-                        if (secs > 0L) "Audio · ${formatDurationClock(secs)}" else "Audio"
-                    }
-                    media != null && media.durationMs > 0L -> formatDurationClock(media.durationMs / 1000L)
-                    else -> null
-                }
-                if (overlayBadge != null) {
-                    Surface(
-                        modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp),
-                        shape = RoundedCornerShape(8.dp),
-                        color = when {
-                            job.status == JobStatus.FAILED -> Color(0xE0B91C1C)
-                            !saved -> Color(0xD9111115)
-                            else -> Color(0xCC060608)
-                        },
+                } else {
+                    IconButton(
+                        onClick = favourite,
+                        modifier = Modifier.align(Alignment.TopEnd),
                     ) {
-                        Text(
-                            overlayBadge,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            maxLines = 1,
-                        )
+                        Surface(
+                            modifier = Modifier.size(32.dp),
+                            shape = CircleShape,
+                            color = darkBadge,
+                            contentColor = Color.White,
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                TitaniumBlurIconSwap(
+                                    showAlternate = job.favourite,
+                                    reduceMotion = settings.reduceMotion,
+                                    primary = { Icon(SnapIcons.FavoriteBorder, "Favourite · $title", Modifier.size(18.dp)) },
+                                    alternate = { Icon(SnapIcons.Favorite, "Remove favourite · $title", Modifier.size(18.dp)) },
+                                )
+                            }
+                        }
                     }
-                }
-
-                // Slim progress strip at bottom of thumbnail while active
-                if (active && job.status == JobStatus.DOWNLOADING && job.progress in 1..99) {
-                    LinearProgressIndicator(
-                        progress = { job.progress / 100f },
-                        modifier = Modifier.fillMaxWidth().height(3.dp).align(Alignment.BottomCenter),
-                        color = Color.White,
-                        trackColor = Color(0x44FFFFFF),
-                    )
                 }
             }
-
-            // Compact 2-line metadata footer + overflow actions
             Row(
-                modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        job.title,
+                        title,
                         style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
+                        minLines = 2,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val metaParts = buildList {
-                        if (job.creator.isNotBlank()) add(job.creator)
-                        if (job.collection.isNotBlank()) add(job.collection)
-                        else media?.bytes?.let { add(Formatter.formatFileSize(context, it)) }
+                    val meta = creator.ifBlank {
+                        job.collection.replace(libraryWhitespace, " ").trim().ifBlank {
+                            media?.bytes?.let { Formatter.formatFileSize(context, it) }.orEmpty()
+                        }
                     }
                     Text(
-                        metaParts.joinToString(" · ").ifBlank { if (saved && job.mediaUri != null) "Tap to open" else downloadStage(job) },
+                        meta,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (job.status == JobStatus.FAILED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = colors.onSurfaceVariant,
+                        minLines = 1,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (!selectionMode) {
                     Box {
-                        val actionLabel = if (album.isAlbum) album.actionsLabel else if (saved) "Video actions" else "Download actions"
-                        IconButton(onClick = { menu = true }, modifier = Modifier.size(SnapTokLayout.TouchTarget)) {
-                            Icon(SnapIcons.MoreVert, "$actionLabel · ${job.title}", Modifier.size(18.dp))
+                        val actionLabel = if (album.isAlbum) album.actionsLabel else "Video actions"
+                        IconButton(onClick = { menu = true }) {
+                            Icon(SnapIcons.MoreVert, "$actionLabel · $title")
                         }
                         JobOverflowMenu(
                             expanded = menu,
                             onDismiss = { menu = false },
                             job = job,
                             album = album.isAlbum,
-                            saved = saved,
-                            active = active,
-                            ended = ended,
-                            partial = partial,
-                            canRetry = canRetry,
-                            defaultsDiffer = defaultsDiffer,
+                            shareAlbum = shareAlbum,
+                            saved = true,
+                            active = false,
+                            ended = false,
+                            partial = false,
+                            canRetry = false,
+                            defaultsDiffer = false,
                             isDetail = false,
-                            showRecoveryButton = recoveryAction != null,
-                            recoveryAction = recoveryAction,
+                            showRecoveryButton = false,
+                            recoveryAction = null,
                             openOriginal = openOriginal,
                             showDownload = showDownload,
                             organise = organise,
-                            retry = retry,
-                            retryCurrent = retryCurrent,
-                            cancel = cancel,
-                            share = { shareSaved(context, job) },
+                            retry = {},
+                            retryCurrent = {},
+                            cancel = {},
+                            share = shareFiles,
                             edit = edit,
                             delete = delete,
                             remove = remove,
                             outputsNotEmpty = outputs.isNotEmpty(),
                         )
                     }
-                }
-            }
-            if (recoveryAction != null && !selectionMode) {
-                val buttonModifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
-                val padding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
-                if (recoveryAction == DownloadRecoveryAction.DELETE_PARTIAL) {
-                    OutlinedButton({ recover(recoveryAction) }, buttonModifier, shape = RoundedCornerShape(14.dp), contentPadding = padding) { Text(recoveryAction.label) }
-                } else {
-                    FilledTonalButton({ recover(recoveryAction) }, buttonModifier, shape = RoundedCornerShape(14.dp), contentPadding = padding) { Text(recoveryAction.label) }
                 }
             }
         }
@@ -1382,8 +1311,9 @@ private fun LibraryCard(
 ) {
     val context = LocalContext.current
     val semantics = LocalSnapTokSemanticColors.current
-    val outputs = job.outputs()
-    val album = AlbumMedia(outputs)
+    val outputs = remember(job) { job.outputs() }
+    val album = remember(outputs) { AlbumMedia(outputs) }
+    val shareAlbum = album.pages.size > 1
     val saved = job.status == JobStatus.SAVED
     val ended = job.status == JobStatus.FAILED || job.status == JobStatus.CANCELLED
     val active = activeDownload(job)
@@ -1395,7 +1325,11 @@ private fun LibraryCard(
         { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri())) }; Unit }
     }
     val recoveryAction = recovery.action?.takeIf { it != DownloadRecoveryAction.OPEN_ORIGINAL || openOriginal != null }
-    val showRecoveryButton = recoveryAction != null && !settings.grid
+        ?: DownloadRecoveryAction.RETRY.takeIf { canRetry }
+    val showRecoveryButton = recoveryAction != null
+    val title = job.libraryTitle
+    val creator = job.creator.replace(libraryWhitespace, " ").trim()
+    val share = rememberFileShare(outputs)
     val keptFiles = rememberKeptFiles(job)
     val open: (() -> Unit)? = when {
         saved && job.mediaUri != null -> play
@@ -1411,6 +1345,7 @@ private fun LibraryCard(
     val interactiveModifier = if (!isDetail) {
         modifier
             .clip(RoundedCornerShape(20.dp))
+            .semantics { if (selectionMode) this.selected = selected }
             .combinedClickable(
                 onClick = {
                     when {
@@ -1421,6 +1356,13 @@ private fun LibraryCard(
                     }
                 },
                 onLongClick = onLongPress,
+                onLongClickLabel = "Select item",
+                role = Role.Button,
+                onClickLabel = when {
+                    selectionMode -> if (selected) "Deselect $title" else "Select $title"
+                    onInspect != null || !saved || job.mediaUri == null -> "View details for $title"
+                    else -> "${if (album.isAlbum) album.openLabel else "Play"} $title"
+                },
             )
     } else modifier
 
@@ -1429,7 +1371,8 @@ private fun LibraryCard(
             .then(if (settings.reduceMotion) Modifier else Modifier.animateContentSize())
             .border(borderWidth, borderColor, RoundedCornerShape(20.dp)),
         shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        color = if (selected && selectionMode) MaterialTheme.colorScheme.surfaceContainerHighest
+            else MaterialTheme.colorScheme.surfaceContainer,
     ) {
         Column(
             Modifier.padding(16.dp),
@@ -1458,14 +1401,14 @@ private fun LibraryCard(
                             primary = {
                                 Icon(
                                     SnapIcons.FavoriteBorder,
-                                    "Favourite · ${job.title}",
+                                    "Favourite · $title",
                                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             },
                             alternate = {
                                 Icon(
                                     SnapIcons.Favorite,
-                                    "Remove favourite · ${job.title}",
+                                    "Remove favourite · $title",
                                     tint = MaterialTheme.colorScheme.primary,
                                 )
                             },
@@ -1475,25 +1418,40 @@ private fun LibraryCard(
             }
             if (saved) job.mediaUri?.let { uri -> SavedVideoDetails(uri, album.countLabel.takeIf { album.isAlbum && album.hasVideos }) }
             Text(
-                job.title,
+                title,
                 modifier = if (isDetail) Modifier.semantics { heading() } else Modifier,
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = if (isDetail) Int.MAX_VALUE else 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (job.creator.isNotBlank()) {
+            if (creator.isNotBlank() && !isDetail) {
                 Text(
-                    job.creator,
+                    creator,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             if (job.collection.isNotBlank()) {
-                Text(job.collection, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Text(
+                    job.collection.replace(libraryWhitespace, " ").trim(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = if (isDetail) Int.MAX_VALUE else 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             DownloadStatus(job, recovery, isDetail, settings.reduceMotion)
+            if (partial) {
+                val unfinished = job.unfinishedOutputs().size
+                val fileSummary = when {
+                    unfinished == 0 -> "${outputs.size} ${if (outputs.size == 1) "file" else "files"} from an earlier save"
+                    unfinished == outputs.size -> "$unfinished partial ${if (unfinished == 1) "file" else "files"}"
+                    else -> "${outputs.size - unfinished} earlier · $unfinished partial"
+                }
+                Text(fileSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (!selectionMode) {
                 Row(verticalAlignment = Alignment.Top) {
                     FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
@@ -1503,7 +1461,7 @@ private fun LibraryCard(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier
                                     .titaniumPressScale(reduceMotion = settings.reduceMotion)
-                                    .semanticsLabel("${if (opened.isAlbum) opened.openLabel else "Play"} ${job.title}"),
+                                    .semanticsLabel("${if (opened.isAlbum) opened.openLabel else "Play"} $title"),
                             ) {
                                 Icon(if (opened.isAlbum) SnapIcons.FolderOpen else SnapIcons.PlayArrow, null, Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -1512,15 +1470,15 @@ private fun LibraryCard(
                         }
                         if (saved && isDetail && outputs.isNotEmpty()) {
                             OutlinedButton(
-                                onClick = { shareSaved(context, job) },
+                                onClick = share,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
-                            ) { Text("Share") }
+                            ) { Text(if (shareAlbum) "Share album" else "Share") }
                         }
                         recoveryAction?.let { action ->
                             val onClick = { recover(action) }
                             if (action == DownloadRecoveryAction.DELETE_PARTIAL) OutlinedButton(onClick = onClick, shape = RoundedCornerShape(14.dp)) { Text(action.label) }
-                            else FilledTonalButton(
+                            else Button(
                                 onClick = onClick,
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
@@ -1542,12 +1500,13 @@ private fun LibraryCard(
                     }
                     Box {
                         val actionLabel = if (album.isAlbum) album.actionsLabel else if (saved) "Video actions" else "Download actions"
-                        IconButton(onClick = { menu = true }) { Icon(SnapIcons.MoreVert, "$actionLabel · ${job.title}") }
+                        IconButton(onClick = { menu = true }) { Icon(SnapIcons.MoreVert, "$actionLabel · $title") }
                         JobOverflowMenu(
                             expanded = menu,
                             onDismiss = { menu = false },
                             job = job,
                             album = album.isAlbum,
+                            shareAlbum = shareAlbum,
                             saved = saved,
                             active = active,
                             ended = ended,
@@ -1563,7 +1522,7 @@ private fun LibraryCard(
                             retry = retry,
                             retryCurrent = retryCurrent,
                             cancel = cancel,
-                            share = { shareSaved(context, job) },
+                            share = share,
                             edit = edit,
                             delete = delete,
                             remove = remove,
@@ -1583,6 +1542,7 @@ private fun JobOverflowMenu(
     onDismiss: () -> Unit,
     job: DownloadJob,
     album: Boolean,
+    shareAlbum: Boolean,
     saved: Boolean,
     active: Boolean,
     ended: Boolean,
@@ -1628,7 +1588,7 @@ private fun JobOverflowMenu(
         }
         if (saved) {
             if (!isDetail && outputsNotEmpty) {
-                DropdownMenuItem(text = { Text("Share saved file") }, onClick = { close(share) })
+                DropdownMenuItem(text = { Text(if (shareAlbum) "Share album" else "Share saved file") }, onClick = { close(share) })
             }
             if (!album && job.mediaUri != null) {
                 DropdownMenuItem(text = { Text("Trim / export audio") }, onClick = { close(edit) })
@@ -1839,7 +1799,9 @@ private fun ManageCollectionsSheet(
 @Composable
 private fun DownloadStatus(job: DownloadJob, recovery: DownloadRecovery, isDetail: Boolean, reduceMotion: Boolean) {
     val semantics = LocalSnapTokSemanticColors.current
-    val transfer = job.status == JobStatus.DOWNLOADING && job.progress in 1..99
+    val details = currentTransfer(job)
+    val percent = details?.percent ?: job.progress
+    val transfer = job.status == JobStatus.DOWNLOADING && percent in 1..99
     val statusColour = when (job.status) {
         JobStatus.FAILED -> MaterialTheme.colorScheme.error
         JobStatus.RETRYING -> semantics.warning
@@ -1847,19 +1809,19 @@ private fun DownloadStatus(job: DownloadJob, recovery: DownloadRecovery, isDetai
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Text(
-        downloadStage(job),
+        details?.let { transferLabel(it, compact = !isDetail) } ?: downloadStage(job),
         modifier = if (isDetail) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
         style = MaterialTheme.typography.labelLarge,
         color = statusColour,
     )
     if (transfer) {
         val progress by animateFloatAsState(
-            job.progress / 100f,
+            percent / 100f,
             tween(if (reduceMotion) 0 else 350, easing = SnapTokMotion.AppleEase),
             label = "Download progress",
         )
         LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().semanticsLabel("Download progress"))
-        if (isDetail) Text("${job.progress}%", style = MaterialTheme.typography.bodySmall)
+        if (isDetail && details == null) Text("$percent%", style = MaterialTheme.typography.bodySmall)
     } else if (job.status == JobStatus.DOWNLOADING || job.status == JobStatus.SAVING) {
         LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Download progress"))
     }
@@ -1877,7 +1839,16 @@ private fun DownloadStatus(job: DownloadJob, recovery: DownloadRecovery, isDetai
             )
         }
     }
-    recovery.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    val message = recovery.message ?: "The download could not finish.".takeIf { job.status == JobStatus.FAILED }
+    message?.let {
+        Text(
+            if (isDetail) it else it.replace(libraryWhitespace, " ").trim(),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = if (isDetail) Int.MAX_VALUE else 4,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 @Preview(name = "Download status at large text", widthDp = 360, fontScale = 1.5f)
@@ -1951,69 +1922,6 @@ fun ConfirmDialog(title: String, body: String, action: String, dismiss: () -> Un
         title = { Text(title) },
         text = { Text(body) },
         confirmButton = { TextButton(onClick = confirm) { Text(action) } },
-        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
-    )
-}
-
-@Composable
-private fun ExportDialog(job: DownloadJob, dismiss: () -> Unit, export: (Long, Long?, Boolean) -> Unit) {
-    val context = LocalContext.current
-    val durationSeconds by produceState<Long?>(null, job.mediaUri) {
-        val uri = job.mediaUri ?: return@produceState
-        value = SavedMediaCache.getOrLoad(context, uri)?.durationMs?.div(1000L)?.takeIf { it > 0L }
-    }
-    var start by rememberSaveable(job.id) { mutableStateOf("0:00") }
-    var end by rememberSaveable(job.id) { mutableStateOf("") }
-    var audio by rememberSaveable(job.id) { mutableStateOf(job.audioOnly) }
-    val startSeconds = parseTimestampSeconds(start)
-    val endSeconds = if (end.isBlank()) null else parseTimestampSeconds(end)
-    val valid = startSeconds != null && (end.isBlank() || (endSeconds != null && endSeconds > startSeconds))
-    AlertDialog(
-        onDismissRequest = dismiss,
-        title = { Text("Create a new copy") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    buildString {
-                        append("The original stays unchanged.")
-                        durationSeconds?.let { append(" Clip length · ${formatDurationClock(it)}.") }
-                        append(" Leave End blank to keep the rest of the clip.")
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                OutlinedTextField(
-                    start, { start = it }, label = { Text("Start (m:ss or seconds)") },
-                    isError = start.isNotBlank() && startSeconds == null,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-                )
-                OutlinedTextField(
-                    end, { end = it }, label = { Text("End (optional)") },
-                    isError = end.isNotBlank() && !valid,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-                )
-                if (!valid && (start.isNotBlank() || end.isNotBlank())) {
-                    Text(
-                        "Enter a valid time (such as 0:30 or 30), with End after Start.",
-                        Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = SnapTokLayout.TouchTarget)
-                        .toggleable(audio, enabled = !job.audioOnly, role = Role.Switch) { audio = it },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Audio only", Modifier.weight(1f))
-                    Switch(audio, onCheckedChange = null, enabled = !job.audioOnly)
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = valid, onClick = { export(startSeconds!!, endSeconds, audio) }) { Text("Export copy") }
-        },
         dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
     )
 }

@@ -2,6 +2,9 @@ package app.snaptok.overlay
 
 import android.app.Application
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
+import android.graphics.Rect
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -23,10 +26,25 @@ class CurrentPostServiceTest {
     class FixtureService : CurrentPostAccessibilityService() {
         var tree: AccessibilityNodeInfo? = null
         var reads = 0
+        var scanStepMs = 0L
+        var browserViewIdMatches: List<AccessibilityNodeInfo>? = null
+        var browserLookupDelayMs = 0L
+        private var scanOffsetMs = 0L
         fun connect() = onServiceConnected()
         @Suppress("DEPRECATION") override fun getRootInActiveWindow(): AccessibilityNodeInfo? {
             reads++
             return tree?.let(AccessibilityNodeInfo::obtain)
+        }
+
+        override fun scanTimeMillis(): Long {
+            scanOffsetMs += scanStepMs
+            return super.scanTimeMillis() + scanOffsetMs
+        }
+
+        override fun findNodesByViewId(root: AccessibilityNodeInfo, viewId: String): List<AccessibilityNodeInfo> {
+            val matches = browserViewIdMatches ?: return super.findNodesByViewId(root, viewId)
+            scanOffsetMs += browserLookupDelayMs
+            return matches
         }
     }
     private lateinit var service: FixtureService
@@ -184,6 +202,53 @@ class CurrentPostServiceTest {
         assertTrue(clicks.isEmpty())
         assertEquals(CaptureFailureReason.AMBIGUOUS_CONTROLS, CurrentPostCapture.lastDiagnostic.value?.reason)
     }
+
+    @Suppress("DEPRECATION")
+    @Test fun distinctControlsAtIdenticalBoundsStayAmbiguous() {
+        val first = node("Copy link", action = { true }).apply { setBoundsInScreen(Rect(0, 0, 120, 48)) }
+        val second = node("Copy link", action = { true }).apply { setBoundsInScreen(Rect(0, 0, 120, 48)) }
+        service.tree = tree(first, second)
+        CurrentPostAccessibilityService.startCapture()
+        assertTrue(clicks.isEmpty())
+        assertEquals(CaptureFailureReason.AMBIGUOUS_CONTROLS, CurrentPostCapture.lastDiagnostic.value?.reason)
+    }
+
+    @Test fun aWideIncompleteTreeCannotAuthorizeACopy() {
+        val first = node("Copy link", action = { true })
+        val children = Array(1_501) { node(visible = false) }
+        service.tree = tree(first, *children)
+        CurrentPostAccessibilityService.startCapture()
+        assertTrue(clicks.isEmpty())
+        assertEquals(CaptureFailureReason.TREE_TRUNCATED, CurrentPostCapture.lastDiagnostic.value?.reason)
+    }
+
+    @Test fun slowSharePanelScanRetriesWithoutActingOnThePartialResult() {
+        val copy = node("Copy link", action = { service.tree = tree(); true })
+        service.tree = tree(node("Share", action = { service.tree = tree(copy); true }))
+        CurrentPostAccessibilityService.startCapture()
+        service.scanStepMs = 20
+        advance(500)
+        assertEquals(listOf("Share"), clicks)
+        assertTrue(CurrentPostCapture.busy.value)
+        assertNull(CurrentPostCapture.lastDiagnostic.value)
+
+        service.scanStepMs = 0
+        advance(600)
+        assertEquals(listOf("Share", "Copy link"), clicks)
+        assertNotNull(shadowOf(service).nextStartedActivity)
+    }
+
+    @Test fun aControlThatDisappearsDuringRefreshRequiresAnotherTap() {
+        val stale = node("Share", action = { true })
+        shadowOf(stale).setRefreshReturnValue(false)
+        service.tree = tree(stale)
+        CurrentPostAccessibilityService.startCapture()
+        service.tree = tree(node("Share", action = { true }))
+        advance(1000)
+        assertTrue(clicks.isEmpty())
+        assertFalse(CurrentPostCapture.busy.value)
+        assertEquals(CaptureFailureReason.INTERRUPTED, CurrentPostCapture.lastDiagnostic.value?.reason)
+    }
     @Test fun aPasswordParentIsNeverPressed() {
         val label = node("Share")
         val container = node()
@@ -229,6 +294,36 @@ class CurrentPostServiceTest {
         CurrentPostAccessibilityService.startCapture(); advance(1000)
         assertEquals(listOf("Share"), clicks); assertFalse(CurrentPostCapture.busy.value)
         assertNull(shadowOf(service).nextStartedActivity)
+    }
+
+    @Test fun temporarilyMissingWindowAfterCopyCanRecoverWithoutRepeatingCopy() {
+        service.tree = tree(node("Copy link", action = { service.tree = null; true }))
+        CurrentPostAccessibilityService.startCapture()
+        advance(500)
+        assertNull(shadowOf(service).nextStartedActivity)
+        service.tree = tree()
+        advance(300)
+        assertEquals(listOf("Copy link"), clicks)
+        assertNotNull(shadowOf(service).nextStartedActivity)
+    }
+
+    @Test fun switchingAppsAfterCopyStopsBeforeOpeningTheClipboardReader() {
+        service.tree = tree(node("Copy link", action = { service.tree = tree(pkg = "other.app"); true }))
+        CurrentPostAccessibilityService.startCapture()
+        advance(1000)
+        assertEquals(listOf("Copy link"), clicks)
+        assertNull(shadowOf(service).nextStartedActivity)
+        assertEquals(CaptureFailureReason.APP_SWITCHED, CurrentPostCapture.lastDiagnostic.value?.reason)
+    }
+
+    @Test fun interruptionWhileWaitingToHandOffCopyReportsFailure() {
+        service.tree = tree(node("Copy link", action = { true }))
+        CurrentPostAccessibilityService.startCapture()
+        service.onInterrupt()
+        advance(1000)
+        assertEquals(listOf("Copy link"), clicks)
+        assertNull(shadowOf(service).nextStartedActivity)
+        assertEquals(CaptureFailureReason.INTERRUPTED, CurrentPostCapture.lastDiagnostic.value?.reason)
     }
     @Test fun repeatedEventsCannotPreventTimeout() {
         service.tree = tree(node("Share", action = { service.tree = tree(); true }))
@@ -325,7 +420,8 @@ class CurrentPostServiceTest {
     }
 
     @Test fun systemShareSheetCopyHandoffWorksOnlyAfterOpeningShare() {
-        val intentResolver = "com.android.intentresolver"
+        val intentResolver = "com.google.android.intentresolver"
+        installResolver(intentResolver, ApplicationInfo.FLAG_SYSTEM)
         // Direct capture starting on the system sharesheet is never allowed.
         service.tree = tree(node("Copy", pkg = intentResolver, action = { true }), pkg = intentResolver)
         CurrentPostAccessibilityService.startCapture(); advance(500)
@@ -338,6 +434,38 @@ class CurrentPostServiceTest {
         CurrentPostAccessibilityService.startCapture(); advance(1400)
         assertEquals(listOf("Share video", "Copy"), clicks)
         assertNotNull(shadowOf(service).nextStartedActivity)
+    }
+
+    @Test fun resolverPackageWithoutSystemFlagIsRejectedAfterShare() {
+        val intentResolver = "com.android.intentresolver"
+        installResolver(intentResolver, 0)
+        val sheet = tree(node("Copy", pkg = intentResolver, action = { true }), pkg = intentResolver)
+        service.tree = tree(node("Share video", action = { service.tree = sheet; true }))
+        CurrentPostAccessibilityService.startCapture(); advance(1000)
+        assertEquals(listOf("Share video"), clicks)
+        assertNull(shadowOf(service).nextStartedActivity)
+        assertEquals(CaptureFailureReason.APP_SWITCHED, CurrentPostCapture.lastDiagnostic.value?.reason)
+    }
+
+    private fun installResolver(pkg: String, appFlags: Int) {
+        shadowOf(service.packageManager).installPackage(PackageInfo().apply {
+            packageName = pkg
+            applicationInfo = ApplicationInfo().apply { packageName = pkg; flags = appFlags }
+        })
+    }
+
+    @Test fun aCompletedSlowBrowserIdLookupCanStillResolveOneUrl() {
+        val chrome = "com.android.chrome"
+        val url = "https://www.youtube.com/watch?v=abcdefghijk"
+        service.tree = tree(pkg = chrome)
+        service.browserViewIdMatches = listOf(node(url, pkg = chrome))
+        service.browserLookupDelayMs = 100
+
+        CurrentPostAccessibilityService.startCapture()
+
+        val token = shadowOf(service).nextStartedActivity?.getStringExtra(CurrentPostCapture.EXTRA_TOKEN)
+        val ticket = CurrentPostCapture.tickets.take(token, android.os.SystemClock.elapsedRealtime())
+        assertEquals(url, ticket?.directUrl)
     }
 
     @Test fun duckDuckGoOmnibarCapturesDirectlyWhileFocusedOrHiddenBarsFailSafely() {

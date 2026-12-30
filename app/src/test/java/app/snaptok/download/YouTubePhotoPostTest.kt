@@ -1,6 +1,7 @@
 package app.snaptok.download
 
 import android.app.Application
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -11,6 +12,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.ByteArrayInputStream
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.URI
+import java.net.URL
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -65,6 +71,59 @@ class YouTubePhotoPostTest {
         ).forEach { assertFalse(it, YouTubePhotoPost.mediaUrl(it)) }
     }
 
+    @Test fun followsOnlyThePostsOwnCanonicalPages() = runBlocking {
+        val album = page(thread(post(image("https://yt3.ggpht.com/one=s1080" to 1080))))
+        val community = "https://www.youtube.com/channel/UCabcdefghijklmnopqrstuv/community?lb=$postId"
+        // A single-quoted initial data assignment is the same public data.
+        val quoted = album.replace("var ytInitialData = ", "window['ytInitialData'] = ")
+        for ((location, body) in listOf("/post/$postId" to album, community to quoted)) {
+            val requests = mutableListOf<String>()
+            val post = YouTubePhotoPost.load(POST, publicHost) { url ->
+                requests += url.toString()
+                if (url.toString() == POST && requests.size == 1) response(url, 301, location = location) else response(url, 200, body = body)
+            }
+            assertEquals(1, post?.images?.size)
+            assertEquals(listOf(POST, URI(POST).resolve(location).toString()), requests)
+        }
+    }
+
+    @Test fun consentSignInRemovalAndOtherPagesFailClearlyWithoutFollowingThem() = runBlocking {
+        val cases = listOf(
+            response(301, "https://consent.youtube.com/m?continue=https%3A%2F%2Fwww.youtube.com%2Fpost%2F$postId") to YouTubePhotoPost.CONSENT,
+            response(302, "https://accounts.google.com/ServiceLogin?service=youtube") to YouTubePhotoPost.SIGN_IN,
+            response(302, "https://www.youtube.com/post/$otherId") to YouTubePhotoPost.ELSEWHERE,
+            response(302, "https://www.youtube.com/@creator") to YouTubePhotoPost.ELSEWHERE,
+            response(302, "https://www.youtube.com.evil.invalid/post/$postId") to YouTubePhotoPost.ELSEWHERE,
+            response(302, "http://www.youtube.com/post/$postId") to YouTubePhotoPost.ELSEWHERE,
+            response(404) to YouTubePhotoPost.REMOVED,
+            response(401) to YouTubePhotoPost.SIGN_IN,
+            response(200, body = """<html><form action="https://consent.youtube.com/save" method="POST"></form></html>""") to YouTubePhotoPost.CONSENT,
+        )
+        for ((reply, message) in cases) {
+            val requests = mutableListOf<String>()
+            val error = runCatching { YouTubePhotoPost.load(POST, publicHost) { url -> requests += url.toString(); reply(url) } }.exceptionOrNull()
+            assertEquals(message, (error as? PhotoPostException)?.message)
+            assertEquals(listOf(POST), requests)
+        }
+        val blocked = runCatching { YouTubePhotoPost.load(POST, publicHost) { response(it, 429) } }.exceptionOrNull()
+        assertEquals(429, (blocked as PhotoHttpException).status)
+        assertNull(YouTubePhotoPost.load("https://www.youtube.com/post/$postId?share=1", publicHost) { error("Not requested") })
+    }
+
+    private fun response(status: Int, location: String? = null, body: String = ""): (URL) -> HttpURLConnection =
+        { url -> response(url, status, location, body) }
+
+    private fun response(url: URL, status: Int, location: String? = null, body: String = ""): HttpURLConnection = object : HttpURLConnection(url) {
+        private val bytes = body.toByteArray()
+        override fun getResponseCode() = status
+        override fun getHeaderField(name: String?) = if (name.equals("Location", ignoreCase = true)) location else null
+        override fun getContentLengthLong() = bytes.size.toLong()
+        override fun getInputStream() = ByteArrayInputStream(bytes)
+        override fun connect() {}
+        override fun disconnect() {}
+        override fun usingProxy() = false
+    }
+
     private fun post(attachment: JSONObject) = JSONObject()
         .put("postId", postId)
         .put("contentText", text("Public image post"))
@@ -103,5 +162,7 @@ class YouTubePhotoPostTest {
     private companion object {
         const val postId = "UgkxXPs1pCv4IffpPA9NY_pEiDgK6vsUZub1"
         const val otherId = "Ugkxvw3nKUJFYnzgAx5YBGKZ5wuaHdkelGlO"
+        const val POST = "https://www.youtube.com/post/$postId"
+        val publicHost = { _: String -> arrayOf(InetAddress.getByAddress(byteArrayOf(8, 8, 8, 8))) }
     }
 }

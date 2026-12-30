@@ -1,5 +1,7 @@
 package app.snaptok.download
 
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.test.platform.app.InstrumentationRegistry
@@ -86,6 +88,71 @@ class MediaPipelineTest {
         try {
             assertEquals("video/webm", context.contentResolver.getType(uri))
         } finally { context.contentResolver.delete(uri, null, null) }
+    }
+
+    @Test fun originalAudioIsCopiedOutOfItsSourceAndSilentSourcesAreRefused() = withVerificationFixtures { root ->
+        val extractor = NativeExtractor(InstrumentationRegistry.getInstrumentation().targetContext)
+        val job = DownloadJob("fixture", "fixture", audioOnly = true, audioFormat = "original")
+        val samples = 8_000
+        val pcm = ByteArray(samples * 2) { (it * 37 % 40).toByte() }
+        File(root, "sound.wav").writeBytes(java.nio.ByteBuffer.allocate(44 + samples * 2).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            .put("RIFF".toByteArray()).putInt(36 + samples * 2).put("WAVEfmt ".toByteArray()).putInt(16).putShort(1).putShort(1)
+            .putInt(samples).putInt(samples * 2).putShort(2).putShort(16).put("data".toByteArray()).putInt(samples * 2).put(pcm).array())
+        ffmpeg("-i", "$root/video-only.mp4", "-i", "$root/sound.wav", "-map", "0:v", "-map", "1:a", "-c", "copy", "$root/pcm.mov")
+        fun attempt(source: JSONObject, details: MutableList<TransferDetails> = mutableListOf()): String {
+            clearPreviousNativeOutput(root)
+            val metadata = File(root, "source.json").apply { writeText(post("fixture", listOf(source)).toString()) }
+            return extractor.execute(nativeDownloadOptions(job, root) + listOf("--enable-file-urls", "--load-info-json", metadata.absolutePath),
+                root) { details += it }
+        }
+        for ((source, expected) in listOf(
+            format("av", "sample-av.mp4", root, 320, 240, "avc1", "aac") to "video.m4a",
+            format("opus", "audio-only-opus.webm", root, audio = "opus") to "video.webm",
+            format("wav", "sound.wav", root, audio = "pcm_s16le") to "video.wav",
+            format("mov", "pcm.mov", root, 320, 240, "avc1", "sowt") to "video.wav",
+        )) {
+            val details = mutableListOf<TransferDetails>()
+            val stdout = attempt(source, details)
+            val sound = extractor.sound(resolveDownloadedMediaFile(root, job))
+            assertEquals(expected, sound.file.name)
+            verifyNativeOutput(sound.file, true, 10_000_000, null, stdout, hasCover = sound.hasCover)
+            if (expected == "video.wav") assertArrayEquals("Every sample is kept", pcm, sound.file.readBytes().takeLast(pcm.size).toByteArray())
+            assertEquals(100, details.last { it.phase == TransferPhase.DOWNLOADING }.percent)
+            assertEquals(TransferPhase.PROCESSING, details.last().phase)
+            assertFalse("Progress stays out of the output", "SNAPTOK-" in stdout)
+        }
+        val declared = assertThrows(NativeExtractorException::class.java) { attempt(format("silent", "video-only.mp4", root, 320, 240, "avc1")) }
+        assertNotNull(declared.message, audioSourceFailure(job, declared.message))
+        attempt(format("silent", "video-only.mp4", root, 320, 240).apply { remove("vcodec"); remove("acodec") })
+        val found = assertThrows(IOException::class.java) { extractor.sound(resolveDownloadedMediaFile(root, job)) }
+        assertTrue(found.message, "no audio" in found.message.orEmpty())
+    }
+
+    @Test fun aMovingPictureIsRemovedFromAnAudioFileAndACoverIsKept() = withVerificationFixtures { root ->
+        val extractor = NativeExtractor(InstrumentationRegistry.getInstrumentation().targetContext)
+        fun jpeg(color: Int) = java.io.ByteArrayOutputStream().also { out ->
+            Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply { eraseColor(color); compress(Bitmap.CompressFormat.JPEG, 90, out); recycle() }
+        }.toByteArray()
+        File(root, "cover.mjpeg").writeBytes(jpeg(Color.RED))
+        File(root, "moving.mjpeg").writeBytes(listOf(Color.RED, Color.GREEN, Color.BLUE, Color.WHITE).map { jpeg(it) }.reduce { all, next -> all + next })
+        for ((name, options) in listOf("moving" to emptyList<String>(), "cover" to listOf("-disposition:v:0", "attached_pic"))) {
+            val source = File(root, "$name.m4a")
+            ffmpeg("-f", "mjpeg", "-i", "$root/$name.mjpeg", "-i", "$root/audio-only.m4a", "-map", "0:v", "-map", "1:a", "-c", "copy",
+                *options.toTypedArray(), "-f", "mp4", source.path)
+            val before = source.readBytes()
+            val sound = extractor.sound(source)
+            assertEquals(source.name, sound.file.name)
+            assertEquals(name, name == "cover", sound.hasCover)
+            assertEquals("A file with only a cover is not changed", name == "cover", before.contentEquals(sound.file.readBytes()))
+            verifyNativeOutput(sound.file, true, 10_000_000, null, "", hasCover = sound.hasCover)
+        }
+    }
+
+    private fun ffmpeg(vararg arguments: String) {
+        val program = File(InstrumentationRegistry.getInstrumentation().targetContext.applicationInfo.nativeLibraryDir, "libffmpeg.so")
+        val process = ProcessBuilder(listOf(program.absolutePath, "-nostdin", "-v", "error", "-y") + arguments).redirectErrorStream(true).start()
+        val log = process.inputStream.bufferedReader().use { it.readText() }
+        assertEquals(log, 0, process.waitFor())
     }
 
     @Test fun mp4ChoiceAlwaysProducesARealMp4() = withVerificationFixtures { root ->

@@ -120,7 +120,7 @@ abstract class FakeEngineRelease {
             }.generate().encoded
         }
 
-        const val latest = "2026.12.05"
+        const val latest = "2027.01.05"
         const val metadata = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"
         const val latestRedirect = "https://github.com/yt-dlp/yt-dlp/releases/latest"
         const val asset = "https://github.com/yt-dlp/yt-dlp/releases/download/$latest/yt-dlp"

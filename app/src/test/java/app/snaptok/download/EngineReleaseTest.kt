@@ -170,7 +170,7 @@ class EngineReleaseTest : FakeEngineRelease() {
     @Test fun keepsTheWorkingEngineIfTheProcessStopsBetweenWritingTheRecordAndMovingTheArchive() {
         val installed = zip(BundledExtractor.VERSION)
         val archive = zip(latest)
-        val nextArchive = zip("2026.12.12")
+        val nextArchive = zip("2027.01.12")
         offer(archive).update(installed) { latest }
         BundledExtractor.recordVerifiedUpdate(installed, BundledExtractor.digest(nextArchive))
 

@@ -1,14 +1,20 @@
 package app.snaptok.data
 
 import android.content.Context
-import android.provider.OpenableColumns
-import androidx.core.net.toUri
 import app.snaptok.download.GalleryPublisher
 import app.snaptok.download.VideoPublisher
 import app.snaptok.download.savedFileKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+
+internal const val INTERRUPTED_DELETE_ADVICE =
+    "Deletion stopped after removing some files. The remaining files are still on your device. Restore folder access, then delete the rest or retry to download again."
+internal const val INTERRUPTED_PARTIAL_DELETE_ADVICE =
+    "Deletion stopped after removing some partial files. Restore folder access, then delete the remaining partial files or retry."
+internal const val INTERRUPTED_UNRETRYABLE_DELETE_ADVICE =
+    "Deletion stopped after removing some files. The remaining files are still on your device. Restore folder access, then delete the rest."
 
 /** The rows and files a delete prompt covers, as they were when it opened. */
 data class DeleteRequest(val targets: List<DownloadJob>, val bulk: Boolean)
@@ -35,9 +41,7 @@ class StorageManager(
 ) {
     suspend fun summary(): StorageSummary = withContext(Dispatchers.IO) {
         val uris = dao.outputRefs().flatMap { it.outputs().map { output -> output.uri } }.distinct()
-        val bytes = uris.sumOf { value -> runCatching {
-            context.contentResolver.query(value.toUri(), arrayOf(OpenableColumns.SIZE), null, null, null)?.use { if (it.moveToFirst()) it.getLong(0) else 0L } ?: 0L
-        }.getOrDefault(0L) }
+        val bytes = context.contentResolver.fileStats(uris).values.sumOf { it.sizeBytes ?: 0L }
         @Suppress("UsableSpace")
         val freeBytes = context.cacheDir.usableSpace
         val dirBytes = listOf("staging", "app-updates", app.snaptok.security.CookieVault.VAULT_TMP_DIR).sumOf { sub ->
@@ -111,24 +115,49 @@ class StorageManager(
         val files = current.outputs().map { it.uri }.distinctBy(::savedFileKey).filter { savedFileKey(it) !in finishedFiles }
         val shared = files.map(::savedFileKey).filterTo(HashSet()) { key -> users[key].orEmpty().any { it != current.id } }
         val remaining = current.outputs().toMutableList()
-        for (uri in files) {
-            val key = savedFileKey(uri)
-            if (key in shared) continue
-            publisher.remove(uri)
-            removed += key
-            users[key]?.remove(current.id)
-            remaining.removeAll { savedFileKey(it.uri) == key }
-            // The entry must never list or open a deleted file, even if the next one cannot be deleted.
-            val primary = current.mediaUri?.takeIf { savedFileKey(it) !in removed }
-                ?: remaining.firstOrNull { it.isMedia }?.uri
-            dao.remainingOutputs(current.id, encodeOutputs(remaining), primary)
+        // Persist intent before touching storage. Process death cannot turn a smaller receipt into a complete save.
+        val deleting = current.status == JobStatus.SAVED && files.any { savedFileKey(it) !in shared }
+        if (deleting && dao.beginDeletion(current.id, encodeOutputs(remaining)) != 1) throw DownloadChangedException()
+        var deletedAny = false
+        try {
+            for (uri in files) {
+                val key = savedFileKey(uri)
+                if (key in shared) continue
+                publisher.remove(uri)
+                deletedAny = true
+                removed += key
+                users[key]?.remove(current.id)
+                remaining.removeAll { savedFileKey(it.uri) == key }
+                dao.remainingOutputs(current.id, encodeOutputs(remaining), null)
+            }
+            if ((deleting || current.status != JobStatus.SAVED) && remaining != finished) {
+                dao.outputs(current.id, encodeOutputs(finished))
+            }
+            if (finished.isEmpty() && dao.removeFinished(current.id) == 0 && dao.get(current.id) != null) {
+                throw EntryStillListedException()
+            }
+        } catch (error: Exception) {
+            withContext(NonCancellable) {
+                try {
+                    if (deleting && !deletedAny) dao.abortDeletion(current.id, current.outputsJson)
+                    else if (deletedAny && !partialOnly) {
+                        dao.deleteInterrupted(current.id, encodeOutputs(remaining), interruptedDeleteAdvice(current, remaining))
+                    }
+                } catch (recording: Exception) {
+                    if (recording !== error) error.addSuppressed(recording)
+                }
+            }
+            throw error
         }
-        // An unsaved entry can only be removed once it lists no files, including any kept for other entries.
-        if (current.status != JobStatus.SAVED && remaining != finished) dao.outputs(current.id, encodeOutputs(finished))
-        // Removing an entry from history meanwhile is fine; any other reason it is still listed is not a success.
-        if (finished.isEmpty() && dao.removeFinished(current.id) == 0 && dao.get(current.id) != null) throw EntryStillListedException()
         shared.forEach { users[it]?.remove(current.id) }
         kept += shared
+    }
+
+    private fun interruptedDeleteAdvice(job: DownloadJob, remaining: List<MediaOutput>): String = when {
+        job.requestKey.startsWith("export:") || job.requestKey.startsWith("import:") || job.url == "snaptok:import" ->
+            INTERRUPTED_UNRETRYABLE_DELETE_ADVICE
+        remaining.all { it.unfinished } -> INTERRUPTED_PARTIAL_DELETE_ADVICE
+        else -> INTERRUPTED_DELETE_ADVICE
     }
 
     companion object {

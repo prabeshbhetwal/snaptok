@@ -1,5 +1,7 @@
 package app.snaptok.update
 
+import android.util.JsonReader
+import android.util.JsonToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
@@ -8,12 +10,11 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import org.json.JSONException
-import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.StringReader
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URI
@@ -39,6 +40,12 @@ data class PreviewUpdate internal constructor(
 
 class PreviewUpdateException(message: String) : IOException(message)
 
+sealed interface PreviewUpdateCheck {
+    data object UpToDate : PreviewUpdateCheck
+    data class Incompatible(val versionName: String, val minSdk: Int) : PreviewUpdateCheck
+    data class Available(val update: PreviewUpdate) : PreviewUpdateCheck
+}
+
 class PreviewUpdateFeed internal constructor(
     private val openConnection: (URL) -> HttpURLConnection,
     private val manifestPublicKeySpkiBase64: String?,
@@ -47,17 +54,19 @@ class PreviewUpdateFeed internal constructor(
 
     internal constructor(openConnection: (URL) -> HttpURLConnection) : this(openConnection, null)
 
-    suspend fun check(installedVersionCode: Long, sdkInt: Int): PreviewUpdate? = request(
+    suspend fun check(installedVersionCode: Long, sdkInt: Int): PreviewUpdateCheck = request(
         timeoutMs = 30_000,
         ioError = "Could not check for app updates. Check your connection and try again.",
     ) {
         fetch(feedUrl, allowAssetRedirects = false) { connection, status ->
-            when (status) {
-                HttpURLConnection.HTTP_NOT_FOUND -> null
-                HttpURLConnection.HTTP_OK -> readManifest(connection).takeIf {
-                    it.versionCode > installedVersionCode && it.minSdk <= sdkInt
-                }
-                else -> throw PreviewUpdateException("The app update feed is unavailable. Try again later.")
+            if (status != HttpURLConnection.HTTP_OK) {
+                throw PreviewUpdateException("Could not verify whether an app update is available. The update feed is unavailable. Try again later.")
+            }
+            val update = readManifest(connection)
+            when {
+                update.versionCode <= installedVersionCode -> PreviewUpdateCheck.UpToDate
+                update.minSdk > sdkInt -> PreviewUpdateCheck.Incompatible(update.versionName, update.minSdk)
+                else -> PreviewUpdateCheck.Available(update)
             }
         }
     }
@@ -89,48 +98,72 @@ class PreviewUpdateFeed internal constructor(
     }
 
     private fun readManifest(connection: HttpURLConnection): PreviewUpdate {
-        if (connection.contentLengthLong > MAX_MANIFEST_BYTES) throw PreviewUpdateException(INVALID_MANIFEST)
-        val text = connection.inputStream.use { input ->
-            val bytes = ByteArrayOutputStream()
+        val declaredSize = connection.contentLengthLong
+        if (declaredSize > MAX_MANIFEST_BYTES) throw PreviewUpdateException(INVALID_MANIFEST)
+        val bytes = ByteArrayOutputStream()
+        val received = connection.inputStream.use { input ->
             input.readChunks(MAX_MANIFEST_BYTES, INVALID_MANIFEST) { buffer, count, _ -> bytes.write(buffer, 0, count) }
-            bytes.toString(Charsets.UTF_8.name())
         }
-        try {
-            val manifest = JSONObject(text)
-            val code = manifest.integer("versionCode")
-            val name = manifest.get("versionName") as? String ?: throw PreviewUpdateException(INVALID_MANIFEST)
-            val minSdk = manifest.integer("minSdk")
-            val size = manifest.integer("size")
-            val digest = manifest.get("sha256") as? String ?: throw PreviewUpdateException(INVALID_MANIFEST)
-            val url = manifest.get("url") as? String ?: throw PreviewUpdateException(INVALID_MANIFEST)
-            val notes = manifest.get("releaseNotes") as? String ?: throw PreviewUpdateException(INVALID_MANIFEST)
-            if (code !in 1..Int.MAX_VALUE.toLong() || !versionName.matches(name) ||
-                minSdk !in 1..Int.MAX_VALUE.toLong() || size !in 1..MAX_APK_BYTES ||
-                !sha256.matches(digest) || assetUrl(url) == null || notes.length > 8_000 ||
-                notes.any { it.isISOControl() && it !in "\n\r\t" }
-            ) {
-                throw PreviewUpdateException(INVALID_MANIFEST)
-            }
-            val normalizedDigest = digest.lowercase()
-            val signatureBase64 = if (manifest.has("signature") && !manifest.isNull("signature")) {
-                manifest.get("signature") as? String ?: throw PreviewUpdateException(INVALID_MANIFEST)
-            } else {
-                null
-            }
-            val signatureVerified = verifyManifestSignature(
-                code = code,
-                name = name,
-                minSdk = minSdk,
-                size = size,
-                sha256Hex = normalizedDigest,
-                url = url,
-                notes = notes,
-                signatureBase64 = signatureBase64,
-            )
-            return PreviewUpdate(code, name, minSdk.toInt(), size, normalizedDigest, url, notes, signatureVerified)
-        } catch (_: JSONException) {
+        if (declaredSize >= 0 && declaredSize != received) throw PreviewUpdateException(INVALID_MANIFEST)
+        val manifest = try {
+            readManifestFields(bytes.toByteArray().decodeToString(throwOnInvalidSequence = true))
+        } catch (_: IOException) {
+            throw PreviewUpdateException(INVALID_MANIFEST)
+        } catch (_: NumberFormatException) {
+            throw PreviewUpdateException(INVALID_MANIFEST)
+        } catch (_: IllegalStateException) {
             throw PreviewUpdateException(INVALID_MANIFEST)
         }
+        val code = manifest["versionCode"]?.toLongOrNull() ?: throw PreviewUpdateException(INVALID_MANIFEST)
+        val name = manifest["versionName"] ?: throw PreviewUpdateException(INVALID_MANIFEST)
+        val minSdk = manifest["minSdk"]?.toLongOrNull() ?: throw PreviewUpdateException(INVALID_MANIFEST)
+        val size = manifest["size"]?.toLongOrNull() ?: throw PreviewUpdateException(INVALID_MANIFEST)
+        val digest = manifest["sha256"] ?: throw PreviewUpdateException(INVALID_MANIFEST)
+        val url = manifest["url"] ?: throw PreviewUpdateException(INVALID_MANIFEST)
+        val notes = manifest["releaseNotes"] ?: throw PreviewUpdateException(INVALID_MANIFEST)
+        if (code !in 1..Int.MAX_VALUE.toLong() || !versionName.matches(name) ||
+            minSdk !in 1..Int.MAX_VALUE.toLong() || size !in 1..MAX_APK_BYTES ||
+            !sha256.matches(digest) || assetUrl(url) == null || notes.length > 8_000 ||
+            notes.any { it.isISOControl() && it !in "\n\r\t" }
+        ) {
+            throw PreviewUpdateException(INVALID_MANIFEST)
+        }
+        val normalizedDigest = digest.lowercase()
+        val signatureVerified = verifyManifestSignature(
+            code = code,
+            name = name,
+            minSdk = minSdk,
+            size = size,
+            sha256Hex = normalizedDigest,
+            url = url,
+            notes = notes,
+            signatureBase64 = manifest["signature"],
+        )
+        return PreviewUpdate(code, name, minSdk.toInt(), size, normalizedDigest, url, notes, signatureVerified)
+    }
+
+    private fun readManifestFields(text: String): Map<String, String> = JsonReader(StringReader(text)).use { reader ->
+        val seen = mutableSetOf<String>()
+        val fields = mutableMapOf<String, String>()
+        if (reader.peek() != JsonToken.BEGIN_OBJECT) throw PreviewUpdateException(INVALID_MANIFEST)
+        reader.beginObject()
+        while (reader.hasNext()) {
+            val name = reader.nextName()
+            if (!seen.add(name)) throw PreviewUpdateException(INVALID_MANIFEST)
+            val type = when (name) {
+                "versionCode", "minSdk", "size" -> JsonToken.NUMBER
+                "versionName", "sha256", "url", "releaseNotes", "signature" -> JsonToken.STRING
+                else -> null
+            }
+            when {
+                type == null || (name == "signature" && reader.peek() == JsonToken.NULL) -> reader.skipValue()
+                reader.peek() == type -> fields[name] = reader.nextString()
+                else -> throw PreviewUpdateException(INVALID_MANIFEST)
+            }
+        }
+        reader.endObject()
+        if (reader.peek() != JsonToken.END_DOCUMENT) throw PreviewUpdateException(INVALID_MANIFEST)
+        fields
     }
 
     private fun verifyManifestSignature(
@@ -271,12 +304,6 @@ class PreviewUpdateFeed internal constructor(
             if (raw == null || raw.length > 8_192) return null
             val uri = try { URI(raw) } catch (_: URISyntaxException) { return null }
             return uri.takeIf { it.scheme == "https" && it.host != null && it.port == -1 && it.rawUserInfo == null && it.rawFragment == null }
-        }
-
-        fun JSONObject.integer(name: String): Long = when (val value = get(name)) {
-            is Int -> value.toLong()
-            is Long -> value
-            else -> throw PreviewUpdateException(INVALID_MANIFEST)
         }
 
         private inline fun InputStream.readChunks(

@@ -71,9 +71,9 @@ data class DownloadSettings(
 class DownloadPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("download-settings", Context.MODE_PRIVATE)
     init {
-        // Only a new install starts with the best quality. Someone who already used SnapTok keeps getting MP4.
+        // Preserve the saved format and layout on upgrade, including the older list-view default.
         if (prefs.all.isEmpty() && !context.getDatabasePath(DOWNLOAD_DATABASE).exists()) {
-            prefs.edit { putString("container", "auto") }
+            prefs.edit { putString("container", "mp4"); putBoolean("grid", true) }
         }
     }
     private val lock = Mutex()

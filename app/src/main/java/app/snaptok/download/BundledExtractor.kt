@@ -11,8 +11,8 @@ import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 
 internal object BundledExtractor {
-    const val VERSION = "2026.11.23"
-    const val SHA256 = "e8665ed64d6b9172773e812f891fb707a0cb1ee8d9ef4fc1acb00cabee4c5256"
+    const val VERSION = "2026.12.12"
+    const val SHA256 = "64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf"
     private const val MAX_VERSION_BYTES = 4096
     private const val MAX_LAUNCHER_LINE = 128
     private val zipSignature = listOf<Byte>(0x50, 0x4b, 3, 4)

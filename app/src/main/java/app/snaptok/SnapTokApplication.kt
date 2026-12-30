@@ -16,6 +16,7 @@ import app.snaptok.data.MIGRATION_1_2
 import app.snaptok.data.MIGRATION_2_3
 import app.snaptok.data.MIGRATION_3_4
 import app.snaptok.data.MIGRATION_4_5
+import app.snaptok.data.MIGRATION_5_6
 import app.snaptok.download.DownloadNotifications
 import app.snaptok.download.GalleryPublisher
 import app.snaptok.download.YtDlpEngine
@@ -35,6 +36,7 @@ class SnapTokApplication : Application() {
             // Database-first enqueue is recoverable if the process stopped before scheduling.
             runCatching {
                 container.publication.withLock {
+                    container.dao.recoverDeletions("Deletion was interrupted. Check the remaining files before trying again.")
                     for (job in container.dao.incomplete()) {
                         if (job.requestKey.startsWith("import:")) {
                             container.dao.failUnfinished(job.id, "That earlier local import was interrupted.")
@@ -52,7 +54,7 @@ class AppContainer(context: Context) {
     val publication = kotlinx.coroutines.sync.Mutex()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val database = Room.databaseBuilder(context, DownloadDatabase::class.java, DOWNLOAD_DATABASE)
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
         .build()
     val dao = database.downloads()
     val preferences = DownloadPreferences(context)

@@ -23,8 +23,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.ViewModelProvider
 import app.snaptok.data.*
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.filterIsInstance
 
 internal const val EXTRA_DOWNLOAD_DETAILS_ID = "downloadDetailsId"
@@ -38,7 +38,7 @@ private const val FOCUSED_DOWNLOAD_STATE = "focusedDownloadId"
 private const val SELECTED_PAGE_STATE = "selectedPage"
 
 class MainActivity : ComponentActivity() {
-    private val model by viewModels<MainViewModel>()
+    private val model by viewModels<MainViewModel> { ViewModelProvider.AndroidViewModelFactory(application) }
     private var focusedDownloadId by mutableStateOf<String?>(null)
     private var pendingSettingsSubpage by mutableStateOf<String?>(null)
 
@@ -126,6 +126,7 @@ class MainActivity : ComponentActivity() {
             intent.removeExtra(EXTRA_COPIED_POST_LINK)
             model.closePlayer()
             focusedDownloadId = null
+            model.invalidateQualities()
             model.input.value = copied
             model.page.value = 0
             return false
@@ -228,8 +229,9 @@ private fun SnapTokScreen(
     }
 
     LaunchedEffect(model) {
-        model.events.filterIsInstance<UiEvent.Message>().collectLatest { event ->
-            val result = snackbar.showSnackbar(event.text, actionLabel = if (event.openJobId != null) "Open" else null)
+        model.events.filterIsInstance<UiEvent.Message>().collect { event ->
+            val result = snackbar.showSnackbar(event.text, actionLabel = if (event.openJobId != null) "Open" else null,
+                duration = if (event.openJobId != null) SnackbarDuration.Long else SnackbarDuration.Short)
             if (result == SnackbarResult.ActionPerformed) event.openJobId?.let(model::openJob)
         }
     }
@@ -263,7 +265,7 @@ private fun SnapTokScreen(
         listOf(
             "Save" to SnapIcons.AddCircleOutline,
             "Library" to SnapIcons.VideoLibrary,
-            "Settings" to SnapIcons.Tune,
+            "Settings" to SnapIcons.Settings,
         )
     }
 
@@ -316,10 +318,10 @@ private fun SnapTokScreen(
 
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
-            snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
-                if (!useRail) {
-                    Column {
+                Column(if (useRail) Modifier.navigationBarsPadding() else Modifier) {
+                    SnackbarHost(snackbar)
+                    if (!useRail) {
                         TitaniumHairline()
                         NavigationBar(
                             containerColor = semantics.dock,
@@ -441,11 +443,14 @@ private fun SnapTokScreen(
     }
 }
 
-fun shareSaved(context: Context, job: DownloadJob) = shareSavedMultiple(context, listOf(job))
+/** The player shares only what is on screen, including an older copy explicitly opened by the user. */
+fun shareSaved(context: Context, job: DownloadJob) {
+    shareOutputs(context, job.outputs().filter { it.uri == job.mediaUri && it.isMedia })
+}
 
-fun shareSavedMultiple(context: Context, jobs: List<DownloadJob>) {
+internal fun shareOutputs(context: Context, selected: List<MediaOutput>): Boolean =
     try {
-        val outputs = jobs.flatMap { it.outputs() }.distinctBy { it.uri }
+        val outputs = selected.distinctBy { it.uri }
         require(outputs.isNotEmpty())
         val uris = ArrayList(outputs.map { it.uri.toUri() })
         val type = outputs.map { it.mimeType }.distinct().singleOrNull()
@@ -461,8 +466,10 @@ fun shareSavedMultiple(context: Context, jobs: List<DownloadJob>) {
         intent.clipData = ClipData.newRawUri("Saved media", uris.first()).apply {
             uris.drop(1).forEach { addItem(ClipData.Item(it)) }
         }
-        context.startActivity(Intent.createChooser(intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Share saved media"))
+        val title = if (uris.size == 1) "Share saved file" else "Share ${uris.size} files"
+        context.startActivity(Intent.createChooser(intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), title))
+        true
     } catch (_: Exception) {
         Toast.makeText(context, "Saved file unavailable. Check your folder.", Toast.LENGTH_LONG).show()
+        false
     }
-}

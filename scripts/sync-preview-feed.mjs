@@ -48,12 +48,19 @@ function main() {
 
   let payload;
   if (args.notesOnly) {
+    if (existing.versionCode !== versionCode || existing.versionName !== versionName) {
+      throw new Error("Publish the versioned APK before changing the feed to a new version.");
+    }
     payload = { ...existing, releaseNotes: notes };
   } else {
     if (!args.apk || !fs.existsSync(args.apk)) {
       throw new Error("Pass --apk <path-to-universal-preview.apk> or use --notes-only.");
     }
     const stat = fs.statSync(args.apk);
+    if (path.basename(args.apk) !== `SnapTok-${versionName}-build${versionCode}-universal-preview.apk` ||
+        !stat.isFile() || stat.size < 1 || stat.size > 256 * 1024 * 1024) {
+      throw new Error("Expected the versioned universal Preview APK.");
+    }
     const tag = args.tag || `v${versionName}-preview`;
     payload = {
       versionCode,

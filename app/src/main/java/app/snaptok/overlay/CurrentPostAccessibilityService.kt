@@ -3,7 +3,9 @@ package app.snaptok.overlay
 import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.graphics.Rect
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -19,7 +21,7 @@ import java.util.UUID
 /**
  * Tap-triggered multi-platform capture:
  * - Tier 1 (Browsers): reads the visible address bar directly with zero popup.
- * - Tier 2 (Social apps): runs safe Share -> Copy link automation on verified English controls.
+ * - Tier 2 (Social apps): uses recognised Share and Copy link controls.
  * Zero UI tree reads or clipboard polling when idle.
  */
 open class CurrentPostAccessibilityService : AccessibilityService() {
@@ -30,8 +32,8 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         val source: String,
         val profile: AppCaptureProfile,
         val deadline: Long,
+        val sourceWindow: Int,
         var openedShare: Boolean = false,
-        var usedSystemShareSheet: Boolean = false,
     )
 
     private data class Control(val node: AccessibilityNodeInfo, val actionId: Int) {
@@ -44,7 +46,6 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         /** The label is there, but only inside something clickable that does not carry it, such as a comment. */
         data object Unclear : ControlLookup
         data object Ambiguous : ControlLookup
-        data object TreeTruncated : ControlLookup
     }
 
     private sealed interface BrowserUrlLookup {
@@ -61,8 +62,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // No tree access, event content retention or monitoring outside a requested capture.
-        if (attempt != null) schedule()
+        // Android uses the package-scoped window events to update its node cache. The tap drives inspection.
     }
 
     override fun onInterrupt() {
@@ -102,6 +102,12 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
     private fun allowPlaylists(): Boolean =
         (application as? SnapTokApplication)?.container?.preferences?.snapshot()?.playlistMode != "off"
 
+    private fun readActiveRoot(): AccessibilityNodeInfo? {
+        // A same-window panel can change before its content event reaches the cache.
+        if (Build.VERSION.SDK_INT >= 33) clearCache()
+        return rootInActiveWindow
+    }
+
     private fun begin() {
         if (CurrentPostCapture.busy.value) { feedback("Capturing this post… Please wait.", SaveOutcome.WORKING); return }
         handler.removeCallbacksAndMessages(null)
@@ -114,7 +120,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
             feedback("Enable Save current post in SnapTok’s Floating Save settings.", SaveOutcome.NEEDS_ACTION)
             return
         }
-        val root = rootInActiveWindow
+        val root = readActiveRoot()
         val source = root?.packageName?.toString()
         val profile = CurrentPostRules.profileFor(source)
         if (profile == null) {
@@ -129,15 +135,17 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         }
         CurrentPostCapture.clearDiagnostic()
         CurrentPostCapture.tickets.clear()
-        val active = Attempt(requireNotNull(source), profile, SystemClock.elapsedRealtime() + CurrentPostRules.TIMEOUT_MS)
+        val captureRoot = requireNotNull(root)
+        val active = Attempt(requireNotNull(source), profile, SystemClock.elapsedRealtime() + CurrentPostRules.TIMEOUT_MS, captureRoot.windowId)
+        attempt = active
         CurrentPostCapture.busy.value = true
 
         // Tier 1: Mobile browser instant zero-popup address bar capture.
         if (profile.isBrowser) {
             val lookup = try {
-                findBrowserUrl(requireNotNull(root), active.source, allowAnyHttps(), allowPlaylists())
+                findBrowserUrl(captureRoot, active.source, allowAnyHttps(), allowPlaylists())
             } finally {
-                root?.let(::recycle)
+                recycle(captureRoot)
             }
             when (lookup) {
                 is BrowserUrlLookup.Found -> {
@@ -158,10 +166,12 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
             return
         }
 
-        root?.let(::recycle)
-        attempt = active
         feedback("Capturing ${profile.name} post…", SaveOutcome.WORKING)
-        inspectSafely()
+        try {
+            inspectWindow(active, captureRoot)
+        } finally {
+            recycle(captureRoot)
+        }
     }
 
     private fun findBrowserUrl(
@@ -171,58 +181,46 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         playlists: Boolean,
     ): BrowserUrlLookup {
         var hiddenBarSeen = false
-        // Fast O(1) lookup via Android's view-ID binder index before scanning the DOM.
+        val budget = ScanBudget(600)
+        // Prefer fully-qualified view IDs before considering the bounded fallback.
         for (id in CurrentPostRules.browserUrlBarIdsFor(sourcePackage)) {
-            val matched = runCatching { root.findAccessibilityNodeInfosByViewId("$sourcePackage:id/$id") }.getOrNull().orEmpty()
-            var extracted: String? = null
+            if (scanTimeMillis() >= budget.deadline) break
+            val matched = runCatching { findNodesByViewId(root, "$sourcePackage:id/$id") }.getOrNull().orEmpty()
+            val urls = mutableSetOf<String>()
             for (node in matched) {
                 try {
-                    if (extracted != null || node.isPassword || node.isFocused) continue
+                    if (budget.remaining-- <= 0 || node.packageName?.toString() != sourcePackage || node.isPassword || node.isFocused
+                    ) continue
                     if (!node.isVisibleToUser) {
                         hiddenBarSeen = true
                         continue
                     }
-                    extracted = CurrentPostRules.extractBrowserUrl(node.text, anyHttps, playlists)
+                    CurrentPostRules.extractBrowserUrl(node.text, anyHttps, playlists)?.let(urls::add)
                 } finally {
                     recycle(node)
                 }
             }
-            if (extracted != null) return BrowserUrlLookup.Found(extracted)
+            // A completed lookup can resolve one link even if its Binder call used the remaining scan time.
+            if (budget.remaining < 0 || urls.size > 1) return BrowserUrlLookup.NotFound
+            urls.singleOrNull()?.let { return BrowserUrlLookup.Found(it) }
         }
 
         // Bounded visible-first fallback for non-standard namespaces and synthetic trees.
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        @Suppress("DEPRECATION")
-        queue.add(AccessibilityNodeInfo.obtain(root))
-        var visited = 0
-        val deadline = SystemClock.elapsedRealtime() + 40L
-        try {
-            while (queue.isNotEmpty() && visited < 600 && SystemClock.elapsedRealtime() <= deadline) {
-                val node = queue.removeFirst()
-                val isRoot = visited == 0
-                visited++
-                try {
-                    if (node.isPassword) continue
-                    val resName = node.viewIdResourceName?.substringAfterLast('/').orEmpty()
-                    if (resName in CurrentPostRules.browserUrlBarIds) {
-                        if (!node.isVisibleToUser) {
-                            hiddenBarSeen = true
-                        } else if (!node.isFocused) {
-                            CurrentPostRules.extractBrowserUrl(node.text, anyHttps, playlists)?.let {
-                                return BrowserUrlLookup.Found(it)
-                            }
-                        }
-                    }
-                    if (!isRoot && !node.isVisibleToUser) continue
-                    for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
-                } finally {
-                    recycle(node)
+        val urls = mutableSetOf<String>()
+        val scan = walk(root, budget, Unit) { node, isRoot, _ ->
+            if (node.isPassword || node.packageName?.toString() != sourcePackage) return@walk null
+            val resName = node.viewIdResourceName?.substringAfterLast('/').orEmpty()
+            if (resName in CurrentPostRules.browserUrlBarIds) {
+                if (!node.isVisibleToUser) {
+                    hiddenBarSeen = true
+                } else if (!node.isFocused) {
+                    CurrentPostRules.extractBrowserUrl(node.text, anyHttps, playlists)?.let(urls::add)
                 }
             }
-            return if (hiddenBarSeen) BrowserUrlLookup.AddressBarHidden else BrowserUrlLookup.NotFound
-        } finally {
-            queue.forEach(::recycle)
+            if (isRoot || node.isVisibleToUser) Unit else null
         }
+        if (scan == ScanResult.COMPLETE) urls.singleOrNull()?.let { return BrowserUrlLookup.Found(it) }
+        return if (hiddenBarSeen && urls.isEmpty()) BrowserUrlLookup.AddressBarHidden else BrowserUrlLookup.NotFound
     }
 
     private fun inspectSafely() {
@@ -231,7 +229,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun schedule() { if (!handler.hasCallbacks(tick)) handler.postDelayed(tick, 250) }
+    private fun schedule() { if (!handler.hasCallbacks(tick)) handler.postDelayed(tick, POLL_INTERVAL_MS) }
 
     private fun inspect() {
         val active = attempt ?: return
@@ -256,79 +254,107 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
             cancel(message, reason, name)
             return
         }
-        val root = rootInActiveWindow
+        val root = readActiveRoot()
         if (root == null) { schedule(); return }
         try {
-            val rootPkg = root.packageName?.toString()
-            val onSystemSheet = active.openedShare && rootPkg in CurrentPostRules.systemShareSheetPackages
-            if (rootPkg != active.source && !onSystemSheet) {
-                cancel("You changed apps. Tap again on the $name post.", CaptureFailureReason.APP_SWITCHED, name)
-                return
-            }
-            when (val copyLookup = uniqueControl(root, copyRows = true) {
-                if (onSystemSheet) CurrentPostRules.isSystemShareSheetCopy(it)
-                else CurrentPostRules.isCopy(it, active.profile)
-            }) {
-                ControlLookup.Ambiguous -> {
-                    cancel("$name’s controls are ambiguous. Use Share → SnapTok.", CaptureFailureReason.AMBIGUOUS_CONTROLS, name)
-                    return
-                }
-                ControlLookup.TreeTruncated -> {
-                    cancel("$name’s screen is too complex to inspect safely. Use Share → SnapTok.", CaptureFailureReason.TREE_TRUNCATED, name)
-                    return
-                }
-                is ControlLookup.Found -> {
-                    active.usedSystemShareSheet = onSystemSheet
-                    val clickedAt = System.currentTimeMillis()
-                    val accepted = try { copyLookup.control.click() } finally { recycle(copyLookup.control.node) }
-                    if (!accepted) {
-                        cancel("$name did not accept Copy link. Use Share → SnapTok.", CaptureFailureReason.COPY_NOT_FOUND, name)
-                        return
-                    }
-                    handler.removeCallbacks(tick)
-                    attempt = null
-                    // Allow the host app to populate the clipboard before taking focus for Android's clipboard API.
-                    handler.postDelayed({
-                        runCatching { handOff(active, clickedAt) }.onFailure {
-                            cancel("Capture could not finish. Use Share → SnapTok.", CaptureFailureReason.INTERRUPTED, name)
-                        }
-                    }, 650)
-                    return
-                }
-                // The real control may still appear, or Share may lead to it.
-                ControlLookup.NotFound, ControlLookup.Unclear -> Unit
-            }
-            if (!active.openedShare && !onSystemSheet) {
-                when (val shareLookup = uniqueControl(root) { CurrentPostRules.isShare(it, active.profile) }) {
-                    ControlLookup.Ambiguous, ControlLookup.Unclear -> {
-                        cancel("$name’s Share controls are ambiguous. Use Share → SnapTok.", CaptureFailureReason.AMBIGUOUS_CONTROLS, name)
-                        return
-                    }
-                    ControlLookup.TreeTruncated -> {
-                        cancel("$name’s screen is too complex to inspect safely. Use Share → SnapTok.", CaptureFailureReason.TREE_TRUNCATED, name)
-                        return
-                    }
-                    ControlLookup.NotFound -> {
-                        schedule()
-                        return
-                    }
-                    is ControlLookup.Found -> {
-                        active.openedShare = true
-                        val accepted = try { shareLookup.control.click() } finally { recycle(shareLookup.control.node) }
-                        if (!accepted) {
-                            cancel("$name did not open Share. Use Share → SnapTok.", CaptureFailureReason.SHARE_NOT_FOUND, name)
-                            return
-                        }
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            cancel("$name’s controls changed. Use Share → SnapTok.", CaptureFailureReason.INTERRUPTED, name)
-            return
+            inspectWindow(active, root)
         } finally {
             recycle(root)
         }
+    }
+
+    private fun inspectWindow(active: Attempt, root: AccessibilityNodeInfo) {
+        val name = active.profile.name
+        val rootPkg = root.packageName?.toString()
+        val onSystemSheet = active.openedShare && isSystemShareSheet(rootPkg)
+        if ((!onSystemSheet && rootPkg != active.source) || (!active.openedShare && root.windowId != active.sourceWindow)) {
+            cancel("The active window changed. Tap again on the $name post.", CaptureFailureReason.APP_SWITCHED, name)
+            return
+        }
+        val copy = Selector(copyRows = true) {
+            if (onSystemSheet) CurrentPostRules.isSystemShareSheetCopy(it)
+            else CurrentPostRules.isCopy(it, active.profile)
+        }
+        val share = if (active.openedShare) null else Selector { CurrentPostRules.isShare(it, active.profile) }
+        val selectors = listOfNotNull(copy, share)
+        try {
+            val budget = ScanBudget(MAX_CONTROL_NODES)
+            val scan = walk(root, budget, selectors) { node, isRoot, remaining ->
+                if (node.isPassword || node.packageName?.toString() != rootPkg || (!isRoot && !node.isVisibleToUser)) {
+                    return@walk null
+                }
+                if (!node.isVisibleToUser || !node.isEnabled) return@walk remaining
+                remaining.filterNot { it.inspect(node, rootPkg, budget.deadline) }.takeIf { it.isNotEmpty() }
+            }
+            when (scan) {
+                ScanResult.NODE_LIMIT -> {
+                    cancel("$name’s screen is too complex to inspect safely. Use Share → SnapTok.", CaptureFailureReason.TREE_TRUNCATED, name)
+                    return
+                }
+                ScanResult.TIME_LIMIT -> {
+                    schedule()
+                    return
+                }
+                ScanResult.COMPLETE -> Unit
+            }
+            if (SystemClock.elapsedRealtime() >= active.deadline) {
+                schedule()
+                return
+            }
+            val copyLookup = copy.result()
+            val shareLookup = share?.result()
+            if (copyLookup == ControlLookup.Ambiguous ||
+                (copyLookup !is ControlLookup.Found && (shareLookup == ControlLookup.Ambiguous || shareLookup == ControlLookup.Unclear))
+            ) {
+                cancel("$name’s controls are ambiguous. Use Share → SnapTok.", CaptureFailureReason.AMBIGUOUS_CONTROLS, name)
+                return
+            }
+            val isCopy = copyLookup is ControlLookup.Found
+            val selector = if (isCopy) copy else share
+            val control = ((copyLookup as? ControlLookup.Found) ?: (shareLookup as? ControlLookup.Found))?.control
+            if (selector == null || control == null) {
+                schedule()
+                return
+            }
+            if (!selector.isCurrent(control, root, budget.deadline)) {
+                cancel("$name’s controls changed. Tap again on the post.", CaptureFailureReason.INTERRUPTED, name)
+                return
+            }
+            if (SystemClock.elapsedRealtime() >= active.deadline) {
+                schedule()
+                return
+            }
+            if (!allowed()) {
+                cancel("Capture stopped. No download was started.", CaptureFailureReason.CONSENT_REQUIRED, name)
+                return
+            }
+            if (isCopy) {
+                val clickedAt = System.currentTimeMillis()
+                val copyDeadline = SystemClock.elapsedRealtime() + COPY_WINDOW_SETTLE_MS
+                if (!control.click()) {
+                    cancel("$name did not accept Copy link. Use Share → SnapTok.", CaptureFailureReason.COPY_NOT_FOUND, name)
+                    return
+                }
+                handler.removeCallbacks(tick)
+                scheduleHandoff(active, clickedAt, copyDeadline, rootPkg.takeIf { onSystemSheet }, root.windowId)
+                return
+            }
+            if (!control.click()) {
+                cancel("$name did not open Share. Use Share → SnapTok.", CaptureFailureReason.SHARE_NOT_FOUND, name)
+                return
+            }
+            active.openedShare = true
+        } finally {
+            selectors.forEach(Selector::close)
+        }
         schedule()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun isSystemShareSheet(packageName: String?): Boolean {
+        if (packageName == null || packageName !in CurrentPostRules.systemShareSheetPackages) return false
+        val info = runCatching { packageManager.getApplicationInfo(packageName, 0) }.getOrNull() ?: return false
+        return info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
     }
 
     private fun handOffDirect(active: Attempt, directUrl: String) {
@@ -342,45 +368,36 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         launchReader(ticket)
     }
 
-    private fun handOff(active: Attempt, clickedAt: Long) {
-        if (!allowed() || SystemClock.elapsedRealtime() >= active.deadline) {
-            cancel("Capture expired. Tap again.", CaptureFailureReason.CLIPBOARD_TIMEOUT, active.profile.name)
-            return
-        }
-        val root = rootInActiveWindow
-        val rootPkg = root?.packageName?.toString()
-        val allowedSheet = active.usedSystemShareSheet && rootPkg in CurrentPostRules.systemShareSheetPackages
-        if (root == null || (rootPkg != active.source && !allowedSheet)) {
-            root?.let(::recycle)
-            cancel("Capture stopped because ${active.profile.name} is no longer active.", CaptureFailureReason.APP_SWITCHED, active.profile.name)
-            return
-        }
-        // Close only a share sheet we opened and can still recognise. Never blindly navigate Back.
-        val copyLookup = uniqueControl(root, copyRows = true) {
-            if (allowedSheet) CurrentPostRules.isSystemShareSheetCopy(it)
-            else CurrentPostRules.isCopy(it, active.profile)
-        }
-        recycle(root)
-        var dismissedSheet = false
-        if (copyLookup is ControlLookup.Found) {
-            recycle(copyLookup.control.node)
-            if (active.openedShare) {
-                performGlobalAction(GLOBAL_ACTION_BACK)
-                dismissedSheet = true
+    private fun scheduleHandoff(active: Attempt, clickedAt: Long, windowDeadline: Long, sheetPackage: String?, copyWindow: Int) {
+        handler.postDelayed({
+            runCatching {
+                if (!allowed()) {
+                    cancel("Capture stopped. No download was started.", CaptureFailureReason.CONSENT_REQUIRED, active.profile.name)
+                    return@postDelayed
+                }
+                val root = readActiveRoot()
+                val rootPkg = root?.packageName?.toString()
+                val sameSheet = rootPkg != null && rootPkg == sheetPackage && root?.windowId == copyWindow
+                root?.let(::recycle)
+                if (root == null && SystemClock.elapsedRealtime() < windowDeadline) {
+                    scheduleHandoff(active, clickedAt, windowDeadline, sheetPackage, copyWindow)
+                    return@postDelayed
+                }
+                if (rootPkg != active.source && !sameSheet) {
+                    cancel("The active app changed after Copy link. Tap again on the post.", CaptureFailureReason.APP_SWITCHED, active.profile.name)
+                    return@postDelayed
+                }
+                val ticket = CurrentPostCapture.tickets.issue(
+                    token = UUID.randomUUID().toString(),
+                    clickedAt = clickedAt,
+                    elapsedNow = SystemClock.elapsedRealtime(),
+                    sourcePackage = active.source,
+                )
+                launchReader(ticket)
+            }.onFailure {
+                cancel("Capture could not finish. Use Share → SnapTok.", CaptureFailureReason.INTERRUPTED, active.profile.name)
             }
-        }
-        val ticket = CurrentPostCapture.tickets.issue(
-            token = UUID.randomUUID().toString(),
-            clickedAt = clickedAt,
-            elapsedNow = SystemClock.elapsedRealtime(),
-            sourcePackage = active.source,
-        )
-        if (dismissedSheet) {
-            // Let the share sheet finish dismissing so it doesn't race SaveClipboardActivity focus.
-            handler.postDelayed({ launchReader(ticket) }, 150)
-        } else {
-            launchReader(ticket)
-        }
+        }, POLL_INTERVAL_MS)
     }
 
     private fun launchReader(ticket: CaptureTicketStore.Ticket) {
@@ -400,83 +417,135 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         }
     }
 
-    /**
-     * One visible, enabled, non-password action only. No guessed coordinates or scrolling. The clickable control must
-     * carry the label itself, name it on its action, or have a shape that [wrapsControl] accepts.
-     */
-    private fun uniqueControl(
-        root: AccessibilityNodeInfo,
-        copyRows: Boolean = false,
-        matches: (CharSequence?) -> Boolean,
-    ): ControlLookup {
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        val found = mutableListOf<Control>()
-        var unclear = false
-        @Suppress("DEPRECATION")
-        queue.add(AccessibilityNodeInfo.obtain(root))
-        var visited = 0
-        val deadline = SystemClock.elapsedRealtime() + 40L
-        val rootPkg = root.packageName?.toString()
-        try {
-            while (queue.isNotEmpty() && visited < 1_500 && SystemClock.elapsedRealtime() <= deadline) {
-                val node = queue.removeFirst()
-                val isRoot = visited == 0
-                visited++
-                try {
-                    if (node.isPassword) continue
-                    // Prune invisible off-screen ViewPager2/RecyclerView subtrees before descending.
-                    if (!isRoot && !node.isVisibleToUser) continue
-                    val labelledActions = node.actionList.filter { matches(it.label) }
-                    if (node.isVisibleToUser && node.isEnabled && node.packageName?.toString() == rootPkg && labelledActions.isNotEmpty()) {
-                        labelledActions.forEach { action ->
-                            if (found.none { sameControlNode(it.node, node) && it.actionId == action.id }) {
-                                @Suppress("DEPRECATION")
-                                found += Control(AccessibilityNodeInfo.obtain(node), action.id)
-                            }
+    private inner class Selector(
+        private val copyRows: Boolean = false,
+        private val matches: (CharSequence?) -> Boolean,
+    ) {
+        private val found = mutableListOf<Control>()
+        private var unclear = false
+
+        /** A declared action takes precedence over duplicate labels in its own descendants. */
+        fun inspect(node: AccessibilityNodeInfo, rootPkg: String?, deadline: Long): Boolean {
+            if (found.size > 1) return true
+            val labelledActions = node.actionList.filter { matches(it.label) }
+            if (labelledActions.isNotEmpty()) {
+                for (action in labelledActions) {
+                    add(node, action.id)
+                    if (found.size > 1) break
+                }
+                return true
+            }
+            if (!matches(node.text) && !matches(node.contentDescription)) return false
+            var target: AccessibilityNodeInfo? = copyNode(node)
+            try {
+                for (depth in 0..3) {
+                    val candidate = target ?: break
+                    if (candidate.isPassword || !candidate.isEnabled || !candidate.isVisibleToUser ||
+                        candidate.packageName?.toString() != rootPkg || scanTimeMillis() >= deadline
+                    ) break
+                    if (canClick(candidate)) {
+                        if (matches(candidate.text) || matches(candidate.contentDescription) ||
+                            wrapsControl(candidate, copyRows, matches, deadline)
+                        ) {
+                            add(candidate, AccessibilityNodeInfo.ACTION_CLICK)
+                        } else {
+                            unclear = true
                         }
-                        // Avoid false ambiguity from descendants inside a container that already declares the labelled action.
-                        continue
-                    } else if (node.isVisibleToUser && node.isEnabled && (matches(node.text) || matches(node.contentDescription))) {
-                        @Suppress("DEPRECATION")
-                        var target: AccessibilityNodeInfo? = AccessibilityNodeInfo.obtain(node)
-                        var depth = 0
-                        while (target != null && !canClick(target) && depth++ < 3) {
-                            val parent = target.parent
-                            recycle(target)
-                            target = parent
-                        }
-                        if (target != null) {
-                            val usable = canClick(target) && !target.isPassword && target.isEnabled && target.isVisibleToUser &&
-                                target.packageName?.toString() == rootPkg
-                            val labelled = matches(target.text) || matches(target.contentDescription) ||
-                                wrapsControl(target, copyRows, matches)
-                            if (usable && !labelled) unclear = true
-                            if (usable && labelled &&
-                                found.none { sameControlNode(it.node, target) && it.actionId == AccessibilityNodeInfo.ACTION_CLICK }
-                            ) {
-                                found += Control(target, AccessibilityNodeInfo.ACTION_CLICK)
-                            } else {
-                                recycle(target)
-                            }
-                        }
+                        break
                     }
-                    for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
+                    if (depth == 3) break
+                    val parent = candidate.parent
+                    recycle(candidate)
+                    target = parent
+                }
+            } finally {
+                target?.let(::recycle)
+            }
+            return false
+        }
+
+        private fun add(node: AccessibilityNodeInfo, actionId: Int) {
+            if (found.none { it.node == node && it.actionId == actionId }) {
+                found += Control(copyNode(node), actionId)
+            }
+        }
+
+        fun isCurrent(control: Control, root: AccessibilityNodeInfo, deadline: Long): Boolean {
+            val node = control.node
+            // Refresh goes back to the provider even on Android versions without explicit cache clearing.
+            if (!node.refresh() || node.windowId != root.windowId || node.packageName?.toString() != root.packageName?.toString() ||
+                node.isPassword || !node.isEnabled || !node.isVisibleToUser
+            ) return false
+            if (node.actionList.any { it.id == control.actionId && matches(it.label) }) return true
+            return control.actionId == AccessibilityNodeInfo.ACTION_CLICK && canClick(node) &&
+                (matches(node.text) || matches(node.contentDescription) || wrapsControl(node, copyRows, matches, deadline))
+        }
+
+        fun result(): ControlLookup = when {
+            found.size > 1 -> ControlLookup.Ambiguous
+            found.size == 1 -> ControlLookup.Found(found.single())
+            unclear -> ControlLookup.Unclear
+            else -> ControlLookup.NotFound
+        }
+
+        fun close() = found.forEach { recycle(it.node) }
+    }
+
+    internal open fun scanTimeMillis(): Long = SystemClock.elapsedRealtime()
+
+    internal open fun findNodesByViewId(root: AccessibilityNodeInfo, viewId: String): List<AccessibilityNodeInfo> =
+        root.findAccessibilityNodeInfosByViewId(viewId)
+
+    private inner class ScanBudget(
+        var remaining: Int,
+        val deadline: Long = scanTimeMillis() + SCAN_TIMEOUT_MS,
+    )
+
+    private enum class ScanResult { COMPLETE, TIME_LIMIT, NODE_LIMIT }
+
+    private class Frame<T : Any>(val node: AccessibilityNodeInfo, val children: T, var index: Int = 0)
+
+    /**
+     * Walk one branch at a time. Charge each child request to the budget, including null children,
+     * so a single wide node cannot bypass either the time or size limit.
+     */
+    private fun <T : Any> walk(
+        root: AccessibilityNodeInfo,
+        budget: ScanBudget,
+        initial: T,
+        visit: (AccessibilityNodeInfo, Boolean, T) -> T?,
+    ): ScanResult {
+        if (scanTimeMillis() >= budget.deadline) return ScanResult.TIME_LIMIT
+        val children = visit(root, true, initial)
+        if (children == null) {
+            return if (scanTimeMillis() >= budget.deadline) ScanResult.TIME_LIMIT else ScanResult.COMPLETE
+        }
+        val stack = ArrayDeque<Frame<T>>()
+        stack.addLast(Frame(root, children))
+        try {
+            while (stack.isNotEmpty()) {
+                if (scanTimeMillis() >= budget.deadline) return ScanResult.TIME_LIMIT
+                val frame = stack.last()
+                if (frame.index == frame.node.childCount) {
+                    if (stack.removeLast().node !== root) recycle(frame.node)
+                    continue
+                }
+                if (budget.remaining-- <= 0) return ScanResult.NODE_LIMIT
+                val child = frame.node.getChild(frame.index++) ?: continue
+                var retained = false
+                try {
+                    val next = visit(child, false, frame.children)
+                    if (next != null) {
+                        stack.addLast(Frame(child, next))
+                        retained = true
+                    }
                 } finally {
-                    recycle(node)
+                    if (!retained) recycle(child)
                 }
             }
-            if (found.size > 1) {
-                found.forEach { recycle(it.node) }
-                return ControlLookup.Ambiguous
-            }
-            if (queue.isNotEmpty()) {
-                found.forEach { recycle(it.node) }
-                return ControlLookup.TreeTruncated
-            }
-            return found.singleOrNull()?.let(ControlLookup::Found)
-                ?: if (unclear) ControlLookup.Unclear else ControlLookup.NotFound
+            return ScanResult.COMPLETE
         } finally {
-            queue.forEach(::recycle)
+            stack.forEach { if (it.node !== root) recycle(it.node) }
         }
     }
 
@@ -487,60 +556,44 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
      * count, which the parent may show itself; and, for [copyRows], an unlabelled row holding the label both as
      * text and as the description of its icon.
      */
-    private fun wrapsControl(target: AccessibilityNodeInfo, copyRows: Boolean, matches: (CharSequence?) -> Boolean): Boolean {
+    private fun wrapsControl(
+        target: AccessibilityNodeInfo,
+        copyRows: Boolean,
+        matches: (CharSequence?) -> Boolean,
+        deadline: Long,
+    ): Boolean {
         val bounds = Rect().also { target.getBoundsInScreen(it) }
         val limit = MAX_BUTTON_SIZE_DP * resources.displayMetrics.density
         if (bounds.isEmpty || bounds.height() > limit) return false
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        @Suppress("DEPRECATION")
-        queue.add(AccessibilityNodeInfo.obtain(target))
-        var visited = 0
+        var valid = true
         var texts = 0
         var icons = 0
         var counts = 0
-        try {
-            while (queue.isNotEmpty()) {
-                if (visited == MAX_BUTTON_NODES) return false
-                val node = queue.removeFirst()
-                val isTarget = visited == 0
-                visited++
-                try {
-                    if (!isTarget && !node.isVisibleToUser) continue
-                    if (node.isPassword || (!isTarget && canClick(node))) return false
-                    val labels = listOf(node.text, node.contentDescription).filterNot { it.isNullOrBlank() }
-                    when {
-                        labels.isEmpty() -> Unit
-                        labels.all(CurrentPostRules::isCount) -> counts++
-                        isTarget -> return false
-                        !labels.all(matches) -> return false
-                        node.text.isNullOrBlank() && !isTextView(node) -> icons++
-                        else -> texts++
-                    }
-                    for (i in 0 until node.childCount) node.getChild(i)?.let(queue::add)
-                } finally {
-                    recycle(node)
-                }
+        val scan = walk(target, ScanBudget(MAX_BUTTON_NODES - 1, deadline), Unit) { node, isTarget, _ ->
+            if (!isTarget && !node.isVisibleToUser) return@walk null
+            if (node.isPassword || node.packageName != target.packageName || (!isTarget && canClick(node))) {
+                valid = false
+                return@walk null
             }
-            val iconButton = icons == 1 && texts == 0 && counts <= 1 && bounds.width() <= limit
-            return iconButton || (copyRows && icons > 0 && texts > 0 && counts == 0)
-        } finally {
-            queue.forEach(::recycle)
+            val labels = listOf(node.text, node.contentDescription).filterNot { it.isNullOrBlank() }
+            when {
+                labels.isEmpty() -> Unit
+                labels.all(CurrentPostRules::isCount) -> counts++
+                isTarget || !labels.all(matches) -> valid = false
+                node.text.isNullOrBlank() && !isTextView(node) -> icons++
+                else -> texts++
+            }
+            if (valid) Unit else null
         }
+        val iconButton = icons == 1 && texts == 0 && counts <= 1 && bounds.width() <= limit
+        return scan == ScanResult.COMPLETE && valid && (iconButton || (copyRows && icons > 0 && texts > 0 && counts == 0))
     }
 
     private fun isTextView(node: AccessibilityNodeInfo) =
         node.className?.let { it.endsWith("TextView") || it.endsWith("EditText") } == true
 
-    private fun sameControlNode(a: AccessibilityNodeInfo, b: AccessibilityNodeInfo): Boolean {
-        if (a == b) return true
-        val boundsA = Rect().also { a.getBoundsInScreen(it) }
-        val boundsB = Rect().also { b.getBoundsInScreen(it) }
-        return !boundsA.isEmpty &&
-            boundsA == boundsB &&
-            a.windowId == b.windowId &&
-            a.className == b.className &&
-            a.viewIdResourceName == b.viewIdResourceName
-    }
+    @Suppress("DEPRECATION")
+    private fun copyNode(node: AccessibilityNodeInfo) = AccessibilityNodeInfo.obtain(node)
 
     private fun canClick(node: AccessibilityNodeInfo) =
         node.isClickable || node.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
@@ -563,6 +616,10 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val POLL_INTERVAL_MS = 250L
+        private const val COPY_WINDOW_SETTLE_MS = 1_000L
+        private const val SCAN_TIMEOUT_MS = 75L
+        private const val MAX_CONTROL_NODES = 1_500
         private const val MAX_BUTTON_SIZE_DP = 120
         private const val MAX_BUTTON_NODES = 24
         private var instance: CurrentPostAccessibilityService? = null
@@ -579,7 +636,10 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         /** Ends the capture that issued [token]. A reader left over from an earlier one changes nothing. */
         internal fun finishCapture(token: String) {
             if (!CurrentPostCapture.tickets.owns(token)) return
-            instance?.handler?.removeCallbacksAndMessages(null)
+            instance?.let {
+                it.handler.removeCallbacksAndMessages(null)
+                it.attempt = null
+            }
             CurrentPostCapture.busy.value = false
             CurrentPostCapture.tickets.clear()
         }

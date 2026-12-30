@@ -13,6 +13,7 @@ class CurrentPostRulesTest {
     }
     @Test fun staleFutureMissingAndExpiredClipboardAreRejected() {
         assertNull(CurrentPostRules.freshLink(url, 999, 1000, 1200))
+        assertNull(CurrentPostRules.freshLink(url, 1000, 1000, 1200))
         assertNull(CurrentPostRules.freshLink(url, 0, 1000, 1200))
         assertNull(CurrentPostRules.freshLink(url, 1400, 1000, 1200))
         assertNull(CurrentPostRules.freshLink(url, 1001, 1000, 9001))

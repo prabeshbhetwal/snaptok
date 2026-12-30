@@ -3,8 +3,11 @@ package app.snaptok.ui
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Bundle
 import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.view.WindowCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
@@ -28,6 +31,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 import java.util.UUID
+import kotlin.math.roundToLong
 
 class LibraryTrustTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -174,6 +178,7 @@ class LibraryTrustTest {
             launch { putExtra(EXTRA_DOWNLOAD_DETAILS_ID, id) }
             assertShown(By.text("Download details"))
             assertShown(By.text("Saved · 2 videos"))
+            assertShown(By.text("Share album"))
             find(By.desc("Open album $title")).click()
             assertShown(By.desc("Play video 1 of 2"))
             find(By.text("Next")).click()
@@ -187,6 +192,73 @@ class LibraryTrustTest {
         } finally {
             deleteRow(id)
             files.forEach { it.delete() }
+        }
+    }
+
+    @Test fun trimHandlesExposeExactAccessibleTimesAndCanBeAdjusted(): Unit = runBlocking {
+        val id = UUID.randomUUID().toString()
+        val title = "Trim fixture"
+        val file = File(context.cacheDir, "trim-$id.mp4")
+        val setProgress = AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id
+        fun findHandle(label: String, node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (node == null || node.contentDescription?.toString() == label) return node
+            return (0 until node.childCount).firstNotNullOfOrNull { findHandle(label, node.getChild(it)) }
+        }
+        fun handle(label: String): AccessibilityNodeInfo {
+            assertShown(By.desc(label))
+            return requireNotNull(findHandle(label, instrumentation.uiAutomation.rootInActiveWindow))
+        }
+        suspend fun assertTime(label: String, expected: String) {
+            val deadline = SystemClock.elapsedRealtime() + 10_000
+            while (true) {
+                val actual = AccessibilityNodeInfoCompat.wrap(handle(label)).stateDescription?.toString()
+                if (actual == expected) return
+                if (SystemClock.elapsedRealtime() >= deadline) fail("$label expected $expected, reported $actual")
+                delay(50)
+            }
+        }
+        fun adjust(label: String, fraction: Float) {
+            val node = handle(label)
+            assertTrue(node.actionList.any { it.id == setProgress })
+            assertTrue(node.performAction(setProgress, Bundle().apply {
+                putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, fraction)
+            }))
+        }
+
+        try {
+            instrumentation.context.assets.open("sample.mp4").use { input -> file.outputStream().use { input.copyTo(it) } }
+            val duration = readSavedMedia(context, Uri.fromFile(file)).durationMs
+            assertTrue("Expected a one-second fixture, found $duration ms", duration in 950L..1100L)
+            val quarter = formatTrimTime((duration * 0.25).roundToLong())
+            val threeQuarters = formatTrimTime((duration * 0.75).roundToLong())
+            container.dao.insert(DownloadJob(id, "https://www.tiktok.com/@trusttest/video/999999999999999976",
+                title = title, status = JobStatus.SAVED, requestKey = "trust-$id", mediaUri = Uri.fromFile(file).toString()))
+            launch { putExtra(EXTRA_DOWNLOAD_DETAILS_ID, id) }
+            find(By.desc("Video actions · $title")).click()
+            find(By.text("Trim / export audio")).click()
+            assertTime("Trim start", "0:00")
+            adjust("Trim start", 0.25f)
+            assertTime("Trim start", quarter)
+            adjust("Trim end", 0.75f)
+            assertTime("Trim end", threeQuarters)
+            assertTime("Trim start", quarter)
+        } finally {
+            deleteRow(id)
+            file.delete()
+        }
+    }
+
+    @Test fun failedExportDescribesUnflaggedOutputAsPartial(): Unit = runBlocking {
+        val id = UUID.randomUUID().toString()
+        try {
+            container.dao.insert(DownloadJob(id, "https://www.tiktok.com/@trusttest/video/999999999999999975",
+                title = "Export fixture", status = JobStatus.FAILED, requestKey = "export:$id",
+                mediaUri = "content://snaptok.fixture/$id", audioOnly = true))
+            launch { putExtra(EXTRA_DOWNLOAD_DETAILS_ID, id) }
+            assertShown(By.text("1 partial file"))
+            assertShown(By.text("Delete partial files…"))
+        } finally {
+            deleteRow(id)
         }
     }
 
@@ -430,6 +502,7 @@ class LibraryTrustTest {
         val prompt = By.text("Delete saved file?")
         fun openPrompt() {
             find(By.desc("Photo album actions · Single fixture")).click()
+            assertShown(By.text("Share saved file"))
             find(By.text("Delete file…")).click()
             assertShown(prompt)
         }

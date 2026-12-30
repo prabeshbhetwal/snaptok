@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -19,6 +20,7 @@ import android.graphics.Point
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -26,6 +28,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.view.Choreographer
+import android.view.Display
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -56,6 +59,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -65,6 +71,8 @@ import kotlin.math.sqrt
 /** Optional, user-started Titanium floating shutter with ColorOS 17 spring edge-docking & 1-tap capture. */
 class FloatingSaveService : Service() {
     private lateinit var manager: WindowManager
+    private lateinit var display: Display
+    private lateinit var overlayContext: Context
     private lateinit var prefs: SharedPreferences
     private var button: FloatingButton? = null
     private var dismissTarget: TextView? = null
@@ -101,9 +109,11 @@ class FloatingSaveService : Service() {
 
     private lateinit var position: WindowManager.LayoutParams
     private var registered = false
-    private var lastTap = 0L
+    private var lastTap = -TAP_INTERVAL_MS
 
-    private val changed = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+    private val changed = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        // Dock actions update their own position. Restoring it here would snap before the spring starts.
+        if (key == "right" || key == "y") return@OnSharedPreferenceChangeListener
         button?.let {
             it.alpha = opacity(prefs.getFloat("opacity", .75f))
             rebuildContentDescription()
@@ -121,18 +131,41 @@ class FloatingSaveService : Service() {
         override fun onReceive(context: Context, intent: Intent) { updateVisibility() }
     }
 
+    private val repositionAfterConfiguration = Runnable {
+        if (button != null) {
+            cancelSpringDock()
+            restorePosition()
+            updatePosition()
+        }
+    }
+
+    private val overlayConfiguration = object : ComponentCallbacks {
+        override fun onConfigurationChanged(newConfig: Configuration) = scheduleReposition()
+        override fun onLowMemory() = Unit
+    }
+
     override fun onBind(intent: Intent?) = null
 
     override fun onCreate() {
         super.onCreate()
         FloatingPlaylistReads.start()
-        manager = getSystemService(WindowManager::class.java)
+        display = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+        val displayContext = createDisplayContext(display)
+        overlayContext = if (Build.VERSION.SDK_INT >= 30) {
+            displayContext.createWindowContext(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null)
+        } else displayContext
+        manager = overlayContext.getSystemService(WindowManager::class.java)
+        if (Build.VERSION.SDK_INT >= 31) overlayContext.registerComponentCallbacks(overlayConfiguration)
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE)
         prefs.registerOnSharedPreferenceChangeListener(changed)
         scope.launch {
             var previous: Map<String, String>? = null
             val since = System.currentTimeMillis() - 600_000L
-            (application as SnapTokApplication).container.dao.observeFloatingSummary(since).collect { jobs ->
+            val container = (application as SnapTokApplication).container
+            val live = container.engine.transfers.map { rows -> rows.mapValues { it.value.percent } }.distinctUntilChanged()
+            container.dao.observeFloatingSummary(since).combine(live) { jobs, progress ->
+                jobs.map { row -> progress[row.id]?.let { row.copy(progress = it) } ?: row }
+            }.collect { jobs ->
                 val activeJobs = jobs.filter { it.status in listOf(JobStatus.QUEUED, JobStatus.DOWNLOADING, JobStatus.RETRYING, JobStatus.SAVING) }
                 val current = activeJobs.firstOrNull { it.status == JobStatus.DOWNLOADING && it.progress > 0 }
                 button?.apply {
@@ -154,7 +187,7 @@ class FloatingSaveService : Service() {
                     activeFeedbackText = feedback.text
                     button?.apply {
                         message = feedback.outcome.badge()
-                        ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_POLITE)
+                        accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
                         rebuildContentDescription()
                         alpha = 1f
                         invalidate()
@@ -170,7 +203,7 @@ class FloatingSaveService : Service() {
                         activeFeedbackText = null
                         button?.apply {
                             message = ""
-                            ViewCompat.setAccessibilityLiveRegion(this, ViewCompat.ACCESSIBILITY_LIVE_REGION_NONE)
+                            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_NONE
                             rebuildContentDescription()
                             alpha = opacity(prefs.getFloat("opacity", .75f))
                             invalidate()
@@ -229,11 +262,14 @@ class FloatingSaveService : Service() {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.LEFT
-            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            useOverlayInsets()
         }
         restorePosition()
         var longPressed = false
-        val view = FloatingButton(this).apply {
+        val view = FloatingButton(overlayContext) {
+            // Android 11 has WindowContext bounds and delivers window configuration through the attached view.
+            if (Build.VERSION.SDK_INT == 30) scheduleReposition()
+        }.apply {
             contentDescription = actionLabel()
             setImageResource(R.drawable.ic_download)
             // Dual-contrast Titanium shutter: obsidian core + crisp alabaster halo (18.37:1 on white, 16.74:1 halo on black).
@@ -268,7 +304,8 @@ class FloatingSaveService : Service() {
                 val nextIme = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
                 if (nextIme != imeInsetBottomPx) {
                     imeInsetBottomPx = nextIme
-                    clampPosition()
+                    cancelSpringDock()
+                    if (activeTracker == null) restorePosition() else clampPosition()
                     updatePosition()
                 }
                 insets
@@ -286,6 +323,7 @@ class FloatingSaveService : Service() {
         var windowY = 0
         var dragged = false
         var hoveringDismiss = false
+        var multiplePointers = false
         val slop = ViewConfiguration.get(this).scaledTouchSlop
 
         view.setOnTouchListener { _, event ->
@@ -300,6 +338,7 @@ class FloatingSaveService : Service() {
                     windowY = position.y
                     dragged = false
                     hoveringDismiss = false
+                    multiplePointers = false
                     longPressed = false
                     handler.removeCallbacks(fade)
                     view.animate().cancel()
@@ -313,7 +352,15 @@ class FloatingSaveService : Service() {
                     }
                     false
                 }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    multiplePointers = true
+                    view.cancelLongPress()
+                    view.isPressed = false
+                    hideDismissTarget()
+                    true
+                }
                 MotionEvent.ACTION_MOVE -> {
+                    if (multiplePointers || longPressed) return@setOnTouchListener true
                     activeTracker?.addMovement(event)
                     if (!dragged && (abs(event.rawX - startX) > slop || abs(event.rawY - startY) > slop)) {
                         dragged = true
@@ -365,7 +412,8 @@ class FloatingSaveService : Service() {
                         it.recycle()
                     }
                     activeTracker = null
-                    val dropToDismiss = dragged && hoveringDismiss && event.actionMasked == MotionEvent.ACTION_UP
+                    val released = event.actionMasked == MotionEvent.ACTION_UP && !multiplePointers
+                    val dropToDismiss = released && dragged && hoveringDismiss
                     hideDismissTarget()
                     if (dropToDismiss) {
                         if (prefs.getBoolean("haptic", true)) {
@@ -375,7 +423,10 @@ class FloatingSaveService : Service() {
                         stopSelf()
                         return@setOnTouchListener true
                     }
-                    if (dragged) {
+                    if (dragged && !released) {
+                        restorePosition()
+                        updatePosition()
+                    } else if (dragged) {
                         val safe = safeBounds()
                         val maxX = (safe.right - position.width).coerceAtLeast(safe.left)
                         val maxY = (safe.bottom - position.height).coerceAtLeast(safe.top)
@@ -397,7 +448,7 @@ class FloatingSaveService : Service() {
                         }
                         view.isPressed = false
                     }
-                    if (event.actionMasked == MotionEvent.ACTION_UP && !dragged && !longPressed) view.performClick()
+                    if (released && !dragged && !longPressed) view.performClick()
                     view.isPressed = false
                     resetFade()
                     true
@@ -473,7 +524,7 @@ class FloatingSaveService : Service() {
 
     private fun handleTap() {
         val now = SystemClock.elapsedRealtime()
-        if (now - lastTap < 800 || getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
+        if (now - lastTap < TAP_INTERVAL_MS || getSystemService(KeyguardManager::class.java).isKeyguardLocked) return
         lastTap = now
         if (prefs.getBoolean("haptic", true)) {
             button?.performHapticFeedback(if (Build.VERSION.SDK_INT >= 30) HapticFeedbackConstants.CONFIRM else HapticFeedbackConstants.VIRTUAL_KEY)
@@ -501,14 +552,15 @@ class FloatingSaveService : Service() {
 
     private fun rebuildContentDescription() {
         val view = button ?: return
-        view.contentDescription = buildString {
-            append(actionLabel())
+        view.contentDescription = actionLabel()
+        val state = buildList {
             if (view.count > 0) {
-                append(", ${view.count} active")
-                if (view.progress > 0) append(", ${view.progress}% on current download")
+                add(if (view.count == 1) "1 active download" else "${view.count} active downloads")
+                if (view.progress > 0) add("${view.progress}% on current download")
             }
-            activeFeedbackText?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+            activeFeedbackText?.takeIf { it.isNotBlank() }?.let(::add)
         }
+        ViewCompat.setStateDescription(view, state.takeIf { it.isNotEmpty() }?.joinToString(", "))
     }
 
     private fun openQuickActions() {
@@ -518,6 +570,7 @@ class FloatingSaveService : Service() {
     }
 
     private fun switchDockedEdge() {
+        cancelSpringDock()
         val nextRight = !prefs.getBoolean("right", true)
         prefs.edit { putBoolean("right", nextRight) }
         restorePosition()
@@ -529,8 +582,8 @@ class FloatingSaveService : Service() {
         if (dismissTarget != null) return
         val density = resources.displayMetrics.density
         val safe = safeBounds()
-        val label = TextView(this).apply {
-            text = "✕  Hide"
+        val label = TextView(overlayContext).apply {
+            setText(R.string.hide_floating_save)
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
@@ -547,6 +600,8 @@ class FloatingSaveService : Service() {
             elevation = 6f * density
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
+        val unspecified = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        label.measure(unspecified, unspecified)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -556,8 +611,10 @@ class FloatingSaveService : Service() {
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT,
         ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = (safe.bottom - (56 * density).roundToInt()).coerceAtLeast(safe.top)
+            gravity = Gravity.TOP or Gravity.LEFT
+            useOverlayInsets()
+            x = safe.left + ((safe.width() - label.measuredWidth) / 2).coerceAtLeast(0)
+            y = (safe.bottom - maxOf((56 * density).roundToInt(), label.measuredHeight)).coerceAtLeast(safe.top)
         }
         if (runCatching { manager.addView(label, params) }.isSuccess) {
             dismissTarget = label
@@ -579,10 +636,10 @@ class FloatingSaveService : Service() {
 
     private fun isOverDismissTarget(centerX: Float, centerY: Float): Boolean {
         val params = dismissTargetParams ?: return false
-        val safe = safeBounds()
+        val target = dismissTarget ?: return false
         val density = resources.displayMetrics.density
-        val targetCenterX = (safe.left + safe.right) / 2f
-        val targetCenterY = params.y + 22f * density
+        val targetCenterX = params.x + target.measuredWidth / 2f
+        val targetCenterY = params.y + target.measuredHeight / 2f
         return hypot((centerX - targetCenterX).toDouble(), (centerY - targetCenterY).toDouble()) <= 68f * density
     }
 
@@ -590,6 +647,17 @@ class FloatingSaveService : Service() {
         dismissTarget?.let { runCatching { manager.removeView(it) } }
         dismissTarget = null
         dismissTargetParams = null
+    }
+
+    private fun WindowManager.LayoutParams.useOverlayInsets() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            // Keep LayoutParams coordinates in the full window frame. safeBounds applies the insets once.
+            flags = flags or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+            setFitInsetsTypes(0)
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        } else {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -604,26 +672,16 @@ class FloatingSaveService : Service() {
                 WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
             )
             val liveIme = maxOf(imeInsetBottomPx, metrics.windowInsets.getInsets(WindowInsets.Type.ime()).bottom)
-            val bottomInset = maxOf(insets.bottom, liveIme) + edgeMargin
-            return Rect(
-                (bounds.left + insets.left + edgeMargin).coerceAtMost(bounds.right),
-                (bounds.top + insets.top + edgeMargin).coerceAtMost(bounds.bottom),
-                (bounds.right - insets.right - edgeMargin).coerceAtLeast(bounds.left),
-                (bounds.bottom - bottomInset).coerceAtLeast(bounds.top),
-            )
+            return insetOverlayBounds(bounds.width(), bounds.height(), insets.left, insets.top, insets.right,
+                maxOf(insets.bottom, liveIme), edgeMargin)
         }
-        val size = Point().also { manager.defaultDisplay.getSize(it) }
-        val statusBar = runCatching {
-            val resId = resources.getIdentifier("status_bar_height", "dimen", "android")
-            if (resId > 0) resources.getDimensionPixelSize(resId) else (28 * density).roundToInt()
-        }.getOrDefault((28 * density).roundToInt())
-        val navBar = maxOf(imeInsetBottomPx, (56 * density).roundToInt())
-        return Rect(
-            edgeMargin,
-            statusBar + edgeMargin,
-            (size.x - edgeMargin).coerceAtLeast(edgeMargin),
-            (size.y - navBar - edgeMargin).coerceAtLeast(statusBar + edgeMargin),
+        val size = Point().also { display.getSize(it) }
+        val insets = button?.let(ViewCompat::getRootWindowInsets)?.getInsetsIgnoringVisibility(
+            WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout(),
         )
+        val statusBar = insets?.top ?: (28 * density).roundToInt()
+        val navBar = maxOf(imeInsetBottomPx, insets?.bottom ?: (56 * density).roundToInt())
+        return insetOverlayBounds(size.x, size.y, insets?.left ?: 0, statusBar, insets?.right ?: 0, navBar, edgeMargin)
     }
 
     private fun clampPosition() {
@@ -639,7 +697,8 @@ class FloatingSaveService : Service() {
         val maxX = (safe.right - position.width).coerceAtLeast(safe.left)
         val maxY = (safe.bottom - position.height).coerceAtLeast(safe.top)
         position.x = if (prefs.getBoolean("right", true)) maxX else safe.left
-        position.y = safe.top + (prefs.getFloat("y", .5f).coerceIn(0f, 1f) * (maxY - safe.top).coerceAtLeast(0)).roundToInt()
+        val savedY = prefs.getFloat("y", .5f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: .5f
+        position.y = safe.top + (savedY * (maxY - safe.top)).roundToInt()
     }
 
     private fun updatePosition() {
@@ -653,14 +712,15 @@ class FloatingSaveService : Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (button != null) {
-            cancelSpringDock()
-            restorePosition()
-            updatePosition()
-        }
+        if (Build.VERSION.SDK_INT < 30) scheduleReposition()
+    }
+
+    private fun scheduleReposition() {
+        if (!handler.hasCallbacks(repositionAfterConfiguration)) handler.post(repositionAfterConfiguration)
     }
 
     override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= 31) overlayContext.unregisterComponentCallbacks(overlayConfiguration)
         cancelSpringDock()
         hideDismissTarget()
         activeTracker?.recycle()
@@ -700,12 +760,20 @@ class FloatingSaveService : Service() {
         const val PREFS = "floating-save"
         const val HIDE = "app.snaptok.HIDE_FLOATING_SAVE"
         private const val CHANNEL = "floating-save"
+        private const val TAP_INTERVAL_MS = 800L
         private val mutableActive = MutableStateFlow(false)
         val active = mutableActive.asStateFlow()
         fun buttonSize(value: Int) = value.coerceIn(48, 80)
         fun opacity(value: Float) = if (value.isFinite()) value.coerceIn(.25f, 1f) else .45f
         fun idleOpacity(value: Float) = maxOf(0.45f, opacity(value) * 0.65f)
     }
+}
+
+internal fun insetOverlayBounds(width: Int, height: Int, left: Int, top: Int, right: Int, bottom: Int, margin: Int): Rect {
+    val safeLeft = (left + margin).coerceAtMost(width)
+    val safeTop = (top + margin).coerceAtMost(height)
+    return Rect(safeLeft, safeTop, (width - right - margin).coerceAtLeast(safeLeft),
+        (height - bottom - margin).coerceAtLeast(safeTop))
 }
 
 private object ViewCompatActions {

@@ -3,6 +3,26 @@
 All notable user-facing changes to SnapTok for Android are documented here.
 Release notes in GitHub Releases and the in-app updater are generated from this file.
 
+## [2.2.0] - 2026-12-31
+
+### New
+- Use Paste & Save for a single link, or preview it first to choose what to download.
+- Check the files before sharing an album. Subtitles and earlier copies are separate choices.
+- Play saved subtitles, double-tap to seek ten seconds, and adjust trim handles down to milliseconds.
+
+### Improved
+- The Library shows which files still need attention. Largest and Longest now work even when thumbnails leave memory.
+- Watch download speed, estimated time and item numbers when the source provides them.
+- A smaller installer includes updated download support. New installations start with the gallery grid and MP4. Your existing choices stay in place.
+- Photo albums handle more link formats and rotated images. Vertical slideshows use the short edge for the selected quality.
+
+### Fixed
+- Repairing a save keeps earlier files when the contents differ. Interrupted album deletions can be finished or retried.
+- Playlist selections survive rotation. Limits and unavailable entries are shown before you lose track of them.
+- Retry with current defaults now applies filename, folder and metadata choices.
+- Fixed problems with Instagram share links, original audio, stalled downloads and some mobile networks.
+- An unavailable update feed now gives you a way to retry.
+
 ## [2.1.1] - 2026-12-29
 
 ### New

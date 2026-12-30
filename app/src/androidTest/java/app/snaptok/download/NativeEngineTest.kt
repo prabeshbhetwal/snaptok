@@ -60,5 +60,6 @@ class NativeEngineTest : FakeEngineRelease() {
         val checksums = assets.open("engine-signature/SHA2-256SUMS").use { it.readBytes() }
         val signature = assets.open("engine-signature/SHA2-256SUMS.sig").use { it.readBytes() }
         EngineSignature.upstream(instrumentation.targetContext).verify(checksums, signature)
+        assertTrue(checksums.decodeToString().lineSequence().any { it == "${BundledExtractor.SHA256}  yt-dlp" })
     }
 }

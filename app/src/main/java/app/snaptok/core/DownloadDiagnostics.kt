@@ -8,6 +8,27 @@ import java.util.Locale
 object DownloadDiagnostics {
     const val STALE_DAYS = 21L
     private val versionDate = Regex("^(\\d{4})\\.(\\d{2})\\.(\\d{2})")
+    private val httpCode = Regex("""(?i)\bhttp(?: error)?[: \t]+([1-5]\d\d)\b""")
+
+    /** Store only fixed categories and HTTP codes. Free-form provider messages can contain private data. */
+    internal fun failureDetail(error: Throwable, retryable: Boolean): String {
+        val category = when (error) {
+            is ShareLinkException -> "Share redirect"
+            is app.snaptok.download.StalledEngineException -> "Engine stalled"
+            is app.snaptok.download.MediaVerificationException -> "Media verification"
+            is app.snaptok.download.PhotoHttpException -> "Photo request"
+            is app.snaptok.download.NativeExtractorException -> "Extraction"
+            is java.net.SocketTimeoutException -> "Connection timeout"
+            is java.net.UnknownHostException -> "Host lookup"
+            is javax.net.ssl.SSLException -> "TLS"
+            is java.io.FileNotFoundException -> "File access"
+            is java.io.IOException -> "I/O"
+            else -> "Processing"
+        }
+        val codes = httpCode.findAll(error.message.orEmpty()).map { it.groupValues[1] }.distinct().take(3).toList()
+        return listOfNotNull(category, codes.takeIf { it.isNotEmpty() }?.joinToString(", ", prefix = "HTTP "),
+            if (retryable) "temporary" else "action needed").joinToString(" · ")
+    }
 
     private val sensitiveQueryKeys = setOf(
         "token", "access_token", "refresh_token", "id_token", "auth", "auth_token", "sig", "signature",

@@ -351,6 +351,7 @@ internal fun downloadRecovery(
         reason.startsWith("Custom extractor flags were rejected") ->
             DownloadRecovery(DownloadRecoveryAction.EDIT_FLAGS, message)
         reason.startsWith("This video is private, removed or unavailable.") ||
+            reason.startsWith("Instagram could not resolve this share link.") ||
             reason.startsWith("The source blocked this request.") ||
             reason.startsWith("The source is limiting requests.") ||
             reason.startsWith("This post has no supported video or TikTok photo album.") ||
@@ -359,6 +360,7 @@ internal fun downloadRecovery(
             reason.startsWith("Live streams cannot be saved.") ->
             DownloadRecovery(DownloadRecoveryAction.OPEN_ORIGINAL, message)
         reason.startsWith("The source is temporarily unavailable.") ||
+            reason.startsWith("The download stopped making progress.") ||
             reason.startsWith("The download was interrupted.") ||
             reason.startsWith("A secure HTTPS connection could not be verified.") ||
             reason.startsWith("Could not save the video. Check free storage,") ->

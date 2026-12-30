@@ -60,7 +60,7 @@ class PhotoMetadataTest {
         val error = assertThrows(IOException::class.java) {
             runBlocking { downloader.downloadIfPhoto(DownloadJob("photos", POST), context.cacheDir) {} }
         }
-        assertEquals(listOf(PAGE), requested)
+        assertEquals(listOf(POST), requested)
         assertTrue(app.snaptok.core.FailurePolicy.classify(error).retryable)
     }
 
@@ -73,13 +73,13 @@ class PhotoMetadataTest {
             }}}}}</script>"""
         val downloader = PhotoDownloader(context, publicHost) { url ->
             requested += url.toString()
-            response(url, if (url.toString() == PAGE) partial else embed)
+            response(url, if (url.toString() == EMBED) embed else partial)
         }
         val error = assertThrows(PhotoPostException::class.java) {
             runBlocking { downloader.downloadIfPhoto(DownloadJob("photos", POST), context.cacheDir) {} }
         }
         assertTrue(error.message.orEmpty().contains("Image 2"))
-        assertEquals(listOf(PAGE, "https://www.tiktok.com/embed/v2/123456789"), requested)
+        assertEquals(listOf(POST, PAGE, EMBED), requested)
     }
 
     @Test fun providerRestrictionStopsBeforeEmbedOrMediaRequests() {
@@ -92,7 +92,7 @@ class PhotoMetadataTest {
                 runBlocking { downloader.downloadIfPhoto(DownloadJob("photos", POST), context.cacheDir) {} }
             }
             assertFalse(app.snaptok.core.FailurePolicy.classify(error).retryable)
-            assertEquals(listOf(PAGE), requested)
+            assertEquals(listOf(POST), requested)
         }
     }
 
@@ -101,7 +101,7 @@ class PhotoMetadataTest {
         val local = InetAddress.getByAddress(byteArrayOf(10, 0, 0, 1))
         val album = html(JSONArray().put(image("first")))
         // The page itself, a photo, and the target of a redirect.
-        for ((blocked, allowed) in listOf("www.tiktok.com" to emptyList<String>(), "p16.tiktokcdn.com" to listOf(PAGE), "m.tiktok.com" to listOf(PAGE))) {
+        for ((blocked, allowed) in listOf("www.tiktok.com" to emptyList<String>(), "p16.tiktokcdn.com" to listOf(POST), "m.tiktok.com" to listOf(POST))) {
             val requested = mutableListOf<String>()
             val downloader = PhotoDownloader(context, { host -> if (host == blocked) arrayOf(local) else publicHost(host) }) { url ->
                 requested += url.toString()
@@ -148,5 +148,6 @@ class PhotoMetadataTest {
         val publicHost = { _: String -> arrayOf(InetAddress.getByAddress(byteArrayOf(8, 8, 8, 8))) }
         const val POST = "https://www.tiktok.com/@creator/photo/123456789"
         const val PAGE = "https://www.tiktok.com/@creator/video/123456789"
+        const val EMBED = "https://www.tiktok.com/embed/v2/123456789"
     }
 }

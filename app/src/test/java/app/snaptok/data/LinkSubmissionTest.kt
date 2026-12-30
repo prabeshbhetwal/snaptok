@@ -31,6 +31,7 @@ class LinkSubmissionTest {
     private var settings = DownloadSettings()
     private var playlist = (1..80).map(::video)
     private var capReached = false
+    private var unavailable = 0
     private var unreadable = false
     private var cancelWhileReading = false
     private var schedulingFails: (Int) -> Boolean = { false }
@@ -55,9 +56,9 @@ class LinkSubmissionTest {
         val stored = dao
         val watched = object : DownloadDao by stored {
             override suspend fun findRequest(key: String) = stored.findRequest(key).also { onLookedUp() }
-            override suspend fun requestOptions(id: String, unmetered: Boolean, charging: Boolean, limit: Int) {
+            override suspend fun requestOptions(id: String, options: DownloadOptions) {
                 onOptions()
-                stored.requestOptions(id, unmetered, charging, limit)
+                stored.requestOptions(id, options)
             }
         }
         submission = LinkSubmission(
@@ -68,13 +69,23 @@ class LinkSubmissionTest {
                 requestedCaps += cap
                 check(!unreadable)
                 if (cancelWhileReading) currentCoroutineContext()[Job]?.cancel()
-                PlaylistItems(playlist, capReached)
+                PlaylistItems(playlist, capReached, unavailable)
             },
             playlistFailure = { "Could not read the playlist queue." },
         )
     }
 
     @After fun teardown() { db.close() }
+
+    @Test fun audioBatchLeavesExplicitPhotoPostsForReview() = runBlocking {
+        val photo = "https://www.tiktok.com/@sample/photo/1234567890"
+        val result = submission.saveBatch(listOf(photo, video(1))) { DownloadOptions(audioOnly = true) }
+        assertEquals(listOf(photo), result.leftover)
+        assertTrue(result.message.contains("Audio only"))
+        val queued = dao.incomplete().single()
+        assertEquals(video(1), queued.url)
+        assertTrue(queued.audioOnly)
+    }
 
     private fun whole(cap: Int = 50) { settings = DownloadSettings(playlistMode = "whole", playlistCap = cap) }
     private suspend fun tap(url: String) = submission.submit(url, mayExpand = true)
@@ -142,6 +153,16 @@ class LinkSubmissionTest {
         assertEquals(SaveOutcome.FAILED, result.outcome)
         assertEquals("No downloadable items found in this playlist (playlist limit 10)", result.message)
         assertTrue(submission.saveBatch(listOf(PLAYLIST)) { DownloadOptions() }.message.contains("Playlist limit 10 reached"))
+    }
+
+    @Test fun unavailablePlaylistEntriesRemainVisibleWhenNoneCanBeSaved() = runBlocking {
+        whole()
+        playlist = emptyList()
+        unavailable = 3
+        val result = tap(PLAYLIST)
+        assertEquals(SaveOutcome.FAILED, result.outcome)
+        assertTrue(result.message.contains("could not read 3"))
+        assertTrue(dao.all().isEmpty())
     }
 
     @Test fun emptyPlaylistIsNotSavedAsASingleLink() = runBlocking {

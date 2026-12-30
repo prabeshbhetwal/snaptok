@@ -26,11 +26,11 @@ cp -R "$python_root/arm64-v8a/corresponding-source/." "$bundle/upstream/"
 cp -R "$python_root/arm64-v8a/notices" "$bundle/python-notices"
 
 curl -fsSL --retry 2 --connect-timeout 15 --max-time 90 \
-    -o "$bundle/upstream/yt-dlp-696c0673.tar.gz" \
-    https://codeload.github.com/yt-dlp/yt-dlp/tar.gz/696c0673e9e06bf50514a11e6796644771ce330e
+    -o "$bundle/upstream/yt-dlp-0a046790.tar.gz" \
+    https://codeload.github.com/yt-dlp/yt-dlp/tar.gz/0a046790f7f0bbf3b8e8e5d518ed3e1d4f7beb2e
 curl -fsSL --retry 2 --connect-timeout 15 --max-time 90 \
-    -o "$bundle/upstream/yt-dlp-ejs-4fb477f4.tar.gz" \
-    https://codeload.github.com/yt-dlp/ejs/tar.gz/4fb477f4af56880cfd324c48bd4294a2d2294e50
+    -o "$bundle/upstream/yt-dlp-ejs-5af8de3b.tar.gz" \
+    https://codeload.github.com/yt-dlp/ejs/tar.gz/5af8de3bb853104ef77f0718d3f08cd75e7735f6
 
 for abi in arm64-v8a armeabi-v7a x86_64; do
     media_records="$bundle/build-records/$abi/media"

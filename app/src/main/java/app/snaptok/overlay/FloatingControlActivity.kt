@@ -8,7 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,19 +18,22 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -58,10 +61,8 @@ class FloatingControlActivity : ComponentActivity() {
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { finish() }
+                        .pointerInput(Unit) { detectTapGestures { finish() } }
+                        .systemBarsPadding()
                         .padding(24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -70,14 +71,14 @@ class FloatingControlActivity : ComponentActivity() {
                             .widthIn(max = 360.dp)
                             .fillMaxWidth()
                             .border(1.dp, semantics.hairline, RoundedCornerShape(24.dp))
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) {},
+                            .pointerInput(Unit) { detectTapGestures {} },
                         shape = RoundedCornerShape(24.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
                     ) {
-                        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Column(
+                            Modifier.verticalScroll(rememberScrollState()).padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             Text("SnapTok", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
                             Text(
                                 if (oneTapMode) "1-tap current-post capture active" else "Save copied link mode",
@@ -100,7 +101,7 @@ class FloatingControlActivity : ComponentActivity() {
                                 )
                                 finish()
                             }
-                            QuickActionRow(SnapIcons.Tune, "Floating Save settings") {
+                            QuickActionRow(SnapIcons.Settings, "Floating Save settings") {
                                 startActivity(
                                     Intent(this@FloatingControlActivity, MainActivity::class.java)
                                         .putExtra("openFloatingSettings", true)

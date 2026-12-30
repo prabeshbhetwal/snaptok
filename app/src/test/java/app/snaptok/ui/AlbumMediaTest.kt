@@ -42,4 +42,14 @@ class AlbumMediaTest {
         assertEquals("2 photos · Slideshow · Post", changed.slideshow?.label)
         assertEquals("The slideshow of the longer post stays reachable", photos + kept, changed.pages)
     }
+
+    @Test fun shareAllLeavesOutSubtitlesAndFilesKeptFromAnEarlierSave() {
+        val latest = listOf(video("2 items · Post"), photo("2/2 · Post"))
+        val kept = photo("Earlier").copy(kept = true)
+        val subtitle = MediaOutput("subtitle", "application/x-subrip", "1/2 · Post (SRT)")
+        val choices = shareChoices(latest + subtitle + kept)
+        assertEquals(latest, defaultShareFiles(choices))
+        assertEquals(latest + subtitle + kept, choices)
+        assertEquals(emptyList<MediaOutput>(), defaultShareFiles(listOf(kept)))
+    }
 }

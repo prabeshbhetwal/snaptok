@@ -63,6 +63,7 @@ import kotlinx.coroutines.delay
 import kotlin.math.abs
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -75,8 +76,10 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -438,15 +441,16 @@ internal fun TitaniumFluidCapsule(
         }
     }
     val animatingBar = !effectiveReduce && !completed && !error && (progress != null || indeterminate)
-    val shimmer = if (animatingBar) {
+    // Kept as State and read only inside drawBehind, so the chase redraws without recomposing the capsule.
+    val shimmer: State<Float>? = if (animatingBar) {
         val inf = rememberInfiniteTransition(label = "LightChase")
         inf.animateFloat(
             initialValue = -0.35f,
             targetValue = 1.35f,
             animationSpec = infiniteRepeatable(tween(1150, easing = LinearEasing), RepeatMode.Restart),
             label = "ShimmerX",
-        ).value
-    } else -1f
+        )
+    } else null
 
     Surface(
         modifier = modifier
@@ -567,23 +571,18 @@ internal fun TitaniumFluidCapsule(
                             .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                     ) {
                         if (indeterminate && !completed) {
-                            val sweepBrush = if (!effectiveReduce) {
-                                Brush.horizontalGradient(
-                                    colorStops = arrayOf(
-                                        (shimmer - 0.30f).coerceIn(0f, 1f) to Color.Transparent,
-                                        shimmer.coerceIn(0f, 1f) to barColor,
-                                        (shimmer + 0.30f).coerceIn(0f, 1f) to Color.Transparent,
-                                    ),
-                                )
-                            } else {
-                                Brush.horizontalGradient(listOf(barColor.copy(alpha = 0.55f), barColor.copy(alpha = 0.55f)))
-                            }
                             Box(
                                 Modifier
                                     .fillMaxWidth()
                                     .fillMaxHeight()
                                     .clip(CircleShape)
-                                    .background(sweepBrush),
+                                    .drawBehind {
+                                        val position = shimmer?.value
+                                        drawRect(
+                                            if (position == null) SolidColor(barColor.copy(alpha = 0.55f))
+                                            else chaseBrush(position, Color.Transparent, barColor, spread = 0.30f),
+                                        )
+                                    },
                             )
                         } else if (progress != null) {
                             val animatedProgress by animateFloatAsState(
@@ -591,23 +590,12 @@ internal fun TitaniumFluidCapsule(
                                 animationSpec = if (effectiveReduce) tween(0) else tween(360, easing = SnapTokMotion.AppleEase),
                                 label = "CapsuleProgress",
                             )
-                            val brush = if (shimmer >= -0.35f) {
-                                Brush.horizontalGradient(
-                                    colorStops = arrayOf(
-                                        (shimmer - 0.25f).coerceIn(0f, 1f) to barColor,
-                                        shimmer.coerceIn(0f, 1f) to shimmerHighlight,
-                                        (shimmer + 0.25f).coerceIn(0f, 1f) to barColor,
-                                    ),
-                                )
-                            } else {
-                                Brush.horizontalGradient(listOf(barColor, barColor))
-                            }
                             Box(
                                 Modifier
                                     .fillMaxWidth(animatedProgress.coerceAtLeast(0.04f))
                                     .fillMaxHeight()
                                     .clip(CircleShape)
-                                    .background(brush),
+                                    .drawBehind { drawRect(chaseBrush(shimmer?.value, barColor, shimmerHighlight, spread = 0.25f)) },
                             )
                         }
                     }
@@ -617,6 +605,20 @@ internal fun TitaniumFluidCapsule(
         }
     }
 }
+
+/** Light-chase fill for progress bars. A null [position] (reduced motion or idle) gives a static [base] fill. */
+internal fun chaseBrush(position: Float?, base: Color, highlight: Color, spread: Float): Brush =
+    if (position == null) {
+        SolidColor(base)
+    } else {
+        Brush.horizontalGradient(
+            colorStops = arrayOf(
+                (position - spread).coerceIn(0f, 1f) to base,
+                position.coerceIn(0f, 1f) to highlight,
+                (position + spread).coerceIn(0f, 1f) to base,
+            ),
+        )
+    }
 
 @Composable
 internal fun TitaniumHairline(modifier: Modifier = Modifier) {

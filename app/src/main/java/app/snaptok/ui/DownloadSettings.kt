@@ -1,9 +1,6 @@
 package app.snaptok.ui
 
-import android.content.ComponentName
-import android.content.pm.PackageManager
 import android.os.Build
-import android.text.format.Formatter
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,7 +11,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -24,7 +20,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.snaptok.BuildConfig
 import app.snaptok.R
 import app.snaptok.core.VideoQuality
@@ -34,7 +29,6 @@ import app.snaptok.download.MediaNaming
 import app.snaptok.overlay.FloatingSaveSettings
 import app.snaptok.overlay.FloatingSaveSummarySection
 
-@OptIn(ExperimentalLayoutApi::class)
 internal fun LazyListScope.downloadsAndStorageItems(
     model: MainViewModel,
     settings: DownloadSettings,
@@ -42,78 +36,21 @@ internal fun LazyListScope.downloadsAndStorageItems(
 ) {
     item("downloads-group") {
         SettingsGroup {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Save location", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-                Text(settings.options.destinationLabel, style = MaterialTheme.typography.bodyLarge)
-                SettingsDetail("New downloads use this folder. Some folders appear only in Files.")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = chooseFolder,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
-                    ) { Text("Choose folder") }
-                    if (settings.options.destinationTreeUri != null) {
-                        TextButton(onClick = { model.resetFolder() }) { Text("Use default gallery folder") }
-                    }
-                }
-                ChoiceRow(
-                    title = "Organise into subfolders",
-                    choices = MediaNaming.SUBFOLDERS,
-                    selected = settings.options.subfolderMode,
-                ) { sub ->
-                    model.changeSettings { it.copy(options = it.options.copy(subfolderMode = sub)) }
-                }
-            }
-
+            Text("Save location", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            SaveLocationSection(model, settings, chooseFolder)
             TitaniumHairline()
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Default video quality", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-                VideoQualityPicker(
-                    height = settings.options.qualityHeight,
-                    change = { model.setDefaultQuality(it) },
-                    accessibilityLabel = "Default video quality",
-                )
-                SettingsDetail("Prefers this quality or lower for new saves without upscaling.")
-            }
-
+            Text("Video & photo defaults", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            MediaDefaultsSection(model, settings)
             TitaniumHairline()
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Photo defaults", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-                PhotoOptions(settings.options, PhotoOptionsScope.Defaults, settings.reduceMotion) { value ->
-                    model.changeSettings { current ->
-                        current.copy(
-                            options = current.options.copy(
-                                photoMode = value.photoMode,
-                                slideSeconds = value.slideSeconds,
-                                slideMusic = value.slideMusic,
-                            )
-                        )
-                    }
-                }
-            }
-
-            TitaniumHairline()
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChoiceRow(
-                    title = "When sharing from another app",
-                    choices = listOf("instant" to "Instant background save", "sheet" to "Quick options sheet"),
-                    selected = settings.shareMode,
-                ) { mode -> model.changeSettings { it.copy(shareMode = mode) } }
-                SettingsDetail(
-                    if (settings.shareMode == "instant") "Shared links queue right away using your defaults."
-                    else "Opens a compact options sheet so you can pick quality, photo mode, or audio first.",
-                )
-                ShareOptionsAliasToggle()
-            }
+            ShareModeSection(model, settings)
         }
     }
 
     item("storage-group") {
         SettingsGroup {
-            EverydayStorageSection(model, reduceMotion = settings.reduceMotion)
+            Text("Storage", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+            SettingsDetail(rememberStorageSummary(model))
+            StorageSection(model, reduceMotion = settings.reduceMotion)
         }
     }
 }
@@ -125,61 +62,22 @@ internal fun LazyListScope.appearanceNotificationItems(
 ) {
     item("appearance-group") {
         SettingsGroup {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ChoiceRow(
-                    title = "Theme",
-                    choices = listOf(
-                        "system" to "System",
-                        "dark" to "Dark",
-                        "amoled" to "AMOLED",
-                        "light" to "Light",
-                    ),
-                    selected = settings.theme,
-                ) { value -> model.changeSettings { it.copy(theme = value) } }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    SettingsToggle(
-                        "Wallpaper colour tint",
-                        "Match your wallpaper colour on Android 12+. Turn off for pure monochrome.",
-                        settings.dynamicColor,
-                    ) { enabled -> model.changeSettings { it.copy(dynamicColor = enabled) } }
-                }
-                SettingsToggle(
-                    "Reduce motion",
-                    "Use simpler transitions and static progress updates.",
-                    settings.reduceMotion,
-                ) { enabled -> model.changeSettings { it.copy(reduceMotion = enabled) } }
-            }
-
+            ThemeMotionSection(model, settings)
             TitaniumHairline()
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SettingsToggle("Download notifications", "Show download progress and alerts.", settings.notificationsEnabled) { enabled ->
-                    model.changeSettings { it.copy(notificationsEnabled = enabled) }
-                }
-                if (settings.notificationsEnabled) {
-                    SettingsToggle("Progress bar", "Show the download percentage.", settings.showProgress) { enabled ->
-                        model.changeSettings { it.copy(showProgress = enabled) }
-                    }
-                    SettingsToggle("Download completed", "Open saved downloads from their notifications.", settings.showCompletion) { enabled ->
-                        model.changeSettings { it.copy(showCompletion = enabled) }
-                    }
-                    SettingsToggle("Download failed", "Tell me when a download needs attention.", settings.showErrors) { enabled ->
-                        model.changeSettings { it.copy(showErrors = enabled) }
-                    }
-                }
-                TextButton(onClick = systemNotifications) { Text("Android notification settings") }
-            }
+            NotificationsSection(model, settings, systemNotifications)
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/** Phone Settings root: one summary row per topic, one focused group open at a time, then links to subpages. */
 internal fun LazyListScope.everydaySettingsItems(
     model: MainViewModel,
     settings: DownloadSettings,
     engine: String,
     engineStale: Boolean = false,
     engineAgeDays: Long? = null,
+    focused: String?,
+    focus: (String) -> Unit,
     chooseFolder: () -> Unit,
     systemNotifications: () -> Unit,
     openFloatingSave: () -> Unit,
@@ -187,76 +85,26 @@ internal fun LazyListScope.everydaySettingsItems(
     openAbout: () -> Unit,
     openAdvanced: () -> Unit,
 ) {
+    val reduceMotion = settings.reduceMotion
     item("settings-heading") { SettingsHeading() }
 
     item("sec-downloads") { SettingsSectionHeading("Downloads") }
     item("downloads-group") {
         SettingsGroup {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Save location", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-                Text(settings.options.destinationLabel, style = MaterialTheme.typography.bodyLarge)
-                SettingsDetail("New downloads use this folder. Some folders appear only in Files.")
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = chooseFolder,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
-                    ) { Text("Choose folder") }
-                    if (settings.options.destinationTreeUri != null) {
-                        TextButton(onClick = { model.resetFolder() }) { Text("Use default gallery folder") }
-                    }
-                }
-                ChoiceRow(
-                    title = "Organise into subfolders",
-                    choices = MediaNaming.SUBFOLDERS,
-                    selected = settings.options.subfolderMode,
-                ) { sub ->
-                    model.changeSettings { it.copy(options = it.options.copy(subfolderMode = sub)) }
-                }
+            ExpandableSettingsRow("Save location", saveLocationSummary(settings.options), focused == SettingsFocus.LOCATION, { focus(SettingsFocus.LOCATION) }, reduceMotion) {
+                SaveLocationSection(model, settings, chooseFolder)
             }
-
             TitaniumHairline()
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Default video quality", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-                VideoQualityPicker(
-                    height = settings.options.qualityHeight,
-                    change = { model.setDefaultQuality(it) },
-                    accessibilityLabel = "Default video quality",
-                )
-                SettingsDetail("Prefers this quality or lower for new saves without upscaling.")
+            ExpandableSettingsRow("Video & photo defaults", mediaDefaultsSummary(settings.options), focused == SettingsFocus.MEDIA, { focus(SettingsFocus.MEDIA) }, reduceMotion) {
+                MediaDefaultsSection(model, settings)
             }
-
             TitaniumHairline()
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Photo defaults", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-                PhotoOptions(settings.options, PhotoOptionsScope.Defaults, settings.reduceMotion) { value ->
-                    model.changeSettings { current ->
-                        current.copy(
-                            options = current.options.copy(
-                                photoMode = value.photoMode,
-                                slideSeconds = value.slideSeconds,
-                                slideMusic = value.slideMusic,
-                            )
-                        )
-                    }
-                }
+            ExpandableSettingsRow("Sharing from other apps", shareModeSummary(settings.shareMode), focused == SettingsFocus.SHARE, { focus(SettingsFocus.SHARE) }, reduceMotion) {
+                ShareModeSection(model, settings)
             }
-
             TitaniumHairline()
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChoiceRow(
-                    title = "When sharing from another app",
-                    choices = listOf("instant" to "Instant background save", "sheet" to "Quick options sheet"),
-                    selected = settings.shareMode,
-                ) { mode -> model.changeSettings { it.copy(shareMode = mode) } }
-                SettingsDetail(
-                    if (settings.shareMode == "instant") "Shared links queue right away using your defaults."
-                    else "Opens a compact options sheet so you can pick quality, photo mode, or audio first.",
-                )
-                ShareOptionsAliasToggle()
+            ExpandableSettingsRow("Storage", rememberStorageSummary(model), focused == SettingsFocus.STORAGE, { focus(SettingsFocus.STORAGE) }, reduceMotion) {
+                StorageSection(model, reduceMotion)
             }
         }
     }
@@ -268,10 +116,21 @@ internal fun LazyListScope.everydaySettingsItems(
         }
     }
 
-    item("sec-appearance") { SettingsSectionHeading("Appearance & notifications") }
-    appearanceNotificationItems(model, settings, systemNotifications)
+    item("sec-appearance") { SettingsSectionHeading("Appearance & alerts") }
+    item("appearance-group") {
+        SettingsGroup {
+            val tintAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+            ExpandableSettingsRow("Theme & motion", appearanceSummary(settings, tintAvailable), focused == SettingsFocus.THEME, { focus(SettingsFocus.THEME) }, reduceMotion) {
+                ThemeMotionSection(model, settings)
+            }
+            TitaniumHairline()
+            ExpandableSettingsRow("Notifications", notificationSummary(settings), focused == SettingsFocus.ALERTS, { focus(SettingsFocus.ALERTS) }, reduceMotion) {
+                NotificationsSection(model, settings, systemNotifications)
+            }
+        }
+    }
 
-    item("sec-more") { SettingsSectionHeading("Updates, storage & more") }
+    item("sec-more") { SettingsSectionHeading("Updates & more") }
     item("more-group") {
         SettingsGroup {
             SettingsNavRow(
@@ -282,8 +141,6 @@ internal fun LazyListScope.everydaySettingsItems(
                 },
                 onClick = openUpdates,
             )
-            TitaniumHairline()
-            EverydayStorageSection(model, reduceMotion = settings.reduceMotion)
             TitaniumHairline()
             SettingsNavRow(
                 title = "Advanced settings",
@@ -329,32 +186,6 @@ internal fun SettingsNavRow(title: String, detail: String, onClick: () -> Unit) 
             SettingsDetail(detail)
         }
         Icon(SnapIcons.ChevronRight, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-}
-
-@Composable
-private fun ShareOptionsAliasToggle() {
-    val context = LocalContext.current
-    val component = remember(context) { ComponentName(context, "app.snaptok.ui.ShareOptionsAlias") }
-    var enabled by remember {
-        mutableStateOf(
-            runCatching {
-                context.packageManager.getComponentEnabledSetting(component) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-            }.getOrDefault(false),
-        )
-    }
-    SettingsToggle(
-        title = "Separate “SnapTok (Options)” share target",
-        detail = "Adds a second entry in Android’s Share menu that always opens Quick Options.",
-        checked = enabled,
-    ) { next ->
-        val state = if (next) PackageManager.COMPONENT_ENABLED_STATE_ENABLED else PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-        if (runCatching {
-                context.packageManager.setComponentEnabledSetting(component, state, PackageManager.DONT_KILL_APP)
-            }.isSuccess
-        ) {
-            enabled = next
-        }
     }
 }
 
@@ -598,10 +429,10 @@ internal fun VideoQualityPicker(
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             VideoQuality.defaults.forEach { candidate ->
-                DropdownMenuItem(text = { Text(label(candidate)) }, onClick = {
+                CheckedMenuItem(label(candidate), checked = candidate == height) {
                     change(candidate)
                     expanded = false
-                })
+                }
             }
         }
     }
@@ -648,45 +479,5 @@ internal fun DownloadEngineCard(
             Text(if (updating) "Updating engine…" else if (stale) "Update engine now" else "Update engine")
         }
         if (updating) SettingsDetail("Keep SnapTok open. The engine waits for any active download to finish.")
-    }
-}
-
-@Composable
-private fun EverydayStorageSection(model: MainViewModel, reduceMotion: Boolean = false) {
-    val value by model.storage.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    var confirm by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { model.refreshStorage() }
-    if (confirm) {
-        ConfirmDialog(
-            "Clear temporary files?",
-            "Removes partial files belonging to finished or cancelled downloads. Active downloads and saved media are kept.",
-            "Clear temporary files",
-            { confirm = false },
-        ) {
-            confirm = false
-            model.cleanCache()
-        }
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Storage", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-        val summary = value
-        if (summary != null) {
-            SettingsDetail(
-                "Saved media · ${Formatter.formatFileSize(context, summary.savedBytes)}   ·   " +
-                    "Temporary · ${Formatter.formatFileSize(context, summary.temporaryBytes)}",
-            )
-            SettingsDetail("Phone storage available · ${Formatter.formatFileSize(context, summary.freeBytes)}")
-            OutlinedButton(
-                onClick = { confirm = true },
-                enabled = summary.temporaryBytes > 0L,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.titaniumPressScale(enabled = summary.temporaryBytes > 0L, reduceMotion = reduceMotion),
-            ) {
-                Text(if (summary.temporaryBytes > 0L) "Clean up temporary files" else "No temporary files to clean")
-            }
-        } else {
-            LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Loading storage summary"))
-        }
     }
 }

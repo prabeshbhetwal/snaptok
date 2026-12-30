@@ -1,0 +1,5 @@
+<resources>
+    <!-- Matches the Compose dark background so the first frame does not flash. -->
+    <color name="snaptok_window">#060608</color>
+    <bool name="snaptok_light_bars">false</bool>
+</resources>

@@ -1,6 +1,7 @@
 package app.snaptok.overlay
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -48,12 +49,20 @@ internal fun SaveOutcome.badge() = when (this) {
  * Obsidian core (#141418) + crisp alabaster halo (#F5F5F7) passes WCAG 1.4.11 on both white & OLED black apps,
  * with a 9.80:1 emerald progress arc and 11.1:1 success badge using FontMetrics centering.
  */
-internal class FloatingButton(context: Context) : ImageButton(context) {
+internal class FloatingButton @JvmOverloads constructor(
+    context: Context,
+    private val onWindowConfigurationChanged: () -> Unit = {},
+) : ImageButton(context) {
     var progress = -1
     var count = 0
     var message = ""
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     override fun performClick(): Boolean = super.performClick()
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        onWindowConfigurationChanged()
+    }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)

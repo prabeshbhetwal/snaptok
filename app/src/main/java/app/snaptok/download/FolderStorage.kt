@@ -6,6 +6,7 @@ import android.database.Cursor
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.core.net.toUri
+import androidx.core.content.edit
 import app.snaptok.data.DownloadJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -66,11 +67,16 @@ class FolderStorage(
             val partialKey = "${job.id}|$tree"
             val earlierPartialRemoved = removeEarlierPartial(tree, partialKey, partialStem)
             val finalName = MediaNaming.fileName(job, video)
-            val expectedHash = video.file.inputStream().use(::hash)
             val existing = children(tree, parentDocId)
-            existing.firstOrNull { it.name == finalName }?.let {
-                val actual = resolver.openInputStream(it.uri)?.use(::hash)
-                if (actual != null && actual.contentEquals(expectedHash)) return@withContext PublishedFile(it.uri.toString(), created = false)
+            val collision = existing.firstOrNull { it.name == finalName }
+                ?: existing.firstOrNull { it.name.equals(finalName, ignoreCase = true) }
+            collision?.let {
+                if (it.mimeType != DocumentsContract.Document.MIME_TYPE_DIR) {
+                    val actual = resolver.openInputStream(it.uri)?.use(::hash) ?: unavailable()
+                    if (actual.contentEquals(video.file.inputStream().use(::hash))) {
+                        return@withContext PublishedFile(it.uri.toString(), created = false)
+                    }
+                }
                 throw DestinationConflictException("A conflicting file already exists in the selected folder. Choose another folder and download again.")
             }
             // Copying again beside a partial file that cannot be removed would fill the folder with them.
@@ -79,24 +85,31 @@ class FolderStorage(
             val partialName = "$partialStem-${UUID.randomUUID()}.${video.extension}"
             val partial = DocumentsContract.createDocument(resolver, parentUri, video.mimeType, partialName) ?: unavailable()
             try {
-                if (!partials.edit().putString(partialKey, partial.toString()).commit()) throw IOException("Could not record the temporary file")
+                // KTX edit does not return the commit result. A failed receipt must stop publication.
+                @Suppress("UseKtx")
+                val recorded = partials.edit().putString(partialKey, partial.toString()).commit()
+                if (!recorded) throw IOException("Could not record the temporary file")
                 val flags = resolver.query(partial, arrayOf(DocumentsContract.Document.COLUMN_FLAGS), null, null, null)?.use {
                     if (it.moveToFirst()) it.getInt(0) else 0
                 } ?: 0
                 if (flags and DocumentsContract.Document.FLAG_SUPPORTS_RENAME == 0) {
                     throw DestinationUnavailableException("This folder provider cannot finish files safely. Choose a local folder in Movies or Downloads.")
                 }
-                resolver.openOutputStream(partial, "w")?.use { output -> video.file.inputStream().use { it.copyTo(output) } } ?: unavailable()
+                val digest = MessageDigest.getInstance("SHA-256")
+                resolver.openOutputStream(partial, "w")?.use { output ->
+                    java.security.DigestInputStream(video.file.inputStream(), digest).use { it.copyTo(output, 64 * 1024) }
+                } ?: unavailable()
+                val expectedHash = digest.digest()
                 val writtenHash = resolver.openInputStream(partial)?.use(::hash)
                 if (writtenHash == null || !writtenHash.contentEquals(expectedHash)) {
                     throw IOException("Saved file did not pass verification")
                 }
                 val complete = rename(resolver, partial, finalName) ?: unavailable()
-                partials.edit().remove(partialKey).apply()
+                partials.edit { remove(partialKey) }
                 PublishedFile(complete.toString(), created = true)
             } catch (error: Exception) {
                 if (!removePartial(tree, partial)) throw DestinationUnavailableException(PARTIAL_NOT_REMOVED).apply { initCause(error) }
-                partials.edit().remove(partialKey).apply()
+                partials.edit { remove(partialKey) }
                 throw error
             }
         } catch (_: SecurityException) {
@@ -112,7 +125,7 @@ class FolderStorage(
         val name = displayName(partial)
         // Some providers keep a document's address when it is renamed, so by now this may be the finished file.
         val finished = name != null && !name.startsWith(stem)
-        return (finished || removePartial(tree, partial)).also { if (it) partials.edit().remove(key).apply() }
+        return (finished || removePartial(tree, partial)).also { if (it) partials.edit { remove(key) } }
     }
 
     private fun removePartial(tree: Uri, partial: Uri): Boolean {
@@ -182,10 +195,60 @@ class FolderStorage(
         return digest.digest()
     }
 
+    /**
+     * Resolves the displayed destination label for a SAF folder, appending [subfolder] at most once so
+     * repeat repairs never duplicate the subfolder segment.
+     */
+    suspend fun displayDestinationLabel(
+        treeUri: String,
+        storedLabel: String,
+        subfolder: String?,
+        previousSubfolder: String? = null,
+    ): String {
+        val tree = treeUri.toUri()
+        val base = runCatching { labelAndValidate(tree) }.getOrNull()
+            ?: externalStorageLabel(tree)
+            ?: stripAppendedSubfolder(storedLabel, subfolder, previousSubfolder)
+        return if (subfolder.isNullOrBlank()) base else "$base/$subfolder"
+    }
+
     private fun unavailable(): Nothing = throw DestinationUnavailableException("Cannot write to the selected folder. Choose it again in Settings.")
 
-    private companion object {
-        const val PARTIAL_NOT_REMOVED = "Cannot write to the selected folder. A temporary file from this download could not be removed. " +
+    internal companion object {
+        private const val PARTIAL_NOT_REMOVED = "Cannot write to the selected folder. A temporary file from this download could not be removed. " +
             "Restore folder access or choose another folder, then retry."
+
+        internal fun externalStorageLabel(tree: Uri): String? {
+            if (tree.authority != "com.android.externalstorage.documents") return null
+            if (!DocumentsContract.isTreeUri(tree)) return null
+            val docId = runCatching { DocumentsContract.getTreeDocumentId(tree) }.getOrNull() ?: return null
+            val relative = docId.substringAfter(':', "").trimEnd('/')
+            return if (relative.isNotEmpty()) "Folder · $relative" else null
+        }
+
+        internal fun stripAppendedSubfolder(
+            storedLabel: String,
+            subfolder: String?,
+            previousSubfolder: String? = null,
+        ): String {
+            var base = storedLabel.trimEnd('/')
+            val candidates = listOfNotNull(
+                subfolder?.takeIf(String::isNotBlank),
+                previousSubfolder?.takeIf(String::isNotBlank),
+            ).distinct()
+            if (candidates.isEmpty()) return base
+            var changed: Boolean
+            do {
+                changed = false
+                for (segment in candidates) {
+                    val suffix = "/$segment"
+                    if (base.endsWith(suffix) && base.length > suffix.length) {
+                        base = base.removeSuffix(suffix)
+                        changed = true
+                    }
+                }
+            } while (changed)
+            return base
+        }
     }
 }

@@ -6,6 +6,10 @@ The Preview manifest alone requests Android's permission to install packages and
 
 ## Publishing a Preview update
 
+For a local candidate, run `sh scripts/check-release-hygiene.sh --pending-release`. This allows the published feed to remain one build behind while its own notes and versioned asset name still match. After publishing, run the strict check without the flag.
+
+Use `sh scripts/package-android-apks.sh preview NEW_DIRECTORY PREVIOUS_UNIVERSAL_APK` with the previous verified public release. It builds each architecture in sequence, checks the payload, application ID and signing continuity, and stages the results under versioned filenames. A plain `:app:assemblePreview` builds the universal package only.
+
 1. Add a user-facing release section for the new `versionName` to [`CHANGELOG.md`](../CHANGELOG.md) grouped under `### New`, `### Improved`, and `### Fixed` in plain language (no internal framework, crypto, or database jargon).
 2. Build and validate the next Preview with a higher `versionCode` in `app/build.gradle.kts` and the existing Preview signing certificate. Use the universal Preview APK for the feed so it covers every ABI the app builds for. Keep the smaller ARM64 APK for direct installation where useful.
 3. Publish a versioned GitHub Release (reusing the same `CHANGELOG.md` notes) and upload the universal APK. The repository and its release assets are public. Plan signing and Library migration separately for production distribution, and complete the third-party licence and corresponding-source requirements before distributing the binary. [Third-party notices](../THIRD_PARTY_NOTICES.md)

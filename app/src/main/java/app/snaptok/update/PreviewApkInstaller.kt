@@ -12,7 +12,7 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 
-class PreviewInstallException(message: String) : IOException(message)
+class PreviewInstallException(message: String, internal val discardApk: Boolean = false) : IOException(message)
 
 /** Verifies an APK in the private update cache and opens Android's interactive installer. */
 class PreviewApkInstaller(context: Context) {
@@ -61,10 +61,10 @@ class PreviewApkInstaller(context: Context) {
             val directory = File(app.cacheDir.canonicalFile, "app-updates")
             apk.canonicalFile.takeIf { it.parentFile == directory }
         } catch (_: IOException) {
-            throw PreviewInstallException(unavailable)
+            throw PreviewInstallException(unavailable, discardApk = true)
         }
         if (file == null || !file.isFile || file.extension != "apk") {
-            throw PreviewInstallException(unavailable)
+            throw PreviewInstallException(unavailable, discardApk = true)
         }
         if (expectedSha256 != null) {
             verifySha256(file, expectedSha256)
@@ -77,15 +77,15 @@ class PreviewApkInstaller(context: Context) {
         // Older Android implementations require GET_SIGNATURES to collect archive certificates.
         val archiveFlags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
         val candidate = packages.getPackageArchiveInfo(file.path, archiveFlags)
-            ?: throw PreviewInstallException("Android could not read the downloaded update.")
+            ?: throw PreviewInstallException("Android could not read the downloaded update.", discardApk = true)
         if (candidate.packageName != installed.packageName) {
-            throw PreviewInstallException("The downloaded update is for a different app.")
+            throw PreviewInstallException("The downloaded update is for a different app.", discardApk = true)
         }
         if (candidate.longVersionCode != offeredVersionCode || candidate.longVersionCode <= installed.longVersionCode) {
-            throw PreviewInstallException("The downloaded update does not match the offered newer version.")
+            throw PreviewInstallException("The downloaded update does not match the offered newer version.", discardApk = true)
         }
         if ((candidate.applicationInfo?.minSdkVersion ?: Int.MAX_VALUE) > Build.VERSION.SDK_INT) {
-            throw PreviewInstallException("This update does not support your Android version.")
+            throw PreviewInstallException("This update does not support your Android version.", discardApk = true)
         }
         val installedInfo = installed.signingInfo
         val candidateInfo = candidate.signingInfo
@@ -100,14 +100,14 @@ class PreviewApkInstaller(context: Context) {
             candidateInfo.hasPastSigningCertificates() &&
             installedSigners.single() in candidateInfo.signingCertificateHistory.orEmpty()
         if (!exactMatch && !validRotation) {
-            throw PreviewInstallException("The update is not signed with SnapTok's installed signing certificate.")
+            throw PreviewInstallException("The update could not be verified against SnapTok's installed signing certificate.", discardApk = true)
         }
         return file
     }
 
     private fun verifySha256(file: File, expectedHex: String) {
         if (!SHA256_REGEX.matches(expectedHex)) {
-            throw PreviewInstallException("The downloaded update failed its integrity check. Download it again.")
+            throw PreviewInstallException("The downloaded update failed its integrity check. Download it again.", discardApk = true)
         }
         val actual = try {
             val digest = MessageDigest.getInstance("SHA-256")
@@ -121,11 +121,11 @@ class PreviewApkInstaller(context: Context) {
             }
             digest.digest()
         } catch (_: IOException) {
-            throw PreviewInstallException("The downloaded update is unavailable. Download it again.")
+            throw PreviewInstallException("The downloaded update is unavailable. Download it again.", discardApk = true)
         }
         val expected = expectedHex.lowercase().chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         if (!MessageDigest.isEqual(actual, expected)) {
-            throw PreviewInstallException("The downloaded update failed its integrity check. Download it again.")
+            throw PreviewInstallException("The downloaded update failed its integrity check. Download it again.", discardApk = true)
         }
     }
 

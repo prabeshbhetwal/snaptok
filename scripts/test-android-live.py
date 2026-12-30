@@ -184,7 +184,7 @@ def main():
         parser.error("could not read the Android build or connect to the emulator")
 
     apks = (
-        build_dir / "outputs/apk/debug" / f"app-{abi}-debug.apk",
+        build_dir / "outputs/apk/debug/app-debug.apk",
         build_dir / "outputs/apk/androidTest/debug/app-debug-androidTest.apk",
     )
     if not all(apk.is_file() for apk in apks):

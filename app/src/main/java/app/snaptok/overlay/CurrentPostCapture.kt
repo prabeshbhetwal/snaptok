@@ -45,7 +45,7 @@ internal object CurrentPostRules {
         return (preferred + browserUrlBarIds).distinct()
     }
 
-    val systemShareSheetPackages = setOf("com.android.intentresolver", "android")
+    val systemShareSheetPackages = setOf("android", "com.android.intentresolver", "com.google.android.intentresolver")
 
     val profiles: List<AppCaptureProfile> = listOf(
         AppCaptureProfile(
@@ -147,7 +147,8 @@ internal object CurrentPostRules {
     const val CONSENT = "currentPostConsentV1"
     const val TIMEOUT_MS = 8_000L
 
-    fun label(value: CharSequence?) = value?.toString()?.replace('\u00a0', ' ')?.trim()?.replace(Regex("\\s+"), " ")?.lowercase(Locale.ROOT).orEmpty()
+    private val labelWhitespace = Regex("\\s+")
+    fun label(value: CharSequence?) = value?.toString()?.replace('\u00a0', ' ')?.trim()?.replace(labelWhitespace, " ")?.lowercase(Locale.ROOT).orEmpty()
 
     private data class LocaleSelectors(
         val shareLabels: Set<String>,
@@ -322,7 +323,7 @@ internal object CurrentPostRules {
         allowAnyHttps: Boolean = false,
         allowPlaylists: Boolean = false,
     ): String? {
-        if (clickedAt <= 0 || copiedAt < clickedAt || copiedAt > now || now - clickedAt > TIMEOUT_MS) return null
+        if (clickedAt <= 0 || copiedAt <= clickedAt || copiedAt > now || now - clickedAt > TIMEOUT_MS) return null
         val profile = profileFor(sourcePackage)
         val link = text?.let {
             runCatching {

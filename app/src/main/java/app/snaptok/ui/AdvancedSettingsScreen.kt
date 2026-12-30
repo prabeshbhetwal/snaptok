@@ -203,10 +203,10 @@ internal fun AdvancedSettingsScreen(
                     }
                     DropdownMenu(expanded, { expanded = false }) {
                         DOWNLOAD_SIZE_LIMITS.forEach { mb ->
-                            DropdownMenuItem(text = { Text(formatSizeLimitMb(mb)) }, onClick = {
+                            CheckedMenuItem(formatSizeLimitMb(mb), checked = mb == settings.options.maxSizeMb) {
                                 model.changeSettings { it.copy(options = it.options.copy(maxSizeMb = mb)) }
                                 expanded = false
-                            })
+                            }
                         }
                     }
                 }
@@ -293,10 +293,10 @@ internal fun AdvancedSettingsScreen(
                     }
                     DropdownMenu(templateMenu, { templateMenu = false }) {
                         MediaNaming.TEMPLATES.forEach { (id, label) ->
-                            DropdownMenuItem(text = { Text(label) }, onClick = {
+                            CheckedMenuItem(label, checked = id == settings.options.filenameTemplate) {
                                 model.changeSettings { it.copy(options = it.options.copy(filenameTemplate = id)) }
                                 templateMenu = false
-                            })
+                            }
                         }
                     }
                 }
@@ -400,6 +400,9 @@ private fun CustomFlagsSheet(
                                 }
                             },
                             label = { Text(preset.label) },
+                            leadingIcon = if (active) ({ SelectedChipIcon() }) else null,
+                            colors = snapTokChipColors(),
+                            border = snapTokChipBorder(active),
                         )
                     }
                 }

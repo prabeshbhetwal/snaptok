@@ -19,6 +19,7 @@ import app.snaptok.core.VideoQuality
 import app.snaptok.core.canContainPhotoPost
 import app.snaptok.core.parseBatch
 import app.snaptok.core.skippedNote
+import app.snaptok.core.usesPhotoPostRoute
 import app.snaptok.core.videoPlatform
 import app.snaptok.data.*
 import app.snaptok.download.*
@@ -48,6 +49,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val jobs = container.queue.jobs.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     fun observeDownload(id: String): Flow<DownloadJob?> = container.dao.observe(id).distinctUntilChanged()
+    internal suspend fun sortMetadata(uris: List<String>, duration: Boolean) =
+        app.snaptok.data.loadSortMetadata(getApplication(), container.dao, uris, duration)
     val preferences = container.preferences.state
     val platformPresets = container.preferences.platformPresets
     fun optionsForUrl(url: String): DownloadOptions = container.preferences.optionsFor(url)
@@ -74,6 +77,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val updating = MutableStateFlow(false)
     val inspecting = MutableStateFlow(false)
     val qualities = MutableStateFlow<AvailableQualities?>(null)
+    val inspectionRevision = MutableStateFlow(UUID.randomUUID().leastSignificantBits)
     val engineVersion = MutableStateFlow("Checking engine…")
     val engineStale = MutableStateFlow(false)
     val engineAgeDays = MutableStateFlow<Long?>(null)
@@ -250,7 +254,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun exportMedia(job: DownloadJob, startSeconds: Long, endSeconds: Long?, audio: Boolean) = viewModelScope.launch {
+    fun exportMedia(job: DownloadJob, startMs: Long, endMs: Long?, audio: Boolean) = viewModelScope.launch {
         if (exporting.value) return@launch
         exporting.value = true
         exportProgress.value = null
@@ -262,8 +266,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 getApplication(),
                 job.mediaUri.toUri(),
                 file,
-                Math.multiplyExact(startSeconds, 1000L),
-                endSeconds?.let { Math.multiplyExact(it, 1000L) },
+                startMs,
+                endMs,
                 audio,
                 onProgress = { pct -> exportProgress.value = pct },
             )
@@ -299,8 +303,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         busy.value = true
         try {
             val settings = preferences.value
-            val inspected = qualities.value
             val allowAny = settings.allowAnyHttps
+            val batchLinks = if (batch) parseBatch(text, allowAnyHttps = allowAny, allowPlaylists = true) else null
+            val links = batchLinks?.links ?: listOf(VideoLink.parse(text, allowAnyHttps = allowAny, allowPlaylists = true))
+            val inspected = qualities.value?.takeIf { !batch && it.url == links.single().url }
 
             // If the user inspected a playlist and selected specific items, enqueue those playlist URLs cleanly.
             if (!batch && inspected != null && inspected.isPlaylist && inspected.items.isNotEmpty()) {
@@ -315,14 +321,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     audioOnly = audio,
                     itemIndex = 1,
                 )
-                val summary = container.queue.enqueuePlaylist(chosenItems.map { it.url }, options, cap = settings.playlistCap)
-                accepted(text)
-                message(summary)
+                val result = container.queue.enqueuePlaylistForResult(chosenItems.map { it.url }, options, cap = settings.playlistCap)
+                if (result.outcome == SaveOutcome.QUEUED || result.outcome == SaveOutcome.SAVED) accepted(text)
+                message(result.message)
                 return@launch
             }
-
-            val batchLinks = if (batch) parseBatch(text, allowAnyHttps = allowAny, allowPlaylists = true) else null
-            val links = batchLinks?.links ?: listOf(VideoLink.parse(text, allowAnyHttps = allowAny, allowPlaylists = true))
 
             // Handle direct playlist submission according to user's playlistMode preference.
             if (!batch && links.size == 1 && VideoLink.isPlaylistUrl(links.single().url)) {
@@ -346,7 +349,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val note = batchLinks?.skippedNote().orEmpty()
 
             // Pasted playlist links follow the playlist setting too. One plain link keeps the path below.
-            if (batch && (links.size > 1 || VideoLink.isPlaylistUrl(links.single().url))) {
+            if (batch && (links.size > 1 || VideoLink.isPlaylistUrl(links.single().url) ||
+                    (audio && usesPhotoPostRoute(links.single().url)))) {
                 val result = container.linkSubmission().saveBatch(links.map { it.url }) { url ->
                     val defaults = container.preferences.optionsFor(url)
                     defaults.copy(qualityHeight = quality ?: defaults.qualityHeight, itemIndex = 1, audioOnly = audio)
@@ -401,11 +405,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             var previous: Map<String, String>? = null
-            container.queue.jobs.collect { current ->
+            jobs.collect { current ->
                 val old = previous
                 previous = current.associate { it.id to it.status }
                 if (old != null) current.forEach { job ->
-                    if (!job.requestKey.startsWith("import:") && old[job.id] != job.status && job.status in listOf(JobStatus.SAVED, JobStatus.FAILED)) {
+                    if (old.containsKey(job.id) && !job.requestKey.startsWith("import:") && old[job.id] != job.status &&
+                        (job.status == JobStatus.SAVED || job.status == JobStatus.FAILED)) {
                         if (job.status == JobStatus.SAVED) {
                             recentCompletedJobId.value = job.id
                             clearCompletedTask?.cancel()
@@ -441,23 +446,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun invalidateQualities() { inspection?.cancel(); qualities.value = null; inspecting.value = false }
+    fun cancelInspection() {
+        inspection?.cancel()
+        inspecting.value = false
+    }
+
+    fun invalidateQualities() {
+        cancelInspection()
+        qualities.value = null
+    }
 
     fun inspect(text: String) {
         val previous = inspection
         previous?.cancel()
-        qualities.value = null
+        val settings = preferences.value
+        val parsed = try {
+            VideoLink.parse(text, allowAnyHttps = settings.allowAnyHttps, allowPlaylists = true)
+        } catch (error: IllegalArgumentException) {
+            invalidateQualities()
+            notify(error.message ?: "Check the link and try again.")
+            return
+        }
+        if (qualities.value?.url != parsed.url) qualities.value = null
         inspection = viewModelScope.launch {
             previous?.join()
             inspecting.value = true
             try {
-                val settings = preferences.value
-                val parsed = VideoLink.parse(text, allowAnyHttps = settings.allowAnyHttps, allowPlaylists = true)
                 qualities.value = container.engine.inspect(
                     url = parsed.url,
                     playlistCap = settings.playlistCap,
                     useCookies = settings.options.useCookies,
                 )
+                inspectionRevision.value++
             } catch (_: TimeoutCancellationException) {
                 message("Checking formats timed out. You can still download in Best available.")
             } catch (e: CancellationException) {
@@ -557,7 +577,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         platform = videoPlatform(job.url),
         status = job.status,
         url = job.url,
-        error = job.error,
+        error = listOfNotNull(job.error, job.diagnostic).joinToString("\n"),
         attempts = job.attempts,
         usesCookies = job.useCookies,
     )
