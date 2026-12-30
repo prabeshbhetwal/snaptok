@@ -1,14 +1,21 @@
 package app.snaptok.download
 
+import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import app.snaptok.SnapTokApplication
 import app.snaptok.data.DownloadJob
 import app.snaptok.data.JobStatus
 import app.snaptok.data.loadSortMetadata
+import app.snaptok.ui.MainActivity
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -17,6 +24,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 class MediaExportWorkerTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -27,6 +35,25 @@ class MediaExportWorkerTest {
 
     private suspend fun finished(id: UUID): WorkInfo = withTimeout(60_000) {
         work.getWorkInfoByIdFlow(id).filterNotNull().first { it.state.isFinished }
+    }
+
+    @Test fun libraryCanCancelAWaitingExportWithoutLeavingAReceipt(): Unit = runBlocking {
+        val device = UiDevice.getInstance(instrumentation)
+        val request = OneTimeWorkRequestBuilder<MediaExportWorker>()
+            .setInitialDelay(30, TimeUnit.MINUTES).build()
+        val cancel = By.text("Cancel export")
+        try {
+            work.enqueueUniqueWork(MediaExportWorker.NAME, ExistingWorkPolicy.KEEP, request).result.get()
+            assertEquals(WorkInfo.State.ENQUEUED, work.getWorkInfoById(request.id).get()?.state)
+            context.startActivity(Intent(context, MainActivity::class.java).putExtra("showLibrary", true)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+            requireNotNull(device.wait(Until.findObject(cancel), 10_000)).click()
+            assertEquals(WorkInfo.State.CANCELLED, finished(request.id).state)
+            assertTrue(device.wait(Until.gone(cancel), 10_000))
+            assertNull(dao.get(request.id.toString()))
+        } finally {
+            work.cancelWorkById(request.id).result.get()
+        }
     }
 
     @Test fun queuedTrimPublishesOneVerifiedCopyAndLeavesTheOriginalIntact(): Unit = runBlocking {

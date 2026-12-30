@@ -463,31 +463,45 @@ class LibraryTrustTest {
                 })))
             container.dao.insert(DownloadJob(incomplete, "https://www.tiktok.com/@trusttest/photo/999999999999999982",
                 status = JobStatus.FAILED, charging = true, requestKey = "trust-$incomplete",
-                createdAt = soon, outputsJson = outputs(files.drop(2), unfinished = true),
+                createdAt = soon - 1, outputsJson = outputs(files.drop(2), unfinished = true),
                 error = "The download failed and some published files could not be removed. Restore folder access, then choose Delete partial files."))
             launch { putExtra("showLibrary", true) }
             assertShown(By.text("Kept grid fixture"))
-            device.swipe(550, 1450, 550, 900, 80)
-            device.waitForIdle()
-
-            val partial = By.text("Delete partial files…")
-            val button = generateSequence(find(partial)) { it.parent }.first { it.isClickable }
-            assertTrue(button.isEnabled)
-            button.click()
+            // A clipped button is already in the accessibility tree. Bring its whole touch
+            // target into the grid before tapping, including on shorter displays.
+            fun action(label: String, down: Boolean = true): UiObject2 {
+                val minimum = 36 * context.resources.displayMetrics.density
+                repeat(8) {
+                    device.waitForIdle()
+                    val button = generateSequence(device.findObject(By.text(label))) { it.parent }
+                        .firstOrNull { it.isClickable }
+                    if (button != null && button.visibleBounds.height() >= minimum) {
+                        assertTrue(button.isEnabled)
+                        return button
+                    }
+                    val x = device.displayWidth / 2
+                    val y = device.displayHeight / 2
+                    device.swipe(x, y, x, y + (if (down) -1 else 1) * y / 3, 60)
+                }
+                error("Could not bring $label into view")
+            }
+            action("Delete partial files…").click()
             assertShown(By.text("Delete partial files?"))
             find(By.text("Cancel")).click()
             assertTrue(device.wait(Until.gone(By.text("Delete partial files?")), 10_000))
+            action("Retry", down = false)
             assertEquals("Only the item with good files leads with Retry", 1, device.findObjects(By.text("Retry")).size)
 
             // An entry with no files offers the action its error needs, as it does in the list.
             container.dao.outputs(incomplete, "[]")
             container.dao.failed(incomplete, JobStatus.FAILED, "Folder access was revoked. Choose the folder again in Settings, then retry.")
-            find(By.text("Change folder")).click()
+            assertShown(By.text("Change folder"))
+            action("Change folder").click()
             assertShown(By.text("Change save location"))
             find(By.text("Cancel")).click()
             assertTrue(device.wait(Until.gone(By.text("Change save location")), 10_000))
 
-            find(By.text("Retry")).click()
+            action("Retry", down = false).click()
             withTimeout(10_000) { while (container.dao.get(kept)!!.status != JobStatus.QUEUED) delay(50) }
             assertEquals(JobStatus.FAILED, container.dao.get(incomplete)!!.status)
             assertTrue(files.all { it.isFile })

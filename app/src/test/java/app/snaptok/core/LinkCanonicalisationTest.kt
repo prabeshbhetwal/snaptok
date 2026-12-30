@@ -24,8 +24,21 @@ class LinkCanonicalisationTest {
         assertTrue(canContainPhotoPost("https://www.instagram.com/share/ABCDEF/"))
         assertTrue(canContainPhotoPost("https://www.instagram.com/share/p/ABCDEF/"))
         listOf("https://www.instagram.com/share/tv/testToken/", "https://www.instagram.com/share/", "https://www.instagram.com/share/reel/").forEach(::reject)
-        // Direct reels keep the existing dedup contract.
-        assertEquals("https://www.instagram.com/p/Chunk8-jurw/", url("https://www.instagram.com/reel/Chunk8-jurw/"))
+        val reel = url("https://www.instagram.com/reel/Chunk8-jurw/")
+        assertFalse(canContainPhotoPost(reel))
+        assertEquals("https://www.instagram.com/p/Chunk8-jurw/", PlatformRoutes.requestIdentity(reel))
+        assertEquals(share, PlatformRoutes.requestIdentity(share))
+    }
+
+    @Test fun onlySpecificInstagramStoryLinksAreEligible() {
+        val story = "https://www.instagram.com/stories/creator.name/1234567890123456789/"
+        assertEquals(story, url("https://instagram.com/stories/Creator.Name/1234567890123456789?igsh=tracking"))
+        assertFalse(canContainPhotoPost(story))
+        assertFalse(isPlaylistUrl(story))
+        listOf("creator", "highlights/1234567890", "creator/1234567890/extra", "creator/0000000",
+            "creator/abc123", "creator../1234567890", "creator/1234", "a..b/1234567890").forEach {
+            reject("https://www.instagram.com/stories/$it/", true)
+        }
     }
 
     @Test fun safePercentEncodedSlugsAreAcceptedOnKnownPlatforms() {

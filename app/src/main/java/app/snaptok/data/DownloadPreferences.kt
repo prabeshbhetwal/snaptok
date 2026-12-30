@@ -2,6 +2,7 @@ package app.snaptok.data
 
 import android.content.Context
 import androidx.core.content.edit
+import app.snaptok.core.PlatformRoutes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -216,7 +217,7 @@ class DownloadPreferences(context: Context) {
 }
 
 fun downloadRequestKey(url: String, options: DownloadOptions): String {
-    val base = "$url|${options.qualityHeight}|${options.destinationTreeUri.orEmpty()}" +
+    val base = "${PlatformRoutes.requestIdentity(url)}|${options.qualityHeight}|${options.destinationTreeUri.orEmpty()}" +
         (if (options.itemIndex != 1) "|item=${options.itemIndex}" else "") +
         (if (options.audioOnly) "|audio" else "") +
         (if (options.photoMode == "images") "" else "|photos=${options.photoMode}:${options.slideSeconds}:${options.slideMusic}")

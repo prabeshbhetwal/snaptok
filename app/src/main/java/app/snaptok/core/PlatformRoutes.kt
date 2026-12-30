@@ -4,7 +4,7 @@ import java.util.Locale
 
 /**
  * Canonical public post routes for the exact host allowlists below. Every route returns the
- * canonical dedup URL or null to reject; callers must already have checked scheme, port,
+ * canonical source URL or null to reject; callers must already have checked scheme, port,
  * credentials and path safety.
  */
 internal object PlatformRoutes {
@@ -67,6 +67,7 @@ internal object PlatformRoutes {
     // Instagram: "share" is a route, never a username, and a share token is never a post code.
     private const val igCode = "[A-Za-z0-9_-]{1,40}" // InstagramPhotoPost.postPath uses the same bound.
     private val igPost = Regex("/(?:([A-Za-z0-9_][A-Za-z0-9._]*)/)?(reel|reels|p|tv)/($igCode)/?")
+    private val igStory = Regex("/stories/([A-Za-z0-9_](?:[A-Za-z0-9._]{0,28}[A-Za-z0-9_])?)/([1-9][0-9]{5,19})/?")
     private val igShare = Regex("/share/(?:(reel|p)/)?([A-Za-z0-9_-]{5,64})/?")
     private val igReserved = setOf("reel", "reels", "p", "tv", "stories", "explore", "accounts", "direct", "audio")
 
@@ -188,12 +189,24 @@ internal object PlatformRoutes {
         }
     }
 
+    /** Older Library keys use /p/ for the same shortcode. Keep the source route for extraction. */
+    fun requestIdentity(url: String): String {
+        if (!url.startsWith("https://www.instagram.com/")) return url
+        val post = instagramPost(url.removePrefix("https://www.instagram.com")) ?: return url
+        return "https://www.instagram.com/p/${post.second}/"
+    }
+
     private fun instagram(path: String): String? {
+        igStory.matchEntire(path)?.let { story ->
+            val creator = story.groupValues[1].lowercase(Locale.ROOT)
+            if (creator == "highlights" || creator in igReserved || ".." in creator) return null
+            return "https://www.instagram.com/stories/$creator/${story.groupValues[2]}/"
+        }
         instagramShare(path)?.let { share ->
             val kind = share.groupValues[1].let { if (it.isEmpty()) "" else "$it/" }
             return "https://www.instagram.com/share/$kind${share.groupValues[2]}/"
         }
-        return instagramPost(path)?.let { "https://www.instagram.com/p/${it.second}/" }
+        return instagramPost(path)?.let { "https://www.instagram.com/${it.first.segment}/${it.second}/" }
     }
 
     private fun x(path: String): String? {

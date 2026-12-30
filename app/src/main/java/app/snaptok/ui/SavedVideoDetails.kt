@@ -4,9 +4,11 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.text.format.Formatter
 import android.util.LruCache
+import android.util.Size
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -89,7 +91,7 @@ internal object SavedMediaCache {
 }
 
 @Composable
-internal fun rememberSavedMedia(uri: String?): Pair<Boolean, SavedMediaDetails?> {
+internal fun rememberSavedMedia(uri: String?): Pair<Boolean, SavedMediaDetails?> = key(uri) {
     val context = LocalContext.current
     val cached = remember(uri) { uri?.let(SavedMediaCache::loaded) }
     val state by produceState(initialValue = (cached != null) to cached, uri) {
@@ -105,7 +107,7 @@ internal fun rememberSavedMedia(uri: String?): Pair<Boolean, SavedMediaDetails?>
         value = false to null
         value = true to SavedMediaCache.getOrLoad(context, uri)
     }
-    return state
+    state
 }
 
 internal fun readSavedMedia(context: Context, uri: Uri): SavedMediaDetails {
@@ -123,13 +125,18 @@ internal fun readSavedMedia(context: Context, uri: Uri): SavedMediaDetails {
         val rotation = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
         val width = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH).toInt()
         val height = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT).toInt()
+        // MediaStore caches its thumbnails on disk and invalidates them with the original.
+        // Use the decoder for documents and providers without a usable thumbnail.
+        val cached = if (uri.authority == MediaStore.AUTHORITY && width > 0 && height > 0) runCatching {
+            context.contentResolver.loadThumbnail(uri, Size(THUMBNAIL_EDGE, THUMBNAIL_EDGE), null)
+        }.getOrNull() else null
         SavedMediaDetails(
             if (rotation % 180 == 0L) width else height,
             if (rotation % 180 == 0L) height else width,
             number(MediaMetadataRetriever.METADATA_KEY_DURATION),
             bytes,
             reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes",
-            reader.posterFrame(THUMBNAIL_EDGE),
+            cached ?: reader.posterFrame(THUMBNAIL_EDGE),
         )
     }
 }

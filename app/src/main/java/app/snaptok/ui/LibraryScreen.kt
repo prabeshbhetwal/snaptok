@@ -56,6 +56,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.work.WorkInfo
 import app.snaptok.core.videoPlatform
 import app.snaptok.data.*
 import kotlinx.coroutines.Dispatchers
@@ -115,8 +116,10 @@ fun LibraryScreen(
     var editId by rememberSaveable(focusedDownloadId) { mutableStateOf<String?>(null) }
     var adjustLimitId by rememberSaveable(focusedDownloadId) { mutableStateOf<String?>(null) }
     var adjustFolderId by rememberSaveable(focusedDownloadId) { mutableStateOf<String?>(null) }
-    val exporting by model.exporting.collectAsStateWithLifecycle()
-    val exportProgress by model.exportProgress.collectAsStateWithLifecycle()
+    val exportInfo by model.exportInfo.collectAsStateWithLifecycle()
+    val exportStatus: (@Composable () -> Unit)? = exportInfo?.let { info ->
+        { ExportStatus(info) { model.cancelQueuedExport(info.id) } }
+    }
 
     val useTwoPane = layout.isExpanded && queueView == null
 
@@ -476,14 +479,7 @@ fun LibraryScreen(
                     TextButton(onClick = { dismissDownload(focusedDownloadId) }) { Text("Back to Library") }
                     Text("Download details", modifier = Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineLarge)
                 }
-                if (exporting) item {
-                    val pct = exportProgress
-                    if (pct != null && pct in 1..99) {
-                        LinearProgressIndicator(progress = { pct / 100f }, modifier = Modifier.fillMaxWidth().semanticsLabel("Exporting media copy $pct%"))
-                    } else {
-                        LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Exporting media copy"))
-                    }
-                }
+                if (exportStatus != null) item { exportStatus() }
                 item {
                     val current = job
                     if (current == null) LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Loading download details"))
@@ -802,30 +798,8 @@ fun LibraryScreen(
                     }
                 }
 
-                if (exporting) {
-                    item(key = "lib-exporting", span = { GridItemSpan(maxLineSpan) }) {
-                        val semantics = LocalSnapTokSemanticColors.current
-                        val pct = exportProgress
-                        Surface(
-                            modifier = Modifier.fillMaxWidth().border(SnapTokLayout.CardBorder, semantics.hairline, RoundedCornerShape(18.dp)),
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                        ) {
-                            Column(Modifier.padding(16.dp)) {
-                                if (pct != null && pct in 1..99) {
-                                    LinearProgressIndicator(progress = { pct / 100f }, modifier = Modifier.fillMaxWidth().semanticsLabel("Exporting media copy $pct%"))
-                                } else {
-                                    LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Exporting media copy"))
-                                }
-                                Text(
-                                    if (pct != null && pct in 1..99) "Exporting a new file · $pct%"
-                                    else "Preparing a new file. You can leave SnapTok.",
-                                    Modifier.padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                        }
-                    }
+                if (exportStatus != null && !useTwoPane) {
+                    item(key = "lib-exporting", span = { GridItemSpan(maxLineSpan) }) { exportStatus() }
                 }
 
                 if (resultsReady && filtered.isEmpty()) {
@@ -918,8 +892,7 @@ fun LibraryScreen(
             VerticalDivider(thickness = SnapTokLayout.CardBorder, color = semantics.hairline)
             LibraryInspectorPane(
                 job = activeInspectorJob,
-                exporting = exporting,
-                exportProgress = exportProgress,
+                exportStatus = exportStatus,
                 renderDetailCard = { job -> JobCard(job, settings.copy(grid = false), Modifier.fillMaxWidth(), isDetail = true) },
                 modifier = Modifier.width(SnapTokLayout.InspectorWidth).fillMaxHeight(),
             )
@@ -930,10 +903,39 @@ fun LibraryScreen(
 }
 
 @Composable
+private fun ExportStatus(info: WorkInfo, cancel: () -> Unit) {
+    val queued = info.state == WorkInfo.State.ENQUEUED
+    val percent = info.progress.getInt("percent", -1).takeIf { !queued && it in 1..99 }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (percent != null) {
+                LinearProgressIndicator(progress = { percent / 100f },
+                    modifier = Modifier.fillMaxWidth().semanticsLabel("Exporting media copy $percent%"))
+            } else if (!queued) {
+                LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Exporting media copy"))
+            }
+            Text(
+                when {
+                    queued -> "Export queued. If storage is low, free up space to continue."
+                    percent != null -> "Exporting a new file · $percent%"
+                    else -> "Preparing a new file. You can leave SnapTok."
+                },
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (queued) TextButton(onClick = cancel) { Text("Cancel export") }
+        }
+    }
+}
+
+@Composable
 private fun LibraryInspectorPane(
     job: DownloadJob?,
-    exporting: Boolean,
-    exportProgress: Int?,
+    exportStatus: (@Composable () -> Unit)?,
     renderDetailCard: @Composable (DownloadJob) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -949,15 +951,7 @@ private fun LibraryInspectorPane(
                 style = MaterialTheme.typography.titleLarge,
             )
         }
-        if (exporting) {
-            item("inspector-export") {
-                if (exportProgress != null && exportProgress in 1..99) {
-                    LinearProgressIndicator(progress = { exportProgress / 100f }, modifier = Modifier.fillMaxWidth().semanticsLabel("Exporting media copy $exportProgress%"))
-                } else {
-                    LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Exporting media copy"))
-                }
-            }
-        }
+        if (exportStatus != null) item("inspector-export") { exportStatus() }
         if (job == null) {
             item("inspector-empty") {
                 Column(

@@ -45,6 +45,7 @@ class CancelThenRetryTest {
         override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo {
             directory.mkdirs()
             File(directory, "video.mp4.part").writeText(title)
+            progress(35)
             started.complete(directory)
             withContext(NonCancellable) { release.await() }
             finish()
@@ -103,6 +104,36 @@ class CancelThenRetryTest {
         assertEquals(ListenableWorker.Result.success(), newAttempt.await())
         assertEquals(JobStatus.SAVED, dao.get(ID)!!.status)
         assertEquals(listOf("second"), published)
+    }
+
+    @Test fun replacedAttemptClearsOnlyItsOwnBackgroundNotification() = scenario {
+        val app = context as SnapTokApplication
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val manager = app.getSystemService(android.app.NotificationManager::class.java)
+        fun progressIds() = manager.activeNotifications.mapNotNull { it.notification.extras.getString("workId") }.toSet()
+        fun worker() = TestListenableWorkerBuilder<DownloadWorker>(context, inputData = workDataOf("jobId" to ID)).build()
+        fun start(worker: DownloadWorker, engine: SlowEngine) = launch {
+            worker.execute(dao, engine, publisher, foreground = true,
+                promoteForeground = { throw IllegalStateException("Foreground service quota reached") },
+                attempts = queue.attempts)
+        }
+        val old = worker()
+        val first = slowEngine("first")
+        val oldRun = start(old, first)
+        first.started.await()
+        assertEquals(setOf(old.id.toString()), progressIds())
+        queue.cancel(ID)
+        queue.retry(ID)
+        val retry = worker()
+        val second = slowEngine("second")
+        val newRun = start(retry, second)
+        second.started.await()
+        first.release.complete(Unit)
+        oldRun.join()
+        assertEquals(setOf(retry.id.toString()), progressIds())
+        second.release.complete(Unit)
+        newRun.join()
+        assertTrue(progressIds().isEmpty())
     }
 
     @Test fun lateStopLeavesTheRetryRunning() = lateFinish({ throw CancellationException("Stopped") }, stop = true)

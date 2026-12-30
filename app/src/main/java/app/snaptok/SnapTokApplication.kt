@@ -3,6 +3,7 @@ package app.snaptok
 import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
+import android.content.ComponentCallbacks2
 import androidx.core.net.toUri
 import androidx.room.Room
 import app.snaptok.core.Entitlements
@@ -21,11 +22,18 @@ import app.snaptok.download.DownloadNotifications
 import app.snaptok.download.GalleryPublisher
 import app.snaptok.download.YtDlpEngine
 import app.snaptok.security.CookieVault
+import app.snaptok.ui.SavedMediaCache
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.withLock
 
 class SnapTokApplication : Application() {
     val container: AppContainer by lazy { AppContainer(this) }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) SavedMediaCache.evictAll()
+    }
+
     override fun onCreate() {
         super.onCreate()
         container.scope.launch {

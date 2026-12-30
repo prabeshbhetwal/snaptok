@@ -12,6 +12,7 @@ import app.snaptok.data.SaveOutcome
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
+import org.xmlpull.v1.XmlPullParser
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
@@ -27,8 +28,6 @@ class CurrentPostServiceTest {
         var tree: AccessibilityNodeInfo? = null
         var reads = 0
         var scanStepMs = 0L
-        var browserViewIdMatches: List<AccessibilityNodeInfo>? = null
-        var browserLookupDelayMs = 0L
         private var scanOffsetMs = 0L
         fun connect() = onServiceConnected()
         @Suppress("DEPRECATION") override fun getRootInActiveWindow(): AccessibilityNodeInfo? {
@@ -39,12 +38,6 @@ class CurrentPostServiceTest {
         override fun scanTimeMillis(): Long {
             scanOffsetMs += scanStepMs
             return super.scanTimeMillis() + scanOffsetMs
-        }
-
-        override fun findNodesByViewId(root: AccessibilityNodeInfo, viewId: String): List<AccessibilityNodeInfo> {
-            val matches = browserViewIdMatches ?: return super.findNodesByViewId(root, viewId)
-            scanOffsetMs += browserLookupDelayMs
-            return matches
         }
     }
     private lateinit var service: FixtureService
@@ -419,7 +412,7 @@ class CurrentPostServiceTest {
         assertNotNull(shadowOf(service).nextStartedActivity)
     }
 
-    @Test fun systemShareSheetCopyHandoffWorksOnlyAfterOpeningShare() {
+    @Test fun systemShareSheetIsLeftForTheUserEvenAfterOpeningShare() {
         val intentResolver = "com.google.android.intentresolver"
         installResolver(intentResolver, ApplicationInfo.FLAG_SYSTEM)
         // Direct capture starting on the system sharesheet is never allowed.
@@ -428,12 +421,13 @@ class CurrentPostServiceTest {
         assertTrue(clicks.isEmpty())
         assertEquals(CaptureFailureReason.UNSUPPORTED_APP, CurrentPostCapture.lastDiagnostic.value?.reason)
 
-        // After opening Share from TikTok, system sharesheet's "Copy" completes the handoff safely.
+        // A share sheet belongs to the system, even if TikTok opened it.
         val systemSheet = tree(node("Copy", pkg = intentResolver, action = { service.tree = tree(pkg = intentResolver); true }), pkg = intentResolver)
         service.tree = tree(node("Share video", action = { service.tree = systemSheet; true }))
         CurrentPostAccessibilityService.startCapture(); advance(1400)
-        assertEquals(listOf("Share video", "Copy"), clicks)
-        assertNotNull(shadowOf(service).nextStartedActivity)
+        assertEquals(listOf("Share video"), clicks)
+        assertNull(shadowOf(service).nextStartedActivity)
+        assertEquals(CaptureFailureReason.APP_SWITCHED, CurrentPostCapture.lastDiagnostic.value?.reason)
     }
 
     @Test fun resolverPackageWithoutSystemFlagIsRejectedAfterShare() {
@@ -454,56 +448,27 @@ class CurrentPostServiceTest {
         })
     }
 
-    @Test fun aCompletedSlowBrowserIdLookupCanStillResolveOneUrl() {
-        val chrome = "com.android.chrome"
-        val url = "https://www.youtube.com/watch?v=abcdefghijk"
-        service.tree = tree(pkg = chrome)
-        service.browserViewIdMatches = listOf(node(url, pkg = chrome))
-        service.browserLookupDelayMs = 100
-
-        CurrentPostAccessibilityService.startCapture()
-
-        val token = shadowOf(service).nextStartedActivity?.getStringExtra(CurrentPostCapture.EXTRA_TOKEN)
-        val ticket = CurrentPostCapture.tickets.take(token, android.os.SystemClock.elapsedRealtime())
-        assertEquals(url, ticket?.directUrl)
+    @Test fun accessibilityServiceDeclaresOnlySupportedTikTokPackages() {
+        service.resources.getXml(app.snaptok.R.xml.current_post_accessibility).use { xml ->
+            while (xml.next() != XmlPullParser.START_TAG) check(xml.eventType != XmlPullParser.END_DOCUMENT)
+            val names = xml.getAttributeValue("http://schemas.android.com/apk/res/android", "packageNames")
+            assertEquals(CurrentPostRules.packages, names.split(',').toSet())
+        }
     }
 
-    @Test fun duckDuckGoOmnibarCapturesDirectlyWhileFocusedOrHiddenBarsFailSafely() {
-        val ddg = "com.duckduckgo.mobile.android"
-        val omnibar = node("https://www.youtube.com/watch?v=dQw4w9WgXcQ", pkg = ddg).apply {
-            viewIdResourceName = "$ddg:id/omnibarTextInput"
-            isFocused = false
+    @Test fun addressBarsAndOtherSocialAppsNeverStartAReaderOrClickControls() {
+        for (pkg in listOf("com.android.chrome", "com.duckduckgo.mobile.android", "com.instagram.android",
+                "com.google.android.youtube", "com.twitter.android", "com.reddit.frontpage", "android")) {
+            val bar = node("https://www.tiktok.com/@creator/video/123456789", pkg = pkg).apply {
+                viewIdResourceName = "$pkg:id/url_bar"
+            }
+            service.tree = tree(bar, node("Copy link", pkg = pkg, action = { true }), pkg = pkg)
+            CurrentPostAccessibilityService.startCapture()
+            advance(200)
+            assertNull(pkg, shadowOf(service).nextStartedActivity)
+            assertTrue(pkg, clicks.isEmpty())
+            assertEquals(pkg, CaptureFailureReason.UNSUPPORTED_APP, CurrentPostCapture.lastDiagnostic.value?.reason)
         }
-        service.tree = tree(omnibar, pkg = ddg)
-        CurrentPostAccessibilityService.startCapture(); advance(200)
-        val started = shadowOf(service).nextStartedActivity
-        assertEquals(SaveClipboardActivity::class.java.name, started?.component?.className)
-        val ticket = CurrentPostCapture.tickets.take(
-            started?.getStringExtra(CurrentPostCapture.EXTRA_TOKEN),
-            android.os.SystemClock.elapsedRealtime(),
-        )
-        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", ticket?.directUrl)
-        CurrentPostAccessibilityService.finishCapture(requireNotNull(ticket).token)
-
-        // Focused omnibar (user typing) must be ignored.
-        val focusedBar = node("https://www.youtube.com/watch?v=dQw4w9WgXcQ", pkg = ddg).apply {
-            viewIdResourceName = "$ddg:id/omnibarTextInput"
-            isFocused = true
-        }
-        service.tree = tree(focusedBar, pkg = ddg)
-        CurrentPostAccessibilityService.startCapture(); advance(200)
-        assertNull(shadowOf(service).nextStartedActivity)
-        assertEquals(CaptureFailureReason.NO_BROWSER_URL, CurrentPostCapture.lastDiagnostic.value?.reason)
-
-        // Hidden Chrome address bar records ADDRESS_BAR_HIDDEN diagnostic guidance.
-        val chrome = "com.android.chrome"
-        val hiddenBar = node("https://www.youtube.com/watch?v=dQw4w9WgXcQ", pkg = chrome, visible = false).apply {
-            viewIdResourceName = "$chrome:id/url_bar"
-        }
-        service.tree = tree(hiddenBar, pkg = chrome)
-        CurrentPostAccessibilityService.startCapture(); advance(200)
-        assertNull(shadowOf(service).nextStartedActivity)
-        assertEquals(CaptureFailureReason.ADDRESS_BAR_HIDDEN, CurrentPostCapture.lastDiagnostic.value?.reason)
     }
 
     @Test fun spanishLocaleOneTapCapturesShareAndCopy() {

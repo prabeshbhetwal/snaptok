@@ -60,18 +60,19 @@ class CurrentPostRulesTest {
             "Share video, 25K shares",
             "Share video · 25K",
             "Share (25K)",
-            "Share reel 1.2M shares",
             "Share photo 12",
         ).forEach { assertTrue(it, CurrentPostRules.isShare(it)) }
         listOf(
             "Share profile, 25K shares",
+            "Share reel 1.2M shares",
+            "Share tweet 9",
             "Share live · 1K",
             "25K shares",
             "Share with 2 friends",
         ).forEach { assertFalse(it, CurrentPostRules.isShare(it)) }
     }
 
-    @Test fun multiLocaleShareCopyAndSystemSheetLabelsMatchWithoutFalsePositives() {
+    @Test fun multiLocaleShareCopyLabelsMatchWithoutFalsePositives() {
         val sharePositive = listOf(
             "es" to "Compartir video",
             "es" to "Compartir video 25 mil",
@@ -121,23 +122,17 @@ class CurrentPostRulesTest {
             assertTrue("$lang copy '$label'", CurrentPostRules.isCopy(label, language = lang))
         }
 
-        // Bare "Copy" / localized equivalents are rejected inside social apps and accepted only on Android's system sharesheet.
+        // Never treat a generic Copy control as Copy link.
         assertFalse(CurrentPostRules.isCopy("Copy", language = "en"))
         assertFalse(CurrentPostRules.isCopy("Copiar", language = "es"))
         assertFalse(CurrentPostRules.isCopy("コピー", language = "ja"))
-        assertTrue(CurrentPostRules.isSystemShareSheetCopy("Copy", language = "en"))
-        assertTrue(CurrentPostRules.isSystemShareSheetCopy("Copiar", language = "es"))
-        assertTrue(CurrentPostRules.isSystemShareSheetCopy("Copier", language = "fr"))
-        assertTrue(CurrentPostRules.isSystemShareSheetCopy("Kopieren", language = "de"))
-        assertTrue(CurrentPostRules.isSystemShareSheetCopy("コピー", language = "ja"))
-        assertFalse(CurrentPostRules.isSystemShareSheetCopy("Copy message", language = "en"))
+        assertFalse(CurrentPostRules.isCopy("Copy message", language = "en"))
     }
 
-    @Test fun tikTokLiteAndBrowserPreferredIdsAreMapped() {
-        assertEquals("TikTok", CurrentPostRules.profileFor("com.zhiliaoapp.musically.go")?.name)
-        assertEquals("TikTok", CurrentPostRules.profileFor("com.ss.android.ugc.trill.go")?.name)
-        assertEquals("omnibarTextInput", CurrentPostRules.browserUrlBarIdsFor("com.duckduckgo.mobile.android").first())
-        val firefoxIds = CurrentPostRules.browserUrlBarIdsFor("org.mozilla.firefox")
-        assertTrue(firefoxIds.containsAll(listOf("mozac_browser_toolbar_url_view", "url_bar_title", "toolbar_url", "url_edit_text")))
+    @Test fun tikTokLitePackagesUseTheSameFreshnessRules() {
+        for (pkg in listOf("com.zhiliaoapp.musically.go", "com.ss.android.ugc.trill.go")) {
+            assertEquals(url, CurrentPostRules.freshLink(url, 1001, 1000, 1200, pkg))
+            assertNull(CurrentPostRules.freshLink(url, 999, 1000, 1200, pkg))
+        }
     }
 }

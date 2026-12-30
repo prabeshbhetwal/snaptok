@@ -31,11 +31,17 @@ class SavedMediaTest {
             assertTrue(details.durationMs > 0)
             assertEquals(file.length(), details.bytes)
             assertNotNull(details.thumbnail)
+            val cached = SavedMediaCache.getOrLoad(context, uri.toString())
+            assertNotNull(cached?.thumbnail)
+            (context.applicationContext as SnapTokApplication).onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+            assertNull(SavedMediaCache.loaded(uri.toString()))
+            assertNotNull(SavedMediaCache.getOrLoad(context, uri.toString())?.thumbnail)
             assertEquals(1, dao.removeFinished(job.id))
             assertNull(dao.get(job.id))
             context.contentResolver.openInputStream(uri)!!.use { assertEquals(file.length(), it.readBytes().size.toLong()) }
         } finally {
             dao.removeFinished(job.id)
+            SavedMediaCache.evict(uri?.toString())
             uri?.let { context.contentResolver.delete(it, null, null) }
             file.delete()
         }

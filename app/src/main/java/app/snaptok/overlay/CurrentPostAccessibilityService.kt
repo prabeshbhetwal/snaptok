@@ -3,7 +3,6 @@ package app.snaptok.overlay
 import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
 import android.content.Intent
-import android.content.pm.ApplicationInfo
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
@@ -12,25 +11,18 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
-import app.snaptok.SnapTokApplication
 import app.snaptok.data.SaveOutcome
 import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.Locale
 import java.util.UUID
 
-/**
- * Tap-triggered multi-platform capture:
- * - Tier 1 (Browsers): reads the visible address bar directly with zero popup.
- * - Tier 2 (Social apps): uses recognised Share and Copy link controls.
- * Zero UI tree reads or clipboard polling when idle.
- */
+/** Inspect recognised TikTok controls only during an explicit capture. */
 open class CurrentPostAccessibilityService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var attempt: Attempt? = null
 
     private data class Attempt(
         val source: String,
-        val profile: AppCaptureProfile,
         val deadline: Long,
         val sourceWindow: Int,
         var openedShare: Boolean = false,
@@ -46,12 +38,6 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         /** The label is there, but only inside something clickable that does not carry it, such as a comment. */
         data object Unclear : ControlLookup
         data object Ambiguous : ControlLookup
-    }
-
-    private sealed interface BrowserUrlLookup {
-        data class Found(val url: String) : BrowserUrlLookup
-        data object AddressBarHidden : BrowserUrlLookup
-        data object NotFound : BrowserUrlLookup
     }
 
     private val tick = Runnable { inspectSafely() }
@@ -76,7 +62,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         cancel(
             "Capture interrupted. Tap again or use Share → SnapTok.",
             CaptureFailureReason.INTERRUPTED,
-            active.profile.name,
+            CurrentPostRules.APP,
         )
     }
     override fun onUnbind(intent: Intent?): Boolean { disconnect(); return super.onUnbind(intent) }
@@ -95,12 +81,6 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         return prefs.getBoolean(CurrentPostRules.MODE, false) && prefs.getBoolean(CurrentPostRules.CONSENT, false) &&
             !getSystemService(KeyguardManager::class.java).isKeyguardLocked
     }
-
-    private fun allowAnyHttps(): Boolean =
-        (application as? SnapTokApplication)?.container?.preferences?.snapshot()?.allowAnyHttps ?: true
-
-    private fun allowPlaylists(): Boolean =
-        (application as? SnapTokApplication)?.container?.preferences?.snapshot()?.playlistMode != "off"
 
     private fun readActiveRoot(): AccessibilityNodeInfo? {
         // A same-window panel can change before its content event reaches the cache.
@@ -122,51 +102,24 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         }
         val root = readActiveRoot()
         val source = root?.packageName?.toString()
-        val profile = CurrentPostRules.profileFor(source)
-        if (profile == null) {
+        if (source !in CurrentPostRules.packages) {
             root?.let(::recycle)
             CurrentPostCapture.recordFailure(
                 CaptureFailureReason.UNSUPPORTED_APP,
                 null,
-                "Open a supported app or browser first, or use Share → SnapTok.",
+                "Open a TikTok post or use Share → SnapTok in this app.",
             )
-            feedback("Open a supported app or browser page first, or use Share → SnapTok.", SaveOutcome.NEEDS_ACTION)
+            feedback("Open a TikTok post or use Share → SnapTok in this app.", SaveOutcome.NEEDS_ACTION)
             return
         }
         CurrentPostCapture.clearDiagnostic()
         CurrentPostCapture.tickets.clear()
         val captureRoot = requireNotNull(root)
-        val active = Attempt(requireNotNull(source), profile, SystemClock.elapsedRealtime() + CurrentPostRules.TIMEOUT_MS, captureRoot.windowId)
+        val active = Attempt(requireNotNull(source), SystemClock.elapsedRealtime() + CurrentPostRules.TIMEOUT_MS, captureRoot.windowId)
         attempt = active
         CurrentPostCapture.busy.value = true
 
-        // Tier 1: Mobile browser instant zero-popup address bar capture.
-        if (profile.isBrowser) {
-            val lookup = try {
-                findBrowserUrl(captureRoot, active.source, allowAnyHttps(), allowPlaylists())
-            } finally {
-                recycle(captureRoot)
-            }
-            when (lookup) {
-                is BrowserUrlLookup.Found -> {
-                    feedback("Capturing page…", SaveOutcome.WORKING)
-                    handOffDirect(active, lookup.url)
-                }
-                BrowserUrlLookup.AddressBarHidden -> cancel(
-                    "Address bar is hidden. Scroll up slightly to show it, then tap again.",
-                    CaptureFailureReason.ADDRESS_BAR_HIDDEN,
-                    profile.name,
-                )
-                BrowserUrlLookup.NotFound -> cancel(
-                    "No supported link found in the address bar. Open a post or use Share → SnapTok.",
-                    CaptureFailureReason.NO_BROWSER_URL,
-                    profile.name,
-                )
-            }
-            return
-        }
-
-        feedback("Capturing ${profile.name} post…", SaveOutcome.WORKING)
+        feedback("Capturing TikTok post…", SaveOutcome.WORKING)
         try {
             inspectWindow(active, captureRoot)
         } finally {
@@ -174,58 +127,9 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun findBrowserUrl(
-        root: AccessibilityNodeInfo,
-        sourcePackage: String,
-        anyHttps: Boolean,
-        playlists: Boolean,
-    ): BrowserUrlLookup {
-        var hiddenBarSeen = false
-        val budget = ScanBudget(600)
-        // Prefer fully-qualified view IDs before considering the bounded fallback.
-        for (id in CurrentPostRules.browserUrlBarIdsFor(sourcePackage)) {
-            if (scanTimeMillis() >= budget.deadline) break
-            val matched = runCatching { findNodesByViewId(root, "$sourcePackage:id/$id") }.getOrNull().orEmpty()
-            val urls = mutableSetOf<String>()
-            for (node in matched) {
-                try {
-                    if (budget.remaining-- <= 0 || node.packageName?.toString() != sourcePackage || node.isPassword || node.isFocused
-                    ) continue
-                    if (!node.isVisibleToUser) {
-                        hiddenBarSeen = true
-                        continue
-                    }
-                    CurrentPostRules.extractBrowserUrl(node.text, anyHttps, playlists)?.let(urls::add)
-                } finally {
-                    recycle(node)
-                }
-            }
-            // A completed lookup can resolve one link even if its Binder call used the remaining scan time.
-            if (budget.remaining < 0 || urls.size > 1) return BrowserUrlLookup.NotFound
-            urls.singleOrNull()?.let { return BrowserUrlLookup.Found(it) }
-        }
-
-        // Bounded visible-first fallback for non-standard namespaces and synthetic trees.
-        val urls = mutableSetOf<String>()
-        val scan = walk(root, budget, Unit) { node, isRoot, _ ->
-            if (node.isPassword || node.packageName?.toString() != sourcePackage) return@walk null
-            val resName = node.viewIdResourceName?.substringAfterLast('/').orEmpty()
-            if (resName in CurrentPostRules.browserUrlBarIds) {
-                if (!node.isVisibleToUser) {
-                    hiddenBarSeen = true
-                } else if (!node.isFocused) {
-                    CurrentPostRules.extractBrowserUrl(node.text, anyHttps, playlists)?.let(urls::add)
-                }
-            }
-            if (isRoot || node.isVisibleToUser) Unit else null
-        }
-        if (scan == ScanResult.COMPLETE) urls.singleOrNull()?.let { return BrowserUrlLookup.Found(it) }
-        return if (hiddenBarSeen && urls.isEmpty()) BrowserUrlLookup.AddressBarHidden else BrowserUrlLookup.NotFound
-    }
-
     private fun inspectSafely() {
         runCatching { inspect() }.onFailure {
-            cancel("App controls are unavailable. Use Share → SnapTok.", CaptureFailureReason.INTERRUPTED, attempt?.profile?.name)
+            cancel("App controls are unavailable. Use Share → SnapTok.", CaptureFailureReason.INTERRUPTED, CurrentPostRules.APP)
         }
     }
 
@@ -233,7 +137,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
 
     private fun inspect() {
         val active = attempt ?: return
-        val name = active.profile.name
+        val name = CurrentPostRules.APP
         if (!allowed()) {
             cancel("Capture stopped. No download was started.", CaptureFailureReason.CONSENT_REQUIRED, name)
             return
@@ -264,18 +168,14 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
     }
 
     private fun inspectWindow(active: Attempt, root: AccessibilityNodeInfo) {
-        val name = active.profile.name
+        val name = CurrentPostRules.APP
         val rootPkg = root.packageName?.toString()
-        val onSystemSheet = active.openedShare && isSystemShareSheet(rootPkg)
-        if ((!onSystemSheet && rootPkg != active.source) || (!active.openedShare && root.windowId != active.sourceWindow)) {
+        if (rootPkg != active.source || (!active.openedShare && root.windowId != active.sourceWindow)) {
             cancel("The active window changed. Tap again on the $name post.", CaptureFailureReason.APP_SWITCHED, name)
             return
         }
-        val copy = Selector(copyRows = true) {
-            if (onSystemSheet) CurrentPostRules.isSystemShareSheetCopy(it)
-            else CurrentPostRules.isCopy(it, active.profile)
-        }
-        val share = if (active.openedShare) null else Selector { CurrentPostRules.isShare(it, active.profile) }
+        val copy = Selector(copyRows = true) { CurrentPostRules.isCopy(it) }
+        val share = if (active.openedShare) null else Selector { CurrentPostRules.isShare(it) }
         val selectors = listOfNotNull(copy, share)
         try {
             val budget = ScanBudget(MAX_CONTROL_NODES)
@@ -336,7 +236,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                     return
                 }
                 handler.removeCallbacks(tick)
-                scheduleHandoff(active, clickedAt, copyDeadline, rootPkg.takeIf { onSystemSheet }, root.windowId)
+                scheduleHandoff(active, clickedAt, copyDeadline)
                 return
             }
             if (!control.click()) {
@@ -350,41 +250,22 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
         schedule()
     }
 
-    @Suppress("DEPRECATION")
-    private fun isSystemShareSheet(packageName: String?): Boolean {
-        if (packageName == null || packageName !in CurrentPostRules.systemShareSheetPackages) return false
-        val info = runCatching { packageManager.getApplicationInfo(packageName, 0) }.getOrNull() ?: return false
-        return info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
-    }
-
-    private fun handOffDirect(active: Attempt, directUrl: String) {
-        val ticket = CurrentPostCapture.tickets.issue(
-            token = UUID.randomUUID().toString(),
-            clickedAt = System.currentTimeMillis(),
-            elapsedNow = SystemClock.elapsedRealtime(),
-            sourcePackage = active.source,
-            directUrl = directUrl,
-        )
-        launchReader(ticket)
-    }
-
-    private fun scheduleHandoff(active: Attempt, clickedAt: Long, windowDeadline: Long, sheetPackage: String?, copyWindow: Int) {
+    private fun scheduleHandoff(active: Attempt, clickedAt: Long, windowDeadline: Long) {
         handler.postDelayed({
             runCatching {
                 if (!allowed()) {
-                    cancel("Capture stopped. No download was started.", CaptureFailureReason.CONSENT_REQUIRED, active.profile.name)
+                    cancel("Capture stopped. No download was started.", CaptureFailureReason.CONSENT_REQUIRED, CurrentPostRules.APP)
                     return@postDelayed
                 }
                 val root = readActiveRoot()
                 val rootPkg = root?.packageName?.toString()
-                val sameSheet = rootPkg != null && rootPkg == sheetPackage && root?.windowId == copyWindow
                 root?.let(::recycle)
                 if (root == null && SystemClock.elapsedRealtime() < windowDeadline) {
-                    scheduleHandoff(active, clickedAt, windowDeadline, sheetPackage, copyWindow)
+                    scheduleHandoff(active, clickedAt, windowDeadline)
                     return@postDelayed
                 }
-                if (rootPkg != active.source && !sameSheet) {
-                    cancel("The active app changed after Copy link. Tap again on the post.", CaptureFailureReason.APP_SWITCHED, active.profile.name)
+                if (rootPkg != active.source) {
+                    cancel("The active app changed after Copy link. Tap again on the post.", CaptureFailureReason.APP_SWITCHED, CurrentPostRules.APP)
                     return@postDelayed
                 }
                 val ticket = CurrentPostCapture.tickets.issue(
@@ -395,7 +276,7 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                 )
                 launchReader(ticket)
             }.onFailure {
-                cancel("Capture could not finish. Use Share → SnapTok.", CaptureFailureReason.INTERRUPTED, active.profile.name)
+                cancel("Capture could not finish. Use Share → SnapTok.", CaptureFailureReason.INTERRUPTED, CurrentPostRules.APP)
             }
         }, POLL_INTERVAL_MS)
     }
@@ -409,11 +290,11 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
             )
             handler.postDelayed({
                 if (CurrentPostCapture.busy.value) {
-                    cancel("Capture timed out. Use Share → SnapTok.", CaptureFailureReason.CLIPBOARD_TIMEOUT, CurrentPostRules.profileFor(ticket.sourcePackage)?.name)
+                    cancel("Capture timed out. Use Share → SnapTok.", CaptureFailureReason.CLIPBOARD_TIMEOUT, CurrentPostRules.APP)
                 }
             }, CurrentPostRules.TIMEOUT_MS)
         } catch (_: Exception) {
-            cancel("Open SnapTok or use Share → SnapTok to save this post.", CaptureFailureReason.INTERRUPTED, CurrentPostRules.profileFor(ticket.sourcePackage)?.name)
+            cancel("Open SnapTok or use Share → SnapTok to save this post.", CaptureFailureReason.INTERRUPTED, CurrentPostRules.APP)
         }
     }
 
@@ -492,9 +373,6 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
     }
 
     internal open fun scanTimeMillis(): Long = SystemClock.elapsedRealtime()
-
-    internal open fun findNodesByViewId(root: AccessibilityNodeInfo, viewId: String): List<AccessibilityNodeInfo> =
-        root.findAccessibilityNodeInfosByViewId(viewId)
 
     private inner class ScanBudget(
         var remaining: Int,

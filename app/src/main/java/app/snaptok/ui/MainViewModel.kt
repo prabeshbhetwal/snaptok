@@ -93,8 +93,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var deleteRequest by mutableStateOf<DeleteRequest?>(null)
     /** Says that a confirmed delete left something alone. It stays until dismissed; a snackbar can be replaced or lost to rotation. */
     var deleteNotice by mutableStateOf<String?>(null)
-    val exporting = MutableStateFlow(false)
-    val exportProgress = MutableStateFlow<Int?>(null)
+    private var exporting = false
+    val exportInfo = MutableStateFlow<WorkInfo?>(null)
     val recentCompletedJobId = MutableStateFlow<String?>(null)
     private var clearCompletedTask: Job? = null
 
@@ -259,23 +259,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exportMedia(job: DownloadJob, startMs: Long, endMs: Long?, audio: Boolean) = viewModelScope.launch {
-        if (exporting.value) return@launch
-        exporting.value = true
+        if (exporting) {
+            message("An export is already in progress. Check Library.")
+            return@launch
+        }
+        exporting = true
         try {
             observeExport(MediaExportWorker.enqueue(getApplication(), job, startMs, endMs, audio))
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            exporting.value = false
+            exporting = false
             message("Could not start another export. Check the file and try again.")
         }
     }
 
+    fun cancelQueuedExport(id: UUID) = viewModelScope.launch {
+        if (exportInfo.value?.id != id) return@launch
+        val work = WorkManager.getInstance(getApplication())
+        try {
+            // Never cancel a replacement export or interrupt a file being published.
+            withContext(Dispatchers.IO) {
+                if (work.getWorkInfoById(id).get()?.state == WorkInfo.State.ENQUEUED) {
+                    work.cancelWorkById(id).result.get()
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            message("Could not cancel the queued export. Check Library and try again.")
+        }
+    }
+
     private suspend fun observeExport(id: UUID) {
-        exporting.value = true
+        exporting = true
         try {
             val result = WorkManager.getInstance(getApplication()).getWorkInfoByIdFlow(id).filterNotNull().first {
-                exportProgress.value = it.progress.getInt("percent", -1).takeIf { pct -> pct in 0..100 }
+                exportInfo.value = it.takeUnless { info -> info.state.isFinished }
                 it.state.isFinished
             }
             when (result.state) {
@@ -284,8 +304,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 else -> message(result.outputData.getString("message") ?: "The export could not finish. Try again from the original file.")
             }
         } finally {
-            exportProgress.value = null
-            exporting.value = false
+            exportInfo.value = null
+            exporting = false
         }
     }
 
@@ -401,7 +421,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val active = WorkManager.getInstance(getApplication()).getWorkInfosForUniqueWorkFlow(MediaExportWorker.NAME)
                 .first().firstOrNull { !it.state.isFinished }
-            if (!exporting.value && active != null) observeExport(active.id)
+            if (!exporting && active != null) observeExport(active.id)
         }
         viewModelScope.launch {
             container.engine.healthRevision.collect { refreshEngineHealth() }
@@ -581,8 +601,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         apiLevel = android.os.Build.VERSION.SDK_INT,
         platform = videoPlatform(job.url),
         status = job.status,
-        url = job.url,
-        error = listOfNotNull(job.error, job.diagnostic).joinToString("\n"),
+        diagnostic = job.diagnostic,
         attempts = job.attempts,
         usesCookies = job.useCookies,
     )

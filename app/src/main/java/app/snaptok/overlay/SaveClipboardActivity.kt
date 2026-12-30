@@ -110,12 +110,6 @@ class SaveClipboardActivity : ComponentActivity() {
                 }
             }
         }
-        val capture = ticket
-        val direct = capture?.directUrl
-        if (capture != null && direct != null) {
-            handled = true
-            if (canReadCapture(capture)) enqueue(direct) else failCapture(capture)
-        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -131,8 +125,6 @@ class SaveClipboardActivity : ComponentActivity() {
             if (capture != null) failCapture(capture) else finish()
             return
         }
-        val app = application as SnapTokApplication
-        val settings = app.container.preferences.snapshot()
         if (capture != null) {
             lifecycleScope.launch {
                 val clipboard = getSystemService(ClipboardManager::class.java)
@@ -165,8 +157,6 @@ class SaveClipboardActivity : ComponentActivity() {
                                     clickedAt = capture.clickedAt,
                                     now = System.currentTimeMillis(),
                                     sourcePackage = capture.sourcePackage,
-                                    allowAnyHttps = settings.allowAnyHttps,
-                                    allowPlaylists = settings.playlistMode != "off",
                                 )
                                 if (link != null && hasWindowFocus() && canReadCapture(capture)) {
                                     CurrentPostCapture.clearDiagnostic()
@@ -210,7 +200,8 @@ class SaveClipboardActivity : ComponentActivity() {
 
     private fun canReadCapture(capture: CaptureTicketStore.Ticket): Boolean {
         val prefs = getSharedPreferences(FloatingSaveService.PREFS, MODE_PRIVATE)
-        return !isFinishing && CurrentPostCapture.tickets.owns(capture.token) && CurrentPostCapture.busy.value &&
+        return capture.sourcePackage in CurrentPostRules.packages && !isFinishing &&
+            CurrentPostCapture.tickets.owns(capture.token) && CurrentPostCapture.busy.value &&
             SystemClock.elapsedRealtime() < capture.expiresAt && !getSystemService(KeyguardManager::class.java).isKeyguardLocked &&
             prefs.getBoolean(CurrentPostRules.MODE, false) && prefs.getBoolean(CurrentPostRules.CONSENT, false)
     }
@@ -229,7 +220,7 @@ class SaveClipboardActivity : ComponentActivity() {
         if (isFinishing) return
         // A stopped or replaced capture has already reported its outcome.
         if (CurrentPostCapture.tickets.owns(capture.token)) {
-            CurrentPostCapture.recordFailure(reason, CurrentPostRules.profileFor(capture.sourcePackage)?.name, message)
+            CurrentPostCapture.recordFailure(reason, CurrentPostRules.APP, message)
             FloatingFeedback.latest.value = SaveFeedback(message, SaveOutcome.FAILED)
             Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             CurrentPostAccessibilityService.finishCapture(capture.token)

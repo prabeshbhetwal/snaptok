@@ -32,7 +32,7 @@ data class VideoLink(val url: String) {
                 }
                 if (uri.port != -1) return@mapNotNull null
                 PlatformRoutes.canonical(host, normalizeUnreservedEscapes(path), uri.rawQuery, allowPlaylists)?.let(::VideoLink)
-            }.distinct().toList()
+            }.distinctBy { PlatformRoutes.requestIdentity(it.url) }.toList()
             require(links.size == 1) {
                 if (links.size > 1) "Share one post at a time."
                 else if (allowAnyHttps) "Use a supported video, photo, or website link."
@@ -118,7 +118,7 @@ fun parseBatch(text: String, allowAnyHttps: Boolean = false, allowPlaylists: Boo
     val parsed = Regex("https?://[^\\s<>\"]+", RegexOption.IGNORE_CASE).findAll(text)
         .map { runCatching { VideoLink.parse(it.value, allowAnyHttps = allowAnyHttps, allowPlaylists = allowPlaylists) }.getOrNull() }
         .toList()
-    val links = parsed.filterNotNull().distinct()
+    val links = parsed.filterNotNull().distinctBy { PlatformRoutes.requestIdentity(it.url) }
     require(links.isNotEmpty() && links.size <= 50) { "Add between 1 and 50 supported video links." }
     return BatchLinks(links, parsed.count { it == null })
 }

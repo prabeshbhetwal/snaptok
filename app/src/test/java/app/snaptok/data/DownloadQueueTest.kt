@@ -73,6 +73,17 @@ class DownloadQueueTest {
         assertEquals("Already saved", queue.enqueue(URL))
         assertEquals(1, scheduler.jobs.size)
     }
+    @Test fun directReelKeepsItsSourceAndMatchesTheBuild25PostKey() = runBlocking {
+        val reel = "https://www.instagram.com/reel/Reel_123/"
+        val post = "https://www.instagram.com/p/Reel_123/"
+        queue.enqueue(reel)
+        val item = dao.incomplete().single()
+        assertEquals(reel, item.url)
+        assertEquals(downloadRequestKey(post, DownloadOptions()), item.requestKey)
+        assertEquals("Already queued", queue.enqueue(post))
+        assertEquals(1, dao.all().size)
+    }
+
     @Test fun postThatAnOlderVersionSavedAsOneItemCanBeSavedWhole() = runBlocking {
         val post = "https://www.instagram.com/p/Fixture1234/"
         queue.enqueue(post)

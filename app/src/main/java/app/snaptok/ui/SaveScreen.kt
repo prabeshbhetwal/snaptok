@@ -670,7 +670,7 @@ private fun SaveEmptyTipsCard(reduceMotion: Boolean, onOpenSettings: () -> Unit)
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Ready when you are", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Share links straight from TikTok, YouTube, Instagram, X, Reddit, or browsers — or turn on the 1-tap Floating Save button.",
+                "Use Share → SnapTok from an app or browser. In TikTok, you can also turn on 1-tap Floating Save.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

@@ -332,7 +332,8 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 Result.success()
             }
         } finally {
-            if (foreground && !promotedForeground && run.current) {
+            // Each attempt owns its notification, including a cancelled one superseded by Retry.
+            if (foreground && !promotedForeground) {
                 runCatching { container.notifications.clearProgress(id.toString()) }
             }
         }

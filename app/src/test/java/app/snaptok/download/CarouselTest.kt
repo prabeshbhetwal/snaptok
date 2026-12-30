@@ -271,8 +271,12 @@ class CarouselTest {
         assertEquals("video%(snaptok_item|)s.%(ext)s", File(first.value("-o")).name)
 
         // Snapshots of queued jobs keep their meaning: a chosen later item, audio and every other source stay single.
-        for (single in listOf(job.copy(itemIndex = 3), job.copy(audioOnly = true), job.copy(url = "https://www.tiktok.com/@fixture/video/1234567890"))) {
+        for (single in listOf(job.copy(itemIndex = 3), job.copy(audioOnly = true),
+            job.copy(url = "https://www.instagram.com/reel/Reel_123/"),
+            job.copy(url = "https://www.instagram.com/stories/author/1234567890/"),
+            job.copy(url = "https://www.tiktok.com/@fixture/video/1234567890"))) {
             val options = nativeDownloadOptions(single, directory)
+            assertTrue("--no-playlist" in options)
             assertEquals(single.itemIndex.toString(), options.value("--playlist-items"))
             assertFalse("--ignore-no-formats-error" in options)
             assertEquals("video%(snaptok_item|)s.%(ext)s", File(options.value("-o")).name)

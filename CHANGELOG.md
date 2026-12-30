@@ -24,6 +24,7 @@ Release notes in GitHub Releases and the in-app updater are generated from this 
 - Retry with current defaults now applies filename, folder and metadata choices.
 - Fixed problems with Instagram share links, original audio, stalled downloads and some mobile networks.
 - An unavailable update feed now gives you a way to retry.
+- Floating Save checks for a fresh link only after your tap. Accessibility capture is limited to TikTok and TikTok Lite. For other apps and browsers, use Share → SnapTok or paste the link.
 
 ## [2.1.1] - 2026-12-29
 
