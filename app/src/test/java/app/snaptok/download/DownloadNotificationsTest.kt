@@ -32,6 +32,26 @@ class DownloadNotificationsTest {
         manager = app.getSystemService(NotificationManager::class.java)
         manager.cancelAll()
     }
+    @Test fun notificationActionsAreBoundToOneAttemptOrSavedFile() {
+        val first = notifications.foreground("job", "attempt-a")
+        val next = notifications.foreground("job", "attempt-b")
+        assertNotEquals(first.notificationId, next.notificationId)
+        val cancel = first.notification.actions.single()
+        assertEquals("Cancel", cancel.title)
+        assertEquals("attempt-a", shadowOf(cancel.actionIntent).savedIntent.getStringExtra("workId"))
+        assertNotEquals(cancel.actionIntent, next.notification.actions.single().actionIntent)
+        notifications.saving("job", "attempt-a")
+        assertTrue(manager.activeNotifications.single().notification.actions.isNullOrEmpty())
+        notifications.failed("job", "Temporary failure", "attempt-b")
+        val retry = manager.activeNotifications.single { it.tag == "failed-job" }.notification.actions.last()
+        assertEquals("Retry", retry.title)
+        assertEquals("attempt-b", shadowOf(retry.actionIntent).savedIntent.getStringExtra("workId"))
+        notifications.completed("job", "Test", "content://fixture/one", "Gallery")
+        val share = manager.activeNotifications.single { it.tag == "completed-job" }.notification.actions.last()
+        assertEquals("Share file", share.title)
+        assertEquals("content://fixture/one", shadowOf(share.actionIntent).savedIntent.getStringExtra("uri"))
+    }
+
     @Test fun percentageProgressAndSavingHaveDistinctStates() {
         notifications.progress("job", 42)
         val progress = manager.activeNotifications.single().notification

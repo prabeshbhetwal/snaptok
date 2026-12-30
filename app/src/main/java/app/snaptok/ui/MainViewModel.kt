@@ -6,7 +6,8 @@ import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.core.net.toUri
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.snaptok.BuildConfig
@@ -59,6 +60,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val cookieState = MutableStateFlow(container.cookieVault.summary())
     val cookieSummary: StateFlow<CookieVaultSummary?> = cookieState.asStateFlow()
+    var hasStoredCookies by mutableStateOf(container.cookieVault.hasCookies())
+        private set
 
     private val eventChannel = MutableSharedFlow<UiEvent>(extraBufferCapacity = 32)
     val events = eventChannel.asSharedFlow()
@@ -221,8 +224,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun cleanCache() = viewModelScope.launch {
         val cacheDir = getApplication<Application>().cacheDir
         val stagingBytes = container.queue.cleanTemporaryFiles(File(cacheDir, "staging"))
-        val exportBytes = if (!exporting.value) {
-            withContext(Dispatchers.IO) { StorageManager.cleanOrphanedExports(cacheDir) }
+        val exportBytes = if (container.exportLock.tryLock()) {
+            try { withContext(Dispatchers.IO) { StorageManager.cleanOrphanedExports(cacheDir) } }
+            finally { container.exportLock.unlock() }
         } else 0L
         message("Cleared ${android.text.format.Formatter.formatFileSize(getApplication(), stagingBytes + exportBytes)} of inactive temporary files")
         refreshStorage()
@@ -257,35 +261,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun exportMedia(job: DownloadJob, startMs: Long, endMs: Long?, audio: Boolean) = viewModelScope.launch {
         if (exporting.value) return@launch
         exporting.value = true
-        exportProgress.value = null
-        val id = UUID.randomUUID().toString()
-        val file = File(getApplication<Application>().cacheDir, "export-$id.${if (audio) "m4a" else "mp4"}")
         try {
-            require(job.mediaUri != null) { "Saved file unavailable" }
-            MediaTools.export(
-                getApplication(),
-                job.mediaUri.toUri(),
-                file,
-                startMs,
-                endMs,
-                audio,
-                onProgress = { pct -> exportProgress.value = pct },
-            )
-            val newJob = job.exportCopy(id, audio)
-            container.publication.withLock {
-                withContext(NonCancellable) {
-                    container.publisher.publishExport(container.dao, newJob, DownloadedVideo(file, newJob.title, audioOnly = audio))
-                }
-            }
-            message("Export saved · ${newJob.destinationLabel}")
+            observeExport(MediaExportWorker.enqueue(getApplication(), job, startMs, endMs, audio))
         } catch (e: CancellationException) {
             throw e
-        } catch (e: ExportCleanupException) {
-            message(e.message!!)
         } catch (_: Exception) {
-            message("Could not export this media. Check the time range and that an audio track exists.")
+            exporting.value = false
+            message("Could not start another export. Check the file and try again.")
+        }
+    }
+
+    private suspend fun observeExport(id: UUID) {
+        exporting.value = true
+        try {
+            val result = WorkManager.getInstance(getApplication()).getWorkInfoByIdFlow(id).filterNotNull().first {
+                exportProgress.value = it.progress.getInt("percent", -1).takeIf { pct -> pct in 0..100 }
+                it.state.isFinished
+            }
+            when (result.state) {
+                WorkInfo.State.SUCCEEDED -> message("Export saved · ${container.dao.get(id.toString())?.destinationLabel ?: "Library"}")
+                WorkInfo.State.CANCELLED -> message("Export cancelled.")
+                else -> message(result.outputData.getString("message") ?: "The export could not finish. Try again from the original file.")
+            }
         } finally {
-            withContext(NonCancellable + Dispatchers.IO) { file.delete() }
             exportProgress.value = null
             exporting.value = false
         }
@@ -400,6 +398,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
+        viewModelScope.launch {
+            val active = WorkManager.getInstance(getApplication()).getWorkInfosForUniqueWorkFlow(MediaExportWorker.NAME)
+                .first().firstOrNull { !it.state.isFinished }
+            if (!exporting.value && active != null) observeExport(active.id)
+        }
         viewModelScope.launch {
             container.engine.healthRevision.collect { refreshEngineHealth() }
         }
@@ -534,6 +537,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } ?: throw IllegalArgumentException("Could not read the selected cookie file.")
             }
             val summary = container.cookieVault.importCookies(content)
+            hasStoredCookies = true
             cookieState.value = summary
             changeSettings { it.copy(options = it.options.copy(useCookies = true)) }
             message("Saved ${summary.cookieCount} cookies across ${summary.domainCount} sites")
@@ -548,6 +552,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun importCookiesText(raw: String) = viewModelScope.launch {
         try {
             val summary = container.cookieVault.importCookies(raw)
+            hasStoredCookies = true
             cookieState.value = summary
             changeSettings { it.copy(options = it.options.copy(useCookies = true)) }
             message("Saved ${summary.cookieCount} cookies across ${summary.domainCount} sites")
@@ -584,9 +589,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearCookies() = viewModelScope.launch {
         container.cookieVault.clear()
+        hasStoredCookies = container.cookieVault.hasCookies()
         cookieState.value = null
         changeSettings { it.copy(options = it.options.copy(useCookies = false)) }
-        message("Cookies Vault cleared and turned off")
+        message(if (hasStoredCookies) "Cookies are off. Android could not remove the vault. Try clearing it again."
+            else "Cookies Vault cleared and turned off")
     }
 
     fun chooseFolder(uri: Uri) = viewModelScope.launch {

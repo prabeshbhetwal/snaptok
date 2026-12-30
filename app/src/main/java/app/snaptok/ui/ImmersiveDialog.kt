@@ -1,6 +1,7 @@
 package app.snaptok.ui
 
 import android.content.pm.ActivityInfo
+import android.view.Window
 import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -20,6 +21,12 @@ internal val EdgeToEdgeDialog = DialogProperties(usePlatformDefaultWidth = false
 internal fun DialogSystemBars(hidden: Boolean) {
     val view = LocalView.current
     val window = (view.parent as? DialogWindowProvider)?.window ?: return
+    WindowSystemBars(window, hidden)
+}
+
+@Composable
+internal fun WindowSystemBars(window: Window, hidden: Boolean) {
+    val view = LocalView.current
     LaunchedEffect(window, hidden) {
         WindowCompat.getInsetsController(window, view).apply {
             isAppearanceLightStatusBars = false

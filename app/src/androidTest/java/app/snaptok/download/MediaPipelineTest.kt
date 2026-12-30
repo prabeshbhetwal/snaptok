@@ -372,6 +372,10 @@ class MediaPipelineTest {
             status("https://x.com/i/status/1000101"), status("https://twitter.com/i/broadcasts/1abc"), status("https://video.twimg.com/ext_tw_video/1/pu/vid/1.mp4"))
         val linksToPhotoPost = 1000201
         val posts = JSONObject().put("$linksToPhotoPost", status("https://x.com/i/status/1000001", null, media("photo")))
+        val ownAlbum = 1000202
+        val attachment = media("photo").put("expanded_url", "https://x.com/fixture/status/$ownAlbum/photo/1")
+            .put("media_url_https", "https://pbs.twimg.com/media/own.jpg")
+        posts.put("$ownAlbum", status("https://x.com/i/status/1000101", null, attachment).put("id_str", "$ownAlbum"))
         photos.forEachIndexed { index, post -> posts.put("${1000001 + index}", post) }
         watchable.forEachIndexed { index, post -> posts.put("${1000101 + index}", post) }
         File(plugin.parentFile, "status.json").writeText(posts.toString())
@@ -387,8 +391,16 @@ class MediaPipelineTest {
         val linked = assertThrows(NativeExtractorException::class.java) {
             extractor.execute(nativeDownloadOptions(job(linksToPhotoPost), root) + fixtures + listOf("--", job(linksToPhotoPost).url))
         }.message
-        assertTrue(linked, linked!!.contains("ERROR: [twitter] 1000001: No video could be found in this tweet"))
+        assertTrue(linked, linked!!.contains("ERROR: [twitter] $linksToPhotoPost: No video could be found in this tweet"))
         assertEquals(PhotoSource.X, nativeAlbumFallback(job(linksToPhotoPost), linked))
+        val albumError = assertThrows(NativeExtractorException::class.java) {
+            extractor.execute(nativeDownloadOptions(job(ownAlbum), root) + fixtures + listOf("--", job(ownAlbum).url))
+        }
+        assertEquals(PhotoSource.X, nativeAlbumFallback(job(ownAlbum), albumError.message))
+        val status = extractor.execute(fixtures + listOf("--dump-single-json", "--skip-download", "--ignore-no-formats-error",
+            "--", "snaptokxphotos:$ownAlbum"))
+        assertEquals("https://pbs.twimg.com/media/own.jpg?name=orig",
+            XPhotoPost.nativeAlbum(status, "$ownAlbum")!!.images.single().first())
         val simulate = nativeDownloadOptions(job(1000001), root) + fixtures + listOf("--no-abort-on-error", "--simulate", "--print", "%(extractor)s %(id)s", "--")
         val refused = assertThrows(NativeExtractorException::class.java) { extractor.execute(simulate + links(1000001, photos)) }
         assertEquals("", refused.stdout.trim())

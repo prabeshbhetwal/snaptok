@@ -130,7 +130,9 @@ interface DownloadDao {
     suspend fun beginDeletion(id: String, outputs: String): Int
     @Query("UPDATE downloads SET status = 'Saved', outputsJson = :original WHERE id = :id AND status = 'Deleting'")
     suspend fun abortDeletion(id: String, original: String)
-    @Query("UPDATE downloads SET status = 'Failed', mediaUri = NULL, error = :message WHERE status = 'Deleting'")
+    @Query("""UPDATE downloads SET status = 'Failed',
+        mediaUri = CASE WHEN requestKey LIKE 'export:%' THEN mediaUri ELSE NULL END,
+        error = :message WHERE status = 'Deleting'""")
     suspend fun recoverDeletions(message: String): Int
     @Query("UPDATE downloads SET status = 'Failed', mediaUri = NULL, outputsJson = :outputs, error = :error WHERE id = :id AND status IN ('Deleting', 'Failed', 'Cancelled')")
     suspend fun deleteInterrupted(id: String, outputs: String, error: String): Int

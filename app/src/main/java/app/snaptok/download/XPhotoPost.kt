@@ -23,7 +23,7 @@ internal object XPhotoPost {
     private val hosts = setOf("x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com")
     private val path = Regex("/(?:[A-Za-z0-9_]+/status|i/web/status)/([0-9]{6,})(?:/(photo|video)/([1-9][0-9]*))?/?")
     private val assetPath = Regex("/media/[A-Za-z0-9_-]+(?:\\.(?:jpg|jpeg|png|webp))?")
-    private val previewImage = Regex("<meta[^>]+(?:og|twitter):image[^>]+https://pbs\\.twimg\\.com/media/", RegexOption.IGNORE_CASE)
+    private val previewImage = Regex("""<meta\b(?=[^>]*(?:og|twitter):image)(?=[^>]*https://pbs\.twimg\.com/media/)[^>]*>""", RegexOption.IGNORE_CASE)
     private val assetQuery = Regex("(?:name=orig|(?:format=(?:jpg|jpeg|png|webp)&name=orig))")
     // Not 401: the page is always read without an account, so advice to sign in would not help.
     private val temporaryStatus = setOf(403, 408, 429, 500, 502, 503, 504)
@@ -39,20 +39,45 @@ internal object XPhotoPost {
         return if (query == null) hasExtension else assetQuery.matches(query) && (hasExtension || query.startsWith("format="))
     }
 
-    suspend fun load(url: String): PhotoPost? {
+    suspend fun load(url: String, extractor: NativeExtractor): PhotoPost? {
         val requested = route(url) ?: return null
         if (requested.kind == "video") return null
         return try {
             runInterruptible(Dispatchers.IO) {
                 val html = readPage(requested.id) ?: return@runInterruptible null
                 parse(html, requested.id)?.let { return@runInterruptible it.takeIf { requested.position <= it.images.size } }
-                unavailable(html, requested.id)?.let { throw PhotoPostException(it) }
+                val reason = unavailable(html, requested.id)
+                if (reason != null && focalResults(html, requested.id).none()) {
+                    // The static page may be only a JavaScript shell. Ask the bundled public extractor for metadata.
+                    val data = try {
+                        extractor.execute(listOf("--dump-single-json", "--skip-download", "--ignore-no-formats-error",
+                            "--socket-timeout", "10", "--retries", "0", "--", "snaptokxphotos:" + requested.id))
+                    } catch (error: NativeExtractorException) {
+                        val failure = app.snaptok.core.FailurePolicy.classify(error)
+                        if (failure.retryable || failure.message.startsWith("The source is limiting")) throw error
+                        throw PhotoPostException(reason)
+                    }
+                    nativeAlbum(data, requested.id)?.let { return@runInterruptible it.takeIf { requested.position <= it.images.size } }
+                }
+                if (reason != null) throw PhotoPostException(reason)
                 null
             }
         } catch (error: IOException) {
             currentCoroutineContext().ensureActive()
             throw error
         }
+    }
+
+    internal fun nativeAlbum(data: String, expectedId: String): PhotoPost? {
+        if (data.length > MAX_PAGE_BYTES) return null
+        val status = try { JSONObject(data) } catch (_: JSONException) { return null }
+        if (status.optString("id") != expectedId) return null
+        val media = status.optJSONArray("snaptok_photos") ?: return null
+        val images = orderedImages(media) ?: return null
+        if (!matchesOrdinals(expectedId, media, media)) return null
+        val caption = status.optString("title").take(4000)
+        return PhotoPost(expectedId, caption.trim().take(100).ifBlank { "X photos" },
+            status.optString("uploader").take(200), caption, images)
     }
 
     internal fun parse(html: String, expectedId: String): PhotoPost? {

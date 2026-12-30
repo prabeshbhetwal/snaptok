@@ -2,6 +2,7 @@ package app.snaptok.update
 
 import android.util.JsonReader
 import android.util.JsonToken
+import app.snaptok.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
@@ -50,7 +51,7 @@ class PreviewUpdateFeed internal constructor(
     private val openConnection: (URL) -> HttpURLConnection,
     private val manifestPublicKeySpkiBase64: String?,
 ) {
-    constructor() : this({ it.openConnection() as HttpURLConnection }, null)
+    constructor() : this({ it.openConnection() as HttpURLConnection }, BuildConfig.PREVIEW_FEED_PUBLIC_KEY.ifBlank { null })
 
     internal constructor(openConnection: (URL) -> HttpURLConnection) : this(openConnection, null)
 

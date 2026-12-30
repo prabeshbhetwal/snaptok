@@ -59,6 +59,21 @@ class StorageManagerTest {
 
     @After fun teardown() { db.close() }
 
+    @Test fun interruptedExportDeletionCanBeFinishedAfterReopening() = runBlocking {
+        val dao = db.downloads()
+        val uri = "content://fixture/trimmed"
+        val copy = job.exportCopy("trimmed", false).copy(mediaUri = uri)
+        dao.insert(copy)
+        assertEquals(1, dao.beginDeletion(copy.id, encodeOutputs(copy.outputs())))
+        assertEquals(1, dao.recoverDeletions("Interrupted"))
+        val recovered = requireNotNull(dao.get(copy.id))
+        assertEquals(JobStatus.FAILED, recovered.status)
+        assertEquals(uri, recovered.unfinishedOutputs().single().uri)
+        assertEquals(0, storage.deletePartial(recovered))
+        assertEquals(listOf(uri), removed)
+        assertNull(dao.get(copy.id))
+    }
+
     /** Replays a new save finishing after the prompt captured the row. */
     private suspend fun saveNewFiles(outputs: String, uri: String) {
         val dao = db.downloads()

@@ -52,6 +52,7 @@ import app.snaptok.core.parseBatch
 import app.snaptok.core.usesPhotoPostRoute
 import app.snaptok.core.videoPlatform
 import app.snaptok.data.*
+import app.snaptok.download.readPreviewImage
 import app.snaptok.security.PublicNetworkGuard
 import kotlinx.coroutines.flow.filter
 
@@ -562,13 +563,13 @@ fun SaveScreen(
                             Icon(SnapIcons.Close, "Cancel download")
                         }
                     } else {
-                    val action = capsuleAction(liveJob)
-                    TextButton(onClick = {
-                        if (isSaved) model.dismissRecentCompletion()
-                        if (action == "Play") model.openJob(liveJob.id) else showDownload(liveJob.id)
-                    }) {
-                        Text(action)
-                    }
+                        val action = capsuleAction(liveJob)
+                        TextButton(onClick = {
+                            if (isSaved) model.dismissRecentCompletion()
+                            if (action == "Play") model.openJob(liveJob.id) else showDownload(liveJob.id)
+                        }) {
+                            Text(action)
+                        }
                     }
                 },
             )
@@ -588,7 +589,7 @@ fun SaveScreen(
             RecentSaves(jobs, library, model::openJob, showDownload, excludeId = liveJob?.takeIf(::activeDownload)?.id)
         }
 
-        item("notification-permission") {
+        if (jobs.isNotEmpty()) item("notification-permission") {
             NotificationPermissionCard(settings.notificationsEnabled, reduceMotion = settings.reduceMotion)
         }
     }
@@ -760,7 +761,7 @@ internal fun RecentSaves(
                         val imported = job.requestKey.startsWith("import:") || job.url == "snaptok:import"
                         val platformLabel = if (imported) "Imported" else platformDisplayName(videoPlatform(job.url))
                         val detailSuffix = when {
-                            !ready -> capsuleSubtitle(job)
+                            !ready -> currentTransfer(job)?.let { transferLabel(it, compact = true) } ?: capsuleSubtitle(job)
                             album.isAlbum && album.pages.size > 1 -> album.countLabel
                             media != null && media.durationMs > 0L -> buildString {
                                 append(formatDurationClock(media.durationMs / 1000L))
@@ -846,6 +847,7 @@ private fun SaveInputHeader(
                 enabled = pasteEnabled,
                 reduceMotion = reduceMotion,
                 label = "Paste & Save",
+                primary = true,
             )
             if (inspect != null) {
                 OutlinedButton(onClick = inspect, enabled = !busy, shape = RoundedCornerShape(14.dp)) {
@@ -885,8 +887,29 @@ private fun SaveInputHeader(
         if (inspected != null) {
             Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
                 Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(inspected.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val preview = inspected.preview
+                        preview?.thumbnail?.let { url ->
+                            key(url) {
+                                val image by produceState<android.graphics.Bitmap?>(null, url) {
+                                    value = try { readPreviewImage(url) }
+                                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                                    catch (_: Exception) { null }
+                                }
+                                image?.let { Image(it.asImageBitmap(), null, Modifier.size(64.dp).clip(RoundedCornerShape(10.dp)),
+                                    contentScale = ContentScale.Crop) }
+                            }
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(inspected.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            val context = LocalContext.current
+                            val summary = listOfNotNull(preview?.creator, preview?.durationSeconds?.let(::formatDurationClock),
+                                preview?.estimatedBytes?.let { "≈ " + android.text.format.Formatter.formatShortFileSize(context, it) })
+                            if (summary.isNotEmpty()) Text(summary.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     val detail = if (inspected.isPlaylist) {
                         val count = inspected.items.size
                         when {
@@ -1070,16 +1093,18 @@ internal fun PasteLinkButton(
     enabled: Boolean = true,
     reduceMotion: Boolean = false,
     label: String = "Paste link",
+    primary: Boolean = false,
 ) {
     FilledTonalButton(
         onClick = onPaste,
         enabled = enabled,
+        colors = if (primary) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .titaniumPressScale(enabled = enabled, reduceMotion = reduceMotion)
             .semanticsLabel(label),
     ) {
-        Icon(SnapIcons.ContentPaste, null, Modifier.size(18.dp))
+        Icon(if (primary) SnapIcons.Download else SnapIcons.ContentPaste, null, Modifier.size(18.dp))
         Spacer(Modifier.width(SnapTokLayout.ItemGap))
         Text(label, Modifier.clearAndSetSemantics {})
     }

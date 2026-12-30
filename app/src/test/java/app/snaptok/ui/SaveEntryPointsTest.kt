@@ -2,6 +2,7 @@ package app.snaptok.ui
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Intent
 import android.os.Bundle
 import android.os.Looper
 import android.provider.Settings
@@ -72,6 +73,18 @@ class SaveEntryPointsTest {
         settle()
         WorkManagerTestInitHelper.closeWorkDatabase()
         container.database.close()
+    }
+
+    @Test fun launcherOpensLibraryAndEmptyStateLeadsStraightToSave() {
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        Robolectric.buildActivity(MainActivity::class.java, launcher).setup().use { controller ->
+            settle()
+            val activity = controller.get()
+            assertNotNull(node(activity, "Nothing here yet"))
+            press(activity, "Save your first post")
+            assertEquals(0, ViewModelProvider(activity)[MainViewModel::class.java].page.value)
+            assertTrue(requireNode(activity, "Download post").disabled())
+        }
     }
 
     @Test fun playlistSelectionSurvivesOptionsTabsAndActivityRecreation() = withSave { controller, model ->

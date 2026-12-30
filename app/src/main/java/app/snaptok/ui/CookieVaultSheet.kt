@@ -28,6 +28,7 @@ import app.snaptok.security.CookieVaultSummary
 @Composable
 internal fun CookieVaultSheet(
     summary: CookieVaultSummary?,
+    hasStoredCookies: Boolean,
     enabled: Boolean,
     reduceMotion: Boolean,
     onToggleEnabled: (Boolean) -> Unit,
@@ -109,7 +110,7 @@ internal fun CookieVaultSheet(
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         if (summary != null) "Encrypted on this device · ${summary.cookieCount} cookies"
-                        else "Vault is empty",
+                        else if (hasStoredCookies) "Vault needs attention" else "Vault is empty",
                         style = MaterialTheme.typography.titleSmall,
                         color = if (summary != null) semantics.success else MaterialTheme.colorScheme.onSurface,
                     )
@@ -120,6 +121,8 @@ internal fun CookieVaultSheet(
                                 if (summary.expiredCount > 0) append(" ${summary.expiredCount} expired skipped.")
                                 else if (summary.expiringSoonCount > 0) append(" ${summary.expiringSoonCount} expiring within 7 days.")
                             }
+                        } else if (hasStoredCookies) {
+                            "The vault cannot be read. Pause it to keep downloading, or clear it and import a fresh file."
                         } else {
                             "Import a cookies.txt file if you need to save age-restricted or member-only videos you’re signed into."
                         },
@@ -133,7 +136,7 @@ internal fun CookieVaultSheet(
                 }
             }
 
-            if (summary != null) {
+            if (hasStoredCookies || enabled) {
                 SettingsToggle(
                     title = "Use cookies with downloads",
                     detail = "Mounts only cookies matching the target site during a download, then wipes temporary access immediately.",
@@ -141,7 +144,7 @@ internal fun CookieVaultSheet(
                     change = onToggleEnabled,
                 )
 
-                if (summary.domains.isNotEmpty()) {
+                if (summary != null && summary.domains.isNotEmpty()) {
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -239,7 +242,7 @@ internal fun CookieVaultSheet(
                 }
             }
 
-            if (summary != null) {
+            if (hasStoredCookies) {
                 TextButton(
                     onClick = { confirmClear = true },
                     modifier = Modifier.fillMaxWidth(),

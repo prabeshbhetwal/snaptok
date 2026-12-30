@@ -32,6 +32,23 @@ class ManualInputTest {
     }
     private val editor get() = By.pkg(context.packageName).clazz("android.widget.EditText")
 
+    @Test fun launcherOpensLibraryAndProvidesAnExplicitSaveFlow() {
+        context.startActivity(Intent(context, MainActivity::class.java)
+            .setAction(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        val first = By.text("Save your first post")
+        val filters = By.desc("Show library filters")
+        assertTrue("Expected the Library home screen", device.wait(Until.hasObject(first), 4_000) || device.hasObject(filters))
+        val empty = device.hasObject(first)
+        (device.findObject(first) ?: device.findObject(By.text("Save"))).click()
+        assertTrue(device.wait(Until.hasObject(By.desc("Paste & Save")), 10_000))
+        assertTrue(device.hasObject(By.desc("Paste link")))
+        assertTrue(device.hasObject(editor))
+        if (empty) assertFalse(device.hasObject(By.text("Enable notifications")))
+        device.pressBack()
+        assertTrue(device.wait(Until.hasObject(if (empty) first else filters), 10_000))
+    }
+
     private fun showEditor() {
         val list = UiSelector().packageName(context.packageName).scrollable(true)
         assertTrue(

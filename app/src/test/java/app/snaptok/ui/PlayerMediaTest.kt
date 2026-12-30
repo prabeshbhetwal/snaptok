@@ -109,6 +109,50 @@ class PlayerMediaTest {
         assertEquals(listOf(kept.uri), shared.outputs().map { it.uri })
     }
 
+    @Test fun videoWindowReopensOnlyTheRequestedSavedFile() {
+        val first = video(1)
+        val second = video(2)
+        val unfinished = video(3, 3).copy(unfinished = true)
+        val captions = subtitle(second, "en.srt")
+        val audio = MediaOutput("content://audio", "audio/mp4", "Audio")
+        val entry = job(first, second, unfinished, captions, audio)
+        val selected = entry.forVideoPlayback(second.uri)!!
+        assertEquals(second.uri, selected.playingOutput()?.uri)
+        assertEquals(listOf(captions.uri), selected.subtitles().map { it.uri.toString() })
+        for (invalid in listOf(unfinished, captions, audio, video(4, 4))) {
+            assertNull(entry.forVideoPlayback(invalid.uri))
+        }
+        assertNull(entry.copy(status = JobStatus.FAILED).forVideoPlayback(first.uri))
+        for (state in listOf(JobStatus.FAILED, JobStatus.CANCELLED)) {
+            val interrupted = entry.copy(status = state, mediaUri = null)
+            assertEquals(second.uri, interrupted.forVideoPlayback(second.uri)?.mediaUri)
+            assertNull(interrupted.forVideoPlayback(unfinished.uri))
+            assertNull(interrupted.forVideoPlayback("content://unrelated"))
+        }
+        assertNull(entry.copy(audioOnly = true).forVideoPlayback(first.uri))
+    }
+
+    @Test fun pictureInPictureUsesTheVideoAspectWithinAndroidBounds() {
+        assertNull(pipAspectRatio(0, 480, 1f))
+        assertNull(pipAspectRatio(640, 480, Float.NaN))
+        assertEquals(1.5f, pipAspectRatio(600, 400, 1f)!!.toFloat(), .001f)
+        assertEquals(.75f, pipAspectRatio(600, 400, .5f)!!.toFloat(), .001f)
+        assertTrue(pipAspectRatio(100, 800, 1f)!!.toFloat() >= 1f / 2.39f)
+        assertTrue(pipAspectRatio(800, 100, 1f)!!.toFloat() <= 2.39f)
+    }
+
+    @Test fun portraitVideoSwipesKeepTheirSideAndClampTheLevel() {
+        val brightness = verticalPlayerSwipe(120f, 400, dx = 10f, dy = -50f)
+        val volume = verticalPlayerSwipe(280f, 400, dx = -20f, dy = 100f)
+        assertEquals(PlayerLevel.Brightness, brightness)
+        assertEquals(PlayerLevel.Volume, volume)
+        assertNull(verticalPlayerSwipe(120f, 400, dx = 70f, dy = 10f))
+        assertEquals(.75f, brightness!!.swipedValue(.5f, 100f, 400), .001f)
+        assertEquals(.05f, brightness.swipedValue(.5f, -600f, 400), .001f)
+        assertEquals(0f, volume!!.swipedValue(.5f, -600f, 400), .001f)
+        assertEquals(1f, volume.swipedValue(.5f, 600f, 400), .001f)
+    }
+
     @Test fun aSubtitleIsNeverOpenedAsMedia() {
         val subtitle = subtitle(video(1), "en.srt")
         assertNull(job(subtitle).playingOutput())

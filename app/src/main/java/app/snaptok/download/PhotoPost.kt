@@ -50,7 +50,8 @@ class PhotoDownloader internal constructor(
             val (primary, from) = readTikTokPost(pages, embed, id, allowEmbed = kind == "photo") ?: return@photoIo null
             if (job.photoMode == "images" || !job.slideMusic || primary.soundtrackUrls.isNotEmpty()) return@photoIo primary
             // Some public layouts expose the soundtrack only elsewhere. Keep the original ordered photos.
-            for (address in (pages + embed).filter { it != from }) {
+            // Earlier pages were already read while looking for the first complete album.
+            for (address in (pages + embed).dropWhile { it != from }.drop(1)) {
                 val alternate = try {
                     if (address == embed) PhotoMetadata.parseEmbed(readPage(address), id) else PhotoMetadata.parse(readPage(address), id)
                 } catch (error: PhotoHttpException) {

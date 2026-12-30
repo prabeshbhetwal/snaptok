@@ -116,10 +116,13 @@ object PhotoSlideshow {
     } catch (_: IOException) { ExifInterface.ORIENTATION_NORMAL
     } catch (_: RuntimeException) { ExifInterface.ORIENTATION_NORMAL }
 
-    private fun encoderSupports(width: Int, height: Int): Boolean {
-        val encoders = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
+    private val encoders by lazy {
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
             info.isEncoder && info.supportedTypes.any { it.equals(MimeTypes.VIDEO_H264, ignoreCase = true) }
         }
+    }
+
+    private fun encoderSupports(width: Int, height: Int): Boolean {
         // No listed encoder, as in a test runtime. Media3 then reports what it can do.
         return encoders.isEmpty() || encoders.any {
             it.getCapabilitiesForType(MimeTypes.VIDEO_H264).videoCapabilities?.isSizeSupported(width, height) == true

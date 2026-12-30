@@ -36,22 +36,29 @@ internal const val ACTION_SHORTCUT_TOGGLE_FLOATING = "app.snaptok.SHORTCUT_TOGGL
 internal const val ACTION_SHORTCUT_LIBRARY = "app.snaptok.SHORTCUT_LIBRARY"
 private const val FOCUSED_DOWNLOAD_STATE = "focusedDownloadId"
 private const val SELECTED_PAGE_STATE = "selectedPage"
+private const val ROOT_PAGE_STATE = "rootPage"
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<MainViewModel> { ViewModelProvider.AndroidViewModelFactory(application) }
     private var focusedDownloadId by mutableStateOf<String?>(null)
     private var pendingSettingsSubpage by mutableStateOf<String?>(null)
+    private var rootPage by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (savedInstanceState == null) {
+            if (intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+                rootPage = 1
+                model.page.value = 1
+            }
             if (openDownloadIntent(intent, fromCreate = true)) {
                 finish()
                 return
             }
         } else {
             focusedDownloadId = savedInstanceState.getString(FOCUSED_DOWNLOAD_STATE)
+            rootPage = savedInstanceState.getInt(ROOT_PAGE_STATE)
             model.page.value = if (focusedDownloadId != null) 1 else savedInstanceState.getInt(SELECTED_PAGE_STATE).coerceIn(0, 2)
         }
         setContent {
@@ -59,6 +66,7 @@ class MainActivity : ComponentActivity() {
             SnapTokTheme(mode = settings.theme, dynamicColor = settings.dynamicColor, reduceMotion = settings.reduceMotion) {
                 SnapTokScreen(
                     model = model,
+                    rootPage = rootPage,
                     focusedDownloadId = focusedDownloadId,
                     pendingSettingsSubpage = pendingSettingsSubpage,
                     clearPendingSettingsSubpage = { pendingSettingsSubpage = null },
@@ -80,6 +88,7 @@ class MainActivity : ComponentActivity() {
         super.onSaveInstanceState(outState)
         outState.putString(FOCUSED_DOWNLOAD_STATE, focusedDownloadId)
         outState.putInt(SELECTED_PAGE_STATE, model.page.value)
+        outState.putInt(ROOT_PAGE_STATE, rootPage)
     }
 
     private fun openDownloadIntent(intent: Intent, fromCreate: Boolean = false): Boolean {
@@ -123,6 +132,7 @@ class MainActivity : ComponentActivity() {
         }
         val copied = intent.getStringExtra(EXTRA_COPIED_POST_LINK)
         if (!copied.isNullOrBlank()) {
+            rootPage = 0
             intent.removeExtra(EXTRA_COPIED_POST_LINK)
             model.closePlayer()
             focusedDownloadId = null
@@ -185,6 +195,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun SnapTokScreen(
     model: MainViewModel,
+    rootPage: Int,
     focusedDownloadId: String?,
     pendingSettingsSubpage: String?,
     clearPendingSettingsSubpage: () -> Unit,
@@ -245,11 +256,13 @@ private fun SnapTokScreen(
         )
     }
 
-    BackHandler(enabled = tab != 0 && player == null) {
+    var beforeSettings by rememberSaveable { mutableIntStateOf(rootPage) }
+    BackHandler(enabled = (tab != rootPage || focusedDownloadId != null) && player == null) {
         when {
             tab == 2 && settingsSubpage != null -> settingsSubpage = null
             tab == 1 && focusedDownloadId != null -> dismissDownload(focusedDownloadId)
-            else -> model.page.value = 0
+            tab == 2 -> model.page.value = beforeSettings
+            else -> model.page.value = rootPage
         }
     }
 
@@ -263,9 +276,9 @@ private fun SnapTokScreen(
 
     val navItems = remember {
         listOf(
-            "Save" to SnapIcons.AddCircleOutline,
-            "Library" to SnapIcons.VideoLibrary,
-            "Settings" to SnapIcons.Settings,
+            Triple(1, "Library", SnapIcons.VideoLibrary),
+            Triple(0, "Save", SnapIcons.AddCircleOutline),
+            Triple(2, "Settings", SnapIcons.Settings),
         )
     }
 
@@ -276,6 +289,7 @@ private fun SnapTokScreen(
             return
         }
         focusedDownloadId?.let(dismissDownload)
+        if (index == 2) beforeSettings = tab
         if (index != 2) settingsSubpage = null
         model.page.value = index
     }
@@ -327,12 +341,12 @@ private fun SnapTokScreen(
                             containerColor = semantics.dock,
                             tonalElevation = 0.dp,
                         ) {
-                            navItems.forEachIndexed { index, item ->
+                            navItems.forEach { (index, label, icon) ->
                                 NavigationBarItem(
                                     selected = tab == index,
                                     onClick = { selectTab(index) },
-                                    icon = { NavIcon(index, item.second) },
-                                    label = { Text(item.first, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                                    icon = { NavIcon(index, icon) },
+                                    label = { Text(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                                     colors = NavigationBarItemDefaults.colors(
                                         selectedIconColor = MaterialTheme.colorScheme.primary,
                                         selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -353,12 +367,12 @@ private fun SnapTokScreen(
                         containerColor = semantics.dock,
                     ) {
                         Spacer(Modifier.height(12.dp))
-                        navItems.forEachIndexed { index, item ->
+                        navItems.forEach { (index, label, icon) ->
                             NavigationRailItem(
                                 selected = tab == index,
                                 onClick = { selectTab(index) },
-                                icon = { NavIcon(index, item.second) },
-                                label = { Text(item.first, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                                icon = { NavIcon(index, icon) },
+                                label = { Text(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
                                 colors = NavigationRailItemDefaults.colors(
                                     selectedIconColor = MaterialTheme.colorScheme.primary,
                                     selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -394,10 +408,10 @@ private fun SnapTokScreen(
                                     settings = preferences,
                                     folder = { platform ->
                                         destinationPlatform = platform
-                                        model.page.value = 2
+                                        selectTab(2)
                                     },
                                     library = { model.page.value = 1 },
-                                    openSettings = { model.page.value = 2 },
+                                    openSettings = { selectTab(2) },
                                     showDownload = showDownload,
                                     layout = layout,
                                 )
@@ -415,12 +429,12 @@ private fun SnapTokScreen(
                                     openCookiesVault = {
                                         focusedDownloadId?.let(dismissDownload)
                                         settingsSubpage = "advanced-cookies"
-                                        model.page.value = 2
+                                        selectTab(2)
                                     },
                                     openCustomFlags = {
                                         focusedDownloadId?.let(dismissDownload)
                                         settingsSubpage = "advanced-flags"
-                                        model.page.value = 2
+                                        selectTab(2)
                                     },
                                 )
                                 else -> SettingsScreen(

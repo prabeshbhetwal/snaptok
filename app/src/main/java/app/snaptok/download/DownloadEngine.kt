@@ -212,7 +212,7 @@ class YtDlpEngine(
     }
 
     private suspend fun loadAlbum(source: PhotoSource, url: String): PhotoPost? = when (source) {
-        PhotoSource.X -> XPhotoPost.load(url)
+        PhotoSource.X -> XPhotoPost.load(url, extractor)
         PhotoSource.INSTAGRAM -> InstagramPhotoPost.load(url)
         PhotoSource.YOUTUBE -> YouTubePhotoPost.load(url)
         PhotoSource.TIKTOK -> error("TikTok albums use the dedicated photo route")
@@ -367,6 +367,7 @@ class YtDlpEngine(
                         heights = VideoQuality.heights(available),
                         items = choices,
                         isPlaylist = false,
+                        preview = postPreview(source, video),
                     )
                 }
             }

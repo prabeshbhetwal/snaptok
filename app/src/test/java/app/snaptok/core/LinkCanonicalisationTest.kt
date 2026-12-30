@@ -21,6 +21,8 @@ class LinkCanonicalisationTest {
         assertEquals("https://www.instagram.com/share/p/BAxyz_1-2/", url("https://instagram.com/share/p/BAxyz_1-2?igsh=abc"))
         assertEquals("https://www.instagram.com/share/BAxyz12/", url("https://m.instagram.com/share/BAxyz12"))
         assertFalse(canContainPhotoPost(share))
+        assertTrue(canContainPhotoPost("https://www.instagram.com/share/ABCDEF/"))
+        assertTrue(canContainPhotoPost("https://www.instagram.com/share/p/ABCDEF/"))
         listOf("https://www.instagram.com/share/tv/testToken/", "https://www.instagram.com/share/", "https://www.instagram.com/share/reel/").forEach(::reject)
         // Direct reels keep the existing dedup contract.
         assertEquals("https://www.instagram.com/p/Chunk8-jurw/", url("https://www.instagram.com/reel/Chunk8-jurw/"))

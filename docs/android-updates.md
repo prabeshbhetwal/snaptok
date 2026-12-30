@@ -6,6 +6,14 @@ The Preview manifest alone requests Android's permission to install packages and
 
 ## Publishing a Preview update
 
+### Optional feed signing
+
+The Android package signature and file hash remain mandatory. To require a separate feed signature, pin the publisher’s Base64-encoded EC public key in `updates/preview-key.spki` before building. Keep the private half in the publisher’s signing service or Keychain. With that file present, a missing or invalid feed signature prevents an update offer.
+
+Generate the exact bytes with `node scripts/sync-preview-feed.mjs --apk PATH --signing-payload`. Sign those bytes using SHA-256 with ECDSA. Supply the detached DER signature to the same command using `--signature-file FILE` in place of `--signing-payload`. Both the generator and the hygiene check verify it. Preserve the signing key for future releases, since previously installed builds will continue to require it.
+
+### Release steps
+
 For a local candidate, run `sh scripts/check-release-hygiene.sh --pending-release`. This allows the published feed to remain one build behind while its own notes and versioned asset name still match. After publishing, run the strict check without the flag.
 
 Use `sh scripts/package-android-apks.sh preview NEW_DIRECTORY PREVIOUS_UNIVERSAL_APK` with the previous verified public release. It builds each architecture in sequence, checks the payload, application ID and signing continuity, and stages the results under versioned filenames. A plain `:app:assemblePreview` builds the universal package only.

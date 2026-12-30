@@ -26,7 +26,7 @@ Already using SnapTok Preview? Open **Settings → Updates → Check for app upd
 
 ## Save your first post
 
-1. Copy a link and tap **Paste link** in SnapTok's **Save** tab, or choose **SnapTok** from Android's **Share** menu in the source app or browser.
+1. Open **Save** from the Library. Tap **Paste link** to review a link or **Paste & Save** to save a single post with your defaults. You can also choose **SnapTok** in Android’s **Share** menu.
 2. Open **Options** to choose a video quality or save audio only. For supported photo posts, you can keep the images, make a slideshow, or save both.
 3. Tap **Download post**. Open **Library** to see progress and play your saved file when it finishes.
 
@@ -37,7 +37,8 @@ For several links, choose **Options → Batch links**. For a supported playlist,
 ## Library and settings
 
 - **Find and organise media.** Search, switch between list and grid views, filter by media type, and keep favourites or collections. Long-press an item to select several files for sharing or organising.
-- **Play, view, and export.** Watch videos, listen to audio, and browse photo albums in the Library. Use **Trim / export audio** on a saved video to create a separate clip or audio file.
+- **Play and export.** Saved captions appear in the player. Double-tap to seek ten seconds. Open **Video controls** to adjust volume or brightness and enter picture-in-picture on supported phones. Use **Trim / export audio** to save a new file in the background.
+- **Choose what to share.** The player shares the current file. When a Library entry includes several files, review the selection before Android opens the share menu. Earlier copies and subtitles start unchecked.
 - **Choose where files go.** Save to the gallery or pick a folder in **Settings → Save location**. You can group new files in subfolders by platform or creator.
 - **Set your defaults.** Choose download quality, photo options, notifications, and appearance in Settings. Advanced settings include options for Wi-Fi-only downloads and playlists.
 - **Turn on Floating Save if you want a shortcut.** The optional button appears over other apps and can save the current post in supported apps or browsers when you tap it. Android may ask for permission to display the button and to find the current post link.

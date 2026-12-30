@@ -1,5 +1,8 @@
 import org.gradle.api.file.FileSystemOperations
 import javax.inject.Inject
+import java.security.KeyFactory
+import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
 
 plugins {
     id("com.android.application")
@@ -18,6 +21,11 @@ check(packageAbi == "universal" || packageAbi in runtimeAbis) {
     "snaptokAbi must be universal or one of ${runtimeAbis.joinToString()}."
 }
 val packagedAbis = if (packageAbi == "universal") runtimeAbis else listOf(packageAbi)
+val feedKeyFile = rootProject.file("updates/preview-key.spki")
+val feedKey = if (feedKeyFile.isFile) feedKeyFile.readText().trim().also {
+    require(it.isNotEmpty()) { "The Preview feed verification key cannot be empty." }
+    KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(it)))
+} else ""
 
 fun signingValues(channel: String, required: Boolean = false): Map<String, String> {
     val suffixes = listOf("STORE_FILE", "STORE_PASSWORD", "KEY_ALIAS", "KEY_PASSWORD")
@@ -49,6 +57,7 @@ android {
         targetSdk = 35
         versionCode = 26
         versionName = "2.2.0"
+        buildConfigField("String", "PREVIEW_FEED_PUBLIC_KEY", "\"$feedKey\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += packagedAbis }
     }

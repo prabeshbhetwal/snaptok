@@ -9,7 +9,7 @@ internal fun canContainPhotoPost(url: String): Boolean {
         "www.tiktok.com", "vm.tiktok.com", "vt.tiktok.com" -> true
         "x.com" -> "/video/" !in uri.path
         "www.instagram.com" -> uri.path.startsWith("/p/") ||
-            (uri.path.startsWith("/share/p/") && PlatformRoutes.isInstagramShare(uri.rawPath.orEmpty()))
+            (!uri.path.startsWith("/share/reel/") && PlatformRoutes.isInstagramShare(uri.rawPath.orEmpty()))
         "www.youtube.com" -> uri.path.startsWith("/post/")
         else -> false
     }

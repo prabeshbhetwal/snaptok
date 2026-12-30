@@ -33,6 +33,8 @@ sh scripts/build-local.sh :app:testDebugUnitTest :app:lintPreview :app:assembleP
 
 The build scripts verify the pinned inputs and retain source archives, licences, configuration, toolchain details and output hashes. FFmpeg’s 7.1.5 archive was also verified against its release signing key. The assembler checks each staged manifest before copying assets into the APK input tree. Set `SNAPTOK_NATIVE_DIR` if you assemble the tree elsewhere. [Component build script](../scripts/build-android-native-components.sh) · [Python build script](../scripts/build-android-python.sh) · [FFmpeg release verification](https://ffmpeg.org/download.html#releases)
 
+Build 26 strips unneeded Python symbols and stores each identical library once. On first use the app restores the loader’s alternative filenames in private storage. Each architecture-specific installer includes its own Python archive. The universal installer carries all three. FFprobe remains available for stream verification and original audio.
+
 Build checks cover FFmpeg, FFprobe, QuickJS and Python for all three APK architectures. Runtime execution on a device must also be checked for supported formats and upgrade behaviour.
 
 The standalone ARM64 proof ran the pinned Python and yt-dlp on Android 15, verified QuickJS, and used local FFmpeg to merge H.264 and AAC and extract an AAC track. The instrumented app checks use the same app runtime entry point for native startup and a synthetic merge.

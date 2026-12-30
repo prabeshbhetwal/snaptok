@@ -30,6 +30,17 @@ class LibraryExportDialogTest {
         assertNotNull(trimRangeError(0L, duration + 1L, explicitEnd = true, durationMs = duration))
     }
 
+    @Test fun previewRequestsAreBoundedAndLandInsideTheirTimelineCells() {
+        assertEquals(listOf(100_000L, 300_000L, 500_000L, 700_000L, 900_000L), trimPreviewTimesUs(1_000L))
+        val longest = Long.MAX_VALUE / 1_000L
+        for (duration in listOf(1L, 421L, longest)) {
+            val timestamps = trimPreviewTimesUs(duration)
+            assertEquals(5, timestamps.size)
+            assertEquals(timestamps.sorted(), timestamps)
+            assertTrue(timestamps.all { it in 0L until duration * 1_000L })
+        }
+    }
+
     @Test fun unknownDurationStillRequiresAnOrderedRange() {
         assertNull(trimRangeError(3L, null, explicitEnd = false, durationMs = null))
         assertNotNull(trimRangeError(null, 4L, explicitEnd = true, durationMs = null))

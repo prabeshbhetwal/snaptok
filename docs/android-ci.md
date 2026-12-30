@@ -10,6 +10,7 @@ Run the release checks, unit tests, lint and assembly serially.
 
 ```sh
 sh scripts/check-release-hygiene.sh --pending-release
+node --test scripts/feed-signature.test.mjs
 python3 -B -m unittest discover -s scripts -p 'test_*.py'
 sh scripts/build-local.sh :app:testDebugUnitTest :app:lintPreview :app:assemblePreview :app:assembleDebugAndroidTest \
   --no-daemon --no-parallel --max-workers=2
@@ -24,6 +25,6 @@ ANDROID_SERIAL=emulator-5554 sh scripts/test-android-offline.sh
 
 The script rejects a physical device and requires explicit selection. Gradle instrumentation installs/replaces and then uninstalls the target/test apps; never point it at an existing personal installation.
 
-The offline instrumentation suite verifies **62 tests with 0 failures, errors, or skips**. It covers Room upgrades from v1 through v6 (`MigrationTest`, `UpgradeTest`), MediaStore publication and receipts (`GalleryPublisherTest`), real SAF picker grants and recovery (`CustomFolderTest`), bundled Python and `yt-dlp` (`NativeEngineTest`, `EngineCleanupTest`), native FFmpeg 7.1.5 merging/remuxing and Media3 export (`MediaPipelineTest`), photo slideshows with music (`PhotoPipelineTest`), manual paste and one-off options (`ManualInputTest`), Library and media actions (`LibraryFeatureTest`, `SavedMediaTest`), Library selection, recovery and deletion safety (`LibraryTrustTest`), exact-job notifications (`DownloadNavigationTest`), Android Share Sheet (`ShareActivityTest`), stale completion recovery (`RecoveryFlowTest`), charging constraints (`ConstraintTest`), and floating Titanium controls (`FloatingSaveTest`).
+The offline instrumentation suite verifies **67 tests with 0 failures, errors, or skips**. It covers Room upgrades from v1 through v6 (`MigrationTest`, `UpgradeTest`), MediaStore publication and receipts (`GalleryPublisherTest`), real SAF picker grants and recovery (`CustomFolderTest`), bundled Python and `yt-dlp` (`NativeEngineTest`, `EngineCleanupTest`), native FFmpeg 7.1.5 merging/remuxing and Media3 export (`MediaPipelineTest`, `MediaExportWorkerTest`), photo slideshows with music (`PhotoPipelineTest`), manual paste and one-off options (`ManualInputTest`), Library and media actions (`LibraryFeatureTest`, `SavedMediaTest`), Library selection, recovery and deletion safety (`LibraryTrustTest`), exact-job notifications (`DownloadNavigationTest`), Android Share Sheet (`ShareActivityTest`), stale completion recovery (`RecoveryFlowTest`), charging constraints (`ConstraintTest`), and floating Titanium controls (`FloatingSaveTest`).
 
 LiveSource/PhotoPublication and live provider checks are opt-in and excluded from offline validation. `ios/` remains paused.

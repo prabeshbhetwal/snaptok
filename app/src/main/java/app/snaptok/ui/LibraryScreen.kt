@@ -137,12 +137,13 @@ fun LibraryScreen(
         value = null
         if (sortUris.isNotEmpty()) value = model.sortMetadata(sortUris, sort == "Longest")
     }
-    var matches by remember(query, jobs) { mutableStateOf<List<DownloadJob>?>(if (query.isDefault) jobs else null) }
+    var matches by remember(query) { mutableStateOf<List<DownloadJob>?>(null) }
     LaunchedEffect(query, jobs, metadata) {
         val stats = metadata.orEmpty()
         if (!query.isDefault) matches = withContext(Dispatchers.Default) { query.apply(jobs, stats) }
     }
-    val filtered = matches.orEmpty()
+    val filtered = if (query.isDefault) jobs else matches.orEmpty()
+    val resultsReady = query.isDefault || matches != null
 
     // Bulk actions only ever reach items that are both selected and shown in the current list.
     val shownJobs = when (queueView) {
@@ -152,8 +153,8 @@ fun LibraryScreen(
     }
     val selectedJobs = remember(shownJobs, selectedIds) { shownJobs.filter { it.id in selectedIds } }
 
-    LaunchedEffect(shownJobs, matches != null) {
-        if (queueView == null && matches == null) return@LaunchedEffect
+    LaunchedEffect(shownJobs, resultsReady) {
+        if (queueView == null && !resultsReady) return@LaunchedEffect
         if (selectedIds.isNotEmpty()) {
             val pruned = selectedJobs.mapTo(HashSet()) { it.id }
             if (pruned.size != selectedIds.size) selectedIds = pruned
@@ -604,7 +605,7 @@ fun LibraryScreen(
                                 ) { Text(if (allSelected) "Clear all" else "Select all") }
                                 TextButton(onClick = ::exitSelection) { Text("Done") }
                             }
-                        } else {
+                        } else if (jobs.isNotEmpty()) {
                             FlowRow(Modifier.align(Alignment.CenterVertically)) {
                                 val activeOptions = hasFilterOptions || sort != "Newest"
                                 TextButton(
@@ -619,6 +620,7 @@ fun LibraryScreen(
                                         )
                                     } else ButtonDefaults.textButtonColors(),
                                     modifier = Modifier.align(Alignment.CenterVertically).semantics {
+                                        contentDescription = if (filtersVisible) "Hide library filters" else "Show library filters"
                                         stateDescription = when {
                                             filtersVisible -> "Expanded"
                                             activeOptions -> "Collapsed, options applied"
@@ -626,7 +628,7 @@ fun LibraryScreen(
                                         }
                                     },
                                 ) {
-                                    Icon(SnapIcons.Tune, if (filtersVisible) "Hide library filters" else "Show library filters", Modifier.size(16.dp))
+                                    Icon(SnapIcons.Tune, null, Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text("Filter & sort")
                                 }
@@ -641,20 +643,19 @@ fun LibraryScreen(
                                         alternate = { Icon(SnapIcons.ViewList, "Use list view") },
                                     )
                                 }
-                                if (filtered.isNotEmpty()) {
-                                    IconButton(
-                                        onClick = { selectionMode = true },
-                                        modifier = Modifier.align(Alignment.CenterVertically),
-                                    ) {
-                                        Icon(SnapIcons.SelectAll, "Select items")
-                                    }
+                                IconButton(
+                                    onClick = { selectionMode = true },
+                                    enabled = filtered.isNotEmpty(),
+                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                ) {
+                                    Icon(SnapIcons.SelectAll, "Select items")
                                 }
                             }
                         }
                     }
                 }
 
-                if (!selectionMode) {
+                if (!selectionMode && (jobs.isNotEmpty() || search.isNotBlank())) {
                     item(key = "lib-search", span = { GridItemSpan(maxLineSpan) }) {
                         OutlinedTextField(
                             search,
@@ -681,7 +682,7 @@ fun LibraryScreen(
                         }
                     }
                 }
-                if (matches == null || (sortUris.isNotEmpty() && metadata == null)) {
+                if (!resultsReady || (sortUris.isNotEmpty() && metadata == null)) {
                     item(key = "lib-sorting", span = { GridItemSpan(maxLineSpan) }) {
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
@@ -817,8 +818,8 @@ fun LibraryScreen(
                                     LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Exporting media copy"))
                                 }
                                 Text(
-                                    if (pct != null && pct in 1..99) "Exporting a new file · $pct%. Keep SnapTok open."
-                                    else "Exporting a new file. Keep SnapTok open.",
+                                    if (pct != null && pct in 1..99) "Exporting a new file · $pct%"
+                                    else "Preparing a new file. You can leave SnapTok.",
                                     Modifier.padding(top = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
                                     style = MaterialTheme.typography.bodySmall,
                                 )
@@ -827,7 +828,7 @@ fun LibraryScreen(
                     }
                 }
 
-                if (matches != null && filtered.isEmpty()) {
+                if (resultsReady && filtered.isEmpty()) {
                     item(key = "lib-empty", span = { GridItemSpan(maxLineSpan) }) {
                         Column(
                             Modifier.fillMaxWidth().padding(vertical = 44.dp),
@@ -841,14 +842,20 @@ fun LibraryScreen(
                             )
                             Text(
                                 when {
-                                    jobs.isEmpty() -> "Save your first video, photo carousel, or audio clip from the Save tab."
+                                    jobs.isEmpty() -> "Share a post to SnapTok from another app or paste a link to save it here."
                                     collection.isNotEmpty() -> "No items in \"$collection\" match your current filters."
                                     else -> "Try adjusting your search query or active filters."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            if (jobs.isNotEmpty() && hasActiveFilters && !filtersVisible) {
+                            if (jobs.isEmpty()) {
+                                Button(onClick = { model.page.value = 0 }, modifier = Modifier.heightIn(min = 52.dp)) {
+                                    Icon(SnapIcons.AddCircleOutline, null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Save your first post")
+                                }
+                            } else if (hasActiveFilters && !hasFilterOptions && !filtersVisible) {
                                 FilledTonalButton(
                                     onClick = ::clearAllFilters,
                                     shape = RoundedCornerShape(14.dp),
@@ -1455,6 +1462,16 @@ private fun LibraryCard(
             if (!selectionMode) {
                 Row(verticalAlignment = Alignment.Top) {
                     FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
+                        // Keep recovery in place when a retained file finishes its readability check.
+                        recoveryAction?.let { action ->
+                            val onClick = { recover(action) }
+                            if (action == DownloadRecoveryAction.DELETE_PARTIAL) OutlinedButton(onClick = onClick, shape = RoundedCornerShape(14.dp)) { Text(action.label) }
+                            else Button(
+                                onClick = onClick,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
+                            ) { Text(action.label) }
+                        }
                         if (open != null) {
                             FilledTonalButton(
                                 onClick = open,
@@ -1474,15 +1491,6 @@ private fun LibraryCard(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
                             ) { Text(if (shareAlbum) "Share album" else "Share") }
-                        }
-                        recoveryAction?.let { action ->
-                            val onClick = { recover(action) }
-                            if (action == DownloadRecoveryAction.DELETE_PARTIAL) OutlinedButton(onClick = onClick, shape = RoundedCornerShape(14.dp)) { Text(action.label) }
-                            else Button(
-                                onClick = onClick,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.titaniumPressScale(reduceMotion = settings.reduceMotion),
-                            ) { Text(action.label) }
                         }
                         if (!saved && !isDetail && !showRecoveryButton) {
                             TextButton(onClick = showDownload) { Text("View download") }

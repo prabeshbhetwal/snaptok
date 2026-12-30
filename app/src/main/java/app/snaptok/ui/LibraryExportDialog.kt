@@ -1,14 +1,27 @@
 package app.snaptok.ui
 
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
@@ -21,12 +34,23 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.core.net.toUri
 import app.snaptok.data.DownloadJob
+import java.io.IOException
 import kotlin.math.abs
 import kotlin.math.roundToLong
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 private val trimTimestamp = Regex("""(?:(?:(\d+):)?(\d+):)?(\d+)(?:\.(\d{1,3}))?""")
 private const val MAX_TRIM_MS = Long.MAX_VALUE / 1_000L // Media3 converts milliseconds to microseconds.
+private const val PREVIEW_FRAMES = 5
+private const val PREVIEW_EDGE = 144
+@OptIn(ExperimentalCoroutinesApi::class)
+private val trimPreviewDecoder = Dispatchers.IO.limitedParallelism(1)
 
 internal fun parseTrimTime(input: String): Long? {
     val (hours, minutes, seconds, fraction) = trimTimestamp.matchEntire(input.trim())?.destructured ?: return null
@@ -83,7 +107,8 @@ internal fun LibraryExportDialog(job: DownloadJob, dismiss: () -> Unit, export: 
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 if (duration != null) {
-                    TrimRangeScrubber(duration, startMs, endMs) { newStart, newEnd ->
+                    val videoUri = job.mediaUri.takeIf { !job.audioOnly && media.width > 0 }
+                    TrimRangeScrubber(duration, startMs, endMs, videoUri) { newStart, newEnd ->
                         if (startMs != newStart) start = formatTrimTime(newStart)
                         if (endMs != newEnd) end = if (newEnd == duration) "" else formatTrimTime(newEnd)
                     }
@@ -155,6 +180,7 @@ private fun TrimRangeScrubber(
     durationMs: Long,
     startMs: Long?,
     endMs: Long?,
+    videoUri: String?,
     onChange: (Long, Long) -> Unit,
 ) {
     val end = (endMs ?: durationMs).coerceIn(1L, durationMs)
@@ -178,6 +204,60 @@ private fun TrimRangeScrubber(
         },
         modifier = Modifier.fillMaxWidth().clearAndSetSemantics {},
     )
+    if (videoUri != null) TrimPreviewStrip(videoUri, durationMs, range)
+}
+
+/** Sample each cell at its center to keep the final request inside the file. */
+internal fun trimPreviewTimesUs(durationMs: Long): List<Long> =
+    List(PREVIEW_FRAMES) { (durationMs * (2 * it + 1) / (2 * PREVIEW_FRAMES)) * 1_000L }
+
+@Composable
+private fun TrimPreviewStrip(uri: String, durationMs: Long, range: ClosedFloatingPointRange<Float>) {
+    val source = remember(uri) { uri.toUri().takeIf { it.scheme == "content" || it.scheme == "file" } } ?: return
+    val context = LocalContext.current
+    var frames by remember(source, durationMs) { mutableStateOf<List<Bitmap?>>(emptyList()) }
+    LaunchedEffect(source, durationMs) {
+        frames = withContext(trimPreviewDecoder) {
+            try {
+                MediaMetadataRetriever().use { reader ->
+                    reader.setDataSource(context, source)
+                    trimPreviewTimesUs(durationMs).map { time ->
+                        ensureActive()
+                        runCatching {
+                            // shortcut: sync frames can repeat on long GOPs, use a more precise decoder if frame-exact thumbnails are needed.
+                            reader.getScaledFrameAtTime(time, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, PREVIEW_EDGE, PREVIEW_EDGE)
+                        }.getOrNull()
+                    }
+                }
+            } catch (_: IOException) {
+                emptyList()
+            } catch (_: RuntimeException) {
+                ensureActive()
+                emptyList()
+            }
+        }
+    }
+    if (frames.none { it != null }) return
+    val previews = remember(frames) { frames.map { it?.asImageBitmap() } }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 10.dp).height(42.dp).clip(RoundedCornerShape(6.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .drawWithContent {
+                drawContent()
+                // RangeSlider flips the timeline in RTL, as does the row.
+                val left = if (layoutDirection == LayoutDirection.Ltr) range.start else 1f - range.endInclusive
+                val right = if (layoutDirection == LayoutDirection.Ltr) range.endInclusive else 1f - range.start
+                val shade = Color.Black.copy(alpha = .62f)
+                drawRect(shade, size = Size(size.width * left, size.height))
+                drawRect(shade, Offset(size.width * right, 0f), Size(size.width * (1f - right), size.height))
+            },
+    ) {
+        previews.forEach { preview ->
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+                if (preview != null) Image(preview, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            }
+        }
+    }
 }
 
 @Composable

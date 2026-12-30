@@ -32,7 +32,8 @@ import kotlinx.coroutines.launch
 internal class AlbumMedia(outputs: List<MediaOutput>) {
     private val media = outputs.filter { it.isVideo || it.mimeType.startsWith("image/") }
     val slideshow: MediaOutput? = media.firstOrNull()?.takeIf { first ->
-        first.isVideo && media.size > 1 && media.drop(1).none { it.isVideo && !it.kept } && !mixedPostTitle.containsMatchIn(first.label)
+        first.isVideo && !first.kept && media.any { !it.isVideo && !it.kept } &&
+            media.drop(1).none { it.isVideo && !it.kept } && !mixedPostTitle.containsMatchIn(first.label)
     }
     val pages: List<MediaOutput> = media - setOfNotNull(slideshow)
     val isAlbum = media.size > 1 || media.any { !it.isVideo }
@@ -40,6 +41,7 @@ internal class AlbumMedia(outputs: List<MediaOutput>) {
     val openLabel = if (hasVideos) "Open album" else "Open photos"
     val actionsLabel = if (hasVideos) "Album actions" else "Photo album actions"
     val countLabel = when {
+        pages.size == 1 && hasVideos -> "1 video"
         pages.all { it.isVideo } -> "${pages.size} videos"
         hasVideos -> "${pages.size} items"
         pages.size == 1 -> "Photo"

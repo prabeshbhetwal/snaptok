@@ -11,6 +11,8 @@ import {
   extractChangelogSection,
   formatReleaseNotes,
   parseGradleVersions,
+  signingPayload,
+  verifyFeedSignature,
 } from "./check-release-hygiene.mjs";
 
 function parseArgs(argv) {
@@ -19,6 +21,10 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "--notes-only") {
       result.notesOnly = true;
+    } else if (arg === "--signing-payload") {
+      result.payloadOnly = true;
+    } else if (arg === "--signature-file" && argv[i + 1]) {
+      result.signatureFile = argv[++i];
     } else if (arg === "--apk" && argv[i + 1]) {
       result.apk = argv[++i];
     } else if (arg === "--tag" && argv[i + 1]) {
@@ -73,6 +79,13 @@ function main() {
     };
   }
 
+  if (args.payloadOnly) {
+    process.stdout.write(signingPayload(payload));
+    return;
+  }
+  if (args.signatureFile) payload.signature = fs.readFileSync(args.signatureFile).toString("base64");
+  if (existing.signature && !payload.signature) throw new Error("Cannot replace a signed feed with an unsigned one.");
+  verifyFeedSignature(payload);
   fs.writeFileSync(PREVIEW_FEED_FILE, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
   console.log(`Updated ${PREVIEW_FEED_FILE} for SnapTok ${versionName} (build ${versionCode}).`);
 }

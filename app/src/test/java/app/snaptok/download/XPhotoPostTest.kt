@@ -21,6 +21,17 @@ class XPhotoPostTest {
     private val photoNames = listOf("DGghkJwUwAAM42D", "DGghkJwVYAA8UFT", "DGghkJ8UAAAHrSH", "DGghkJ8VYAAE87W")
     private val urls = photoNames.map { "https://pbs.twimg.com/media/$it.jpg" }
 
+    @Test fun nativeMetadataIsCheckedAgainstTheExactPostAndPhotoOrder() {
+        val photos = fixture().getJSONArray("media_entities2")
+        val result = JSONObject().put("id", id).put("snaptok_photos", photos).put("uploader", "publicuser")
+        assertEquals(urls.map { listOf("$it?name=orig", it) }, XPhotoPost.nativeAlbum(result.toString(), id)?.images)
+        assertNull(XPhotoPost.nativeAlbum(result.toString(), "1234567890"))
+        photos.getJSONObject(1).put("expanded_url", attachmentUrl("1234567890", 2))
+        assertNull(XPhotoPost.nativeAlbum(result.toString(), id))
+        photos.getJSONObject(1).put("expanded_url", attachmentUrl(id, 2)).put("type", "video")
+        assertNull(XPhotoPost.nativeAlbum(result.toString(), id))
+    }
+
     @Test fun extractsTheExactOrderedPhotoAttachmentsFromTheFocalTweet() {
         val other = "123456789000000000"
         val foreign = fixture(id = other).apply { getJSONArray("media_entities2").getJSONObject(0).put("type", "video") }

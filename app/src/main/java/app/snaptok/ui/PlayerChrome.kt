@@ -42,6 +42,7 @@ internal fun PlayerHeader(
     onSpeedMenu: (Boolean) -> Unit,
     onSpeed: (Float) -> Unit,
     onShare: () -> Unit,
+    onLevels: (() -> Unit)?,
     close: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -81,6 +82,9 @@ internal fun PlayerHeader(
                     )
                 }
             }
+        }
+        if (onLevels != null) {
+            IconButton(onClick = onLevels) { Icon(SnapIcons.Settings, "Video controls", tint = Color.White) }
         }
         IconButton(onClick = onShare) { Icon(SnapIcons.Share, "Share this file", tint = Color.White) }
         TextButton(onClick = close, modifier = Modifier.heightIn(min = SnapTokLayout.TouchTarget)) { Text("Done") }

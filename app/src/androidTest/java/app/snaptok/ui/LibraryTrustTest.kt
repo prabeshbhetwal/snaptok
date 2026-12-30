@@ -1,6 +1,7 @@
 package app.snaptok.ui
 
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
@@ -8,6 +9,8 @@ import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.view.WindowCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.core.view.allViews
+import androidx.media3.ui.PlayerView
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
@@ -467,7 +470,10 @@ class LibraryTrustTest {
             device.swipe(550, 1450, 550, 900, 80)
             device.waitForIdle()
 
-            find(By.text("Delete partial files…")).click()
+            val partial = By.text("Delete partial files…")
+            val button = generateSequence(find(partial)) { it.parent }.first { it.isClickable }
+            assertTrue(button.isEnabled)
+            button.click()
             assertShown(By.text("Delete partial files?"))
             find(By.text("Cancel")).click()
             assertTrue(device.wait(Until.gone(By.text("Delete partial files?")), 10_000))
@@ -634,7 +640,7 @@ class LibraryTrustTest {
                 container.preferences.update { it.copy(theme = theme) }
                 launch { putExtra(EXTRA_PLAY_DOWNLOAD_ID, id) }
                 assertShown(By.text("Now playing"))
-                awaitDarkBarIcons(false, "$theme theme, player open")
+                awaitDarkBarIcons(false, "$theme theme, player open", playerOpen = true)
                 if (systemBack) device.pressBack() else find(By.text("Done")).click()
                 assertTrue(device.wait(Until.gone(By.text("Now playing")), 10_000))
                 assertShown(By.pkg(context.packageName))
@@ -647,12 +653,73 @@ class LibraryTrustTest {
         }
     }
 
-    private suspend fun awaitDarkBarIcons(expected: Boolean, state: String) {
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun videoOnlyEntersPictureInPictureFromItsExplicitControl(): Unit = runBlocking {
+        val id = UUID.randomUUID().toString()
+        val file = File(context.cacheDir, "pip-$id.mp4")
+        var activity: PlayerActivity? = null
+        fun <T> onMain(read: () -> T): T {
+            var value: Result<T>? = null
+            instrumentation.runOnMainSync { value = runCatching(read) }
+            return checkNotNull(value).getOrThrow()
+        }
+        fun resumedPlayer() = onMain {
+            ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                .filterIsInstance<PlayerActivity>().single()
+        }
+        fun playbackView(player: PlayerActivity) = player.window.decorView.allViews.filterIsInstance<PlayerView>().single()
+
+        try {
+            instrumentation.context.assets.open("sample-av.mp4").use { input -> file.outputStream().use { input.copyTo(it) } }
+            container.dao.insert(DownloadJob(id, "https://www.tiktok.com/@trusttest/video/999999999999999995",
+                title = "PiP fixture", status = JobStatus.SAVED, requestKey = "trust-$id",
+                mediaUri = Uri.fromFile(file).toString()))
+            launch { putExtra(EXTRA_PLAY_DOWNLOAD_ID, id) }
+            assertShown(By.desc("Video controls"))
+            val backgrounded = resumedPlayer().also { activity = it }
+            device.pressHome()
+            withTimeout(10_000) {
+                while (onMain { playbackView(backgrounded).player?.playWhenReady != false }) delay(50)
+            }
+            assertFalse(onMain { backgrounded.isInPictureInPictureMode })
+
+            launch { putExtra(EXTRA_PLAY_DOWNLOAD_ID, id) }
+            find(By.desc("Video controls")).click()
+            val playing = resumedPlayer().also { activity = it }
+            fun volume(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                if (node == null || node.contentDescription?.toString() == "Video volume") return node
+                return (0 until node.childCount).firstNotNullOfOrNull { volume(node.getChild(it)) }
+            }
+            assertShown(By.desc("Video volume"))
+            val slider = requireNotNull(volume(instrumentation.uiAutomation.rootInActiveWindow))
+            assertTrue(slider.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
+                Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 0.4f) }))
+            withTimeout(10_000) {
+                while (onMain { playbackView(playing).player?.volume != 0.4f }) delay(50)
+            }
+            val pip = By.text("Picture-in-picture")
+            if (context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+                withTimeout(10_000) { while (disabled(pip)) delay(50) }
+                find(pip).click()
+                withTimeout(10_000) { while (onMain { !playing.isInPictureInPictureMode }) delay(50) }
+                assertFalse(onMain { playbackView(playing).useController })
+                assertFalse(device.hasObject(By.text("Now playing")))
+            } else {
+                assertFalse(device.hasObject(pip))
+            }
+        } finally {
+            onMain { activity?.finish() }
+            deleteRow(id)
+            file.delete()
+        }
+    }
+
+    private suspend fun awaitDarkBarIcons(expected: Boolean, state: String, playerOpen: Boolean = false) {
         fun current(): Pair<Boolean, Boolean>? {
             var bars: Pair<Boolean, Boolean>? = null
             instrumentation.runOnMainSync {
                 ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
-                    .filterIsInstance<MainActivity>().firstOrNull()?.window?.let { window ->
+                    .firstOrNull { if (playerOpen) it is PlayerActivity else it is MainActivity }?.window?.let { window ->
                         val controller = WindowCompat.getInsetsController(window, window.decorView)
                         bars = controller.isAppearanceLightStatusBars to controller.isAppearanceLightNavigationBars
                     }

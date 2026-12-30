@@ -61,6 +61,19 @@ class TikTokPhotoLayoutTest {
         // A current page that lacks the item falls back to the earlier state on the same page.
         val both = universal(withMusic = true).replace("\"itemInfo\":", "\"unrelated\":") + sigi()
         assertEquals(3, PhotoMetadata.parse(both, ID).images.size)
+        val malformed = """<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__">{</script>""" + sigi()
+        assertEquals(3, PhotoMetadata.parse(malformed, ID).images.size)
+    }
+
+    @Test fun modernEmbedRoutesStillRequireTheExactPostAndCompleteAlbum() {
+        val body = universal(false).substringAfter("application/json\">").substringBefore("</script>")
+        val detail = org.json.JSONObject(body).getJSONObject("__DEFAULT_SCOPE__").getJSONObject("webapp.video-detail")
+        for (layout in listOf("SSR", "ROUTER")) {
+            val html = """<script id="__MODERN_""" + layout + """_DATA__">{"loaderData":{"embed":$detail}}</script>"""
+            assertEquals(3, PhotoMetadata.parseEmbed(html, ID).images.size)
+            assertThrows(PhotoPostException::class.java) { PhotoMetadata.parseEmbed(html, OTHER) }
+            assertThrows(PhotoPostException::class.java) { PhotoMetadata.parseEmbed(html.replace("\"statusCode\":0", "\"statusCode\":1"), ID) }
+        }
     }
 
     @Test fun aDisplayCopyCanServeASlideButNeverReplaceAMissingOne() {
@@ -83,6 +96,10 @@ class TikTokPhotoLayoutTest {
             downloader.downloadIfPhoto(DownloadJob("photos", POST, photoMode = "both", slideMusic = true), folder()) {}
         }
         assertEquals(listOf(POST, PAGE, EMBED, slide(1)), fromEmbed)
+        val alternate = requestsFor(mapOf(POST to null, PAGE to withoutMusic, EMBED to embed(withMusic = true))) { downloader ->
+            downloader.downloadIfPhoto(DownloadJob("photos", POST, photoMode = "both", slideMusic = true), folder()) {}
+        }
+        assertEquals(listOf(POST, PAGE, EMBED, slide(1)), alternate)
     }
 
     @Test fun missingMusicFailsBeforeAnyMediaAndOffersAnExplicitSilentRetry() {

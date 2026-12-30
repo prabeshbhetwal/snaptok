@@ -21,6 +21,12 @@
             </intent-filter>
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
+        <activity android:name=".download.DownloadActionActivity" android:exported="false"
+            android:excludeFromRecents="true" android:taskAffinity="" android:theme="@style/Theme.SnapTok.Share" />
+        <activity android:name=".ui.PlayerActivity" android:exported="false"
+            android:theme="@style/Theme.SnapTok.Player"
+            android:supportsPictureInPicture="true"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|density|fontScale" />
         <activity android:name=".ui.ShareActivity" android:exported="true"
             android:excludeFromRecents="true" android:taskAffinity="" android:theme="@style/Theme.SnapTok.Share"
             android:launchMode="singleTop"

@@ -73,7 +73,7 @@ private suspend fun VideoPublisher.publishBeside(
 class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     private val container get() = (applicationContext as SnapTokApplication).container
     private val jobId get() = inputData.getString("jobId").orEmpty()
-    override suspend fun getForegroundInfo() = container.notifications.foreground(jobId)
+    override suspend fun getForegroundInfo() = container.notifications.foreground(jobId, id.toString())
 
     override suspend fun doWork(): Result = execute(container.dao, container.engine, container.publisher, foreground = true)
 
@@ -150,7 +150,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     if (clamped != lastProgress && (lastProgress < 0 || now - lastUpdate >= 1000 || clamped == 100)) {
                         lastProgress = clamped
                         lastUpdate = now
-                        if (foreground && run.current) container.notifications.progress(jobId, clamped)
+                        if (foreground && run.current) container.notifications.progress(jobId, clamped, id.toString())
                     }
                 }
             } catch (error: TimeoutCancellationException) {
@@ -166,7 +166,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 withContext(NonCancellable + Dispatchers.IO) { directory.deleteRecursively() }
                 return Result.success()
             }
-            if (foreground) container.notifications.saving(jobId)
+            if (foreground) container.notifications.saving(jobId, id.toString())
             // Finish publication or rollback even if WorkManager cancels during the copy.
             withContext(NonCancellable) {
                 container.publication.withLock {
@@ -322,7 +322,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             val recorded = attempts.ifCurrent(run) {
                 dao.failed(jobId, if (retry) JobStatus.RETRYING else JobStatus.FAILED, failure.message,
                     DownloadDiagnostics.failureDetail(error, failure.retryable))
-                if (foreground && !retry) runCatching { container.notifications.failed(jobId, failure.message) }
+                if (foreground && !retry) runCatching {
+                    container.notifications.failed(jobId, failure.message, id.toString().takeIf { failure.retryable })
+                }
                 true
             } ?: false
             if (retry && recorded) Result.retry() else {
@@ -331,7 +333,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             }
         } finally {
             if (foreground && !promotedForeground && run.current) {
-                runCatching { container.notifications.clearProgress(jobId) }
+                runCatching { container.notifications.clearProgress(id.toString()) }
             }
         }
     }

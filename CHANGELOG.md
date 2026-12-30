@@ -6,13 +6,15 @@ Release notes in GitHub Releases and the in-app updater are generated from this 
 ## [2.2.0] - 2026-12-31
 
 ### New
-- Use Paste & Save for a single link, or preview it first to choose what to download.
+- SnapTok opens in your Library. Tap Save to paste a link, preview a post or use Paste & Save.
 - Check the files before sharing an album. Subtitles and earlier copies are separate choices.
-- Play saved subtitles, double-tap to seek ten seconds, and adjust trim handles down to milliseconds.
+- Play saved subtitles, double-tap to seek ten seconds or open picture-in-picture from Video controls.
+- Preview frames while trimming. Exports can continue after you leave the app.
 
 ### Improved
 - The Library shows which files still need attention. Largest and Longest now work even when thumbnails leave memory.
 - Watch download speed, estimated time and item numbers when the source provides them.
+- Cancel a download, retry a temporary failure or share a saved file from its notification.
 - A smaller installer includes updated download support. New installations start with the gallery grid and MP4. Your existing choices stay in place.
 - Photo albums handle more link formats and rotated images. Vertical slideshows use the short edge for the selected quality.
 

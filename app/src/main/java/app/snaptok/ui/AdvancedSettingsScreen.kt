@@ -51,6 +51,7 @@ internal fun AdvancedSettingsScreen(
     if (showCookieSheet) {
         CookieVaultSheet(
             summary = cookieSummary,
+            hasStoredCookies = model.hasStoredCookies,
             enabled = settings.options.useCookies,
             reduceMotion = settings.reduceMotion,
             onToggleEnabled = { enabled ->
@@ -313,6 +314,8 @@ internal fun AdvancedSettingsScreen(
                     if (cookieSummary!!.expiredCount > 0) append(" · ${cookieSummary!!.expiredCount} expired")
                     else if (cookieSummary!!.expiringSoonCount > 0) append(" · Expiring soon")
                 }
+            } else if (model.hasStoredCookies) {
+                "Vault data is unreadable · Pause, clear or replace it"
             } else {
                 "No cookies stored · Optional for age-restricted or member-only links"
             }

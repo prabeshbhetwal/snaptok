@@ -1,6 +1,7 @@
 package app.snaptok.download
 
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.net.URI
 
@@ -15,6 +16,7 @@ object PhotoMetadata {
     // The earlier web layout. TikTok still serves it to some regions and clients.
     private val sigi = Regex("<script[^>]+id=[\"']SIGI_STATE[\"'][^>]*>(.*?)</script>", options)
     private val frontity = Regex("<script[^>]+id=[\"']__FRONTITY_CONNECT_STATE__[\"'][^>]*>(.*?)</script>", options)
+    private val modernEmbed = Regex("""<script\b[^>]*\bid=["']__MODERN_(?:SSR|ROUTER)_DATA__["'][^>]*>(.*?)</script>""", options)
     private const val MISSING = "TikTok did not return this photo post. It may be unavailable or temporarily restricted. Try again later."
 
     fun parse(html: String, expectedId: String): PhotoPost {
@@ -25,6 +27,8 @@ object PhotoMetadata {
                 return parseUniversal(modern, expectedId)
             } catch (missing: PhotoPostNotIdentified) {
                 if (earlier == null) throw missing
+            } catch (invalid: JSONException) {
+                if (earlier == null) throw invalid
             }
         }
         return parseSigi(earlier ?: throw PhotoPostNotIdentified(MISSING), expectedId)
@@ -65,9 +69,27 @@ object PhotoMetadata {
     }
 
     fun parseEmbed(html: String, expectedId: String): PhotoPost {
+        for (script in modernEmbed.findAll(html)) {
+            val root = try { JSONObject(script.groupValues[1]) } catch (_: JSONException) { continue }
+            val routes = root.optJSONObject("loaderData") ?: root.optJSONObject("data")?.optJSONObject("loaderData")
+            val candidates = listOfNotNull(root, root.optJSONObject("data")) +
+                routes?.keys()?.asSequence()?.take(32)?.mapNotNull(routes::optJSONObject).orEmpty().toList()
+            for (candidate in candidates) {
+                val post = candidate.optJSONObject("itemInfo")?.optJSONObject("itemStruct") ?: candidate.optJSONObject("itemStruct")
+                val video = candidate.optJSONObject("videoData")
+                if (post?.optString("id") != expectedId && video?.optJSONObject("itemInfos")?.optString("id") != expectedId) continue
+                if (candidate.has("statusCode") && candidate.optInt("statusCode", -1) != 0) throw PhotoPostException(MISSING)
+                if (post != null && post.optString("id") == expectedId) return item(post, expectedId)
+                if (video != null) return embedVideo(video, expectedId)
+            }
+        }
         val raw = frontity.find(html)?.groupValues?.get(1) ?: throw PhotoPostException("TikTok did not return this photo post. Open the original link and try again later.")
         val data = JSONObject(raw).optJSONObject("source")?.optJSONObject("data")?.optJSONObject("/embed/v2/$expectedId")?.optJSONObject("videoData")
             ?: throw PhotoPostException("The photo post is not publicly available right now.")
+        return embedVideo(data, expectedId)
+    }
+
+    private fun embedVideo(data: JSONObject, expectedId: String): PhotoPost {
         val item = data.optJSONObject("itemInfos")
         if (item?.optString("id") != expectedId) throw PhotoPostException("The source returned a different post. Nothing was saved.")
         val images = data.optJSONObject("imagePostInfo")?.optJSONArray("displayImages") ?: throw PhotoPostException("No public images were returned.")

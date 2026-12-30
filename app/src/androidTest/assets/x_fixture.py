@@ -17,6 +17,10 @@ def _generic(self, url):
     return {'id': 'file' if url.endswith('.mp4') else 'redirected', 'title': 'Generic', 'formats': [{'url': 'https://media.invalid/other.mp4'}]}
 
 
-TwitterIE._extract_status = lambda self, twid: json.loads(FIXTURE.read_text())[twid]
+# Keep the installed plugin's status handling intact. Stub only the network responses.
+TwitterIE._call_graphql_api = lambda self, endpoint, twid, *args, **kwargs: json.loads(FIXTURE.read_text())[twid]
+TwitterIE._graphql_to_legacy = lambda self, response, twid: response
+TwitterIE._call_api = lambda self, endpoint, twid, *args, **kwargs: json.loads(FIXTURE.read_text())[twid]
+TwitterIE._call_syndication_api = lambda self, twid: json.loads(FIXTURE.read_text())[twid]
 TwitterBroadcastIE._real_extract = _broadcast
 GenericIE._real_extract = _generic

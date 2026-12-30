@@ -31,7 +31,9 @@ class SnapTokApplication : Application() {
         container.scope.launch {
             // Sweep any orphaned plaintext temp cookies, interrupted exports, or expired update APKs left by a prior crash.
             runCatching { container.cookieVault.sweepStaleTempFiles(cacheDir) }
-            runCatching { app.snaptok.data.StorageManager.cleanOrphanedExports(cacheDir, minAgeMs = 60_000L) }
+            runCatching { container.exportLock.withLock {
+                app.snaptok.data.StorageManager.cleanOrphanedExports(cacheDir, minAgeMs = 60_000L)
+            } }
             runCatching { app.snaptok.update.AppUpdateViewModel.cleanExpiredUpdates(cacheDir) }
             // Database-first enqueue is recoverable if the process stopped before scheduling.
             runCatching {
@@ -52,6 +54,7 @@ class SnapTokApplication : Application() {
 
 class AppContainer(context: Context) {
     val publication = kotlinx.coroutines.sync.Mutex()
+    val exportLock = kotlinx.coroutines.sync.Mutex()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val database = Room.databaseBuilder(context, DownloadDatabase::class.java, DOWNLOAD_DATABASE)
         .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)

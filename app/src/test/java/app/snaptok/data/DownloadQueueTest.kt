@@ -49,6 +49,23 @@ class DownloadQueueTest {
         queue.reconcile()
         assertEquals(id, scheduler.jobs.single())
     }
+    @Test fun staleNotificationActionsNeverModifyTheNewAttempt() = runBlocking {
+        queue.enqueue(URL)
+        val id = dao.all().single().id
+        assertFalse(queue.notificationAction(id, "old", retry = false))
+        assertEquals(JobStatus.QUEUED, dao.get(id)?.status)
+        assertTrue(queue.notificationAction(id, "current", retry = false))
+        assertEquals(listOf(id), scheduler.cancelled)
+        assertFalse(queue.notificationAction(id, "current", retry = true))
+        dao.reset(id)
+        dao.failed(id, JobStatus.FAILED, "Retry")
+        assertFalse(queue.notificationAction(id, "old", retry = true))
+        assertEquals(JobStatus.FAILED, dao.get(id)?.status)
+        assertTrue(queue.notificationAction(id, "current", retry = true))
+        assertEquals(JobStatus.QUEUED, dao.get(id)?.status)
+        assertEquals(listOf(id, id), scheduler.jobs)
+    }
+
     @Test fun savedJobIsNotScheduledAgain() = runBlocking {
         queue.enqueue(URL)
         val id = dao.incomplete().single().id
@@ -449,6 +466,7 @@ class DownloadQueueTest {
     }
 
     private class FakeScheduler : DownloadScheduler {
+        override suspend fun isCurrent(id: String, workId: String) = workId == "current"
         val jobs = mutableListOf<String>()
         val cancelled = mutableListOf<String>()
         var fail = false

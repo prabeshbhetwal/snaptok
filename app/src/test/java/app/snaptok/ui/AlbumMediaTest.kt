@@ -17,6 +17,16 @@ class AlbumMediaTest {
         assertNull("A video of the post is not a slideshow", AlbumMedia(oneVideo).slideshow)
     }
 
+    @Test fun aRepairedVideoOpensBeforeItsOlderCopy() {
+        val current = video("New")
+        val kept = video("Edited earlier").copy(kept = true)
+        val clips = AlbumMedia(listOf(current, kept))
+        assertNull(clips.slideshow)
+        assertEquals(listOf(current, kept), clips.pages)
+        assertEquals("2 videos", clips.countLabel)
+        assertEquals(current, AlbumMedia(listOf(current, photo("Earlier").copy(kept = true))).pages.first())
+    }
+
     @Test fun postOfVideosOpensAsAnAlbumAndIgnoresSubtitles() {
         val videos = listOf(video("2 items · Post"), video("2/2 · Post"))
         val album = AlbumMedia(videos + MediaOutput("subtitle", "application/x-subrip", "2/2 · Post (SRT)"))
