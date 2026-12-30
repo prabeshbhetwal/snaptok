@@ -1,9 +1,9 @@
 {
-  "versionCode": 26,
-  "versionName": "2.2.0",
+  "versionCode": 27,
+  "versionName": "2.2.1",
   "minSdk": 29,
-  "size": 88249876,
-  "sha256": "174add5623eca3404a98974e43f2e5a8080615c194c730ae13241d3372038ddc",
-  "url": "https://github.com/prabeshbhetwal/snaptok/releases/download/v2.2.0-preview/SnapTok-2.2.0-build26-universal-preview.apk",
-  "releaseNotes": "New:\n• SnapTok opens in your Library. Tap Save to paste a link, preview a post or use Paste & Save.\n• Check the files before sharing an album. Subtitles and earlier copies are separate choices.\n• Play saved subtitles, double-tap to seek ten seconds or open picture-in-picture from Video controls.\n• Preview frames while trimming. Exports can continue after you leave the app.\nImproved:\n• The Library shows which files still need attention. Largest and Longest now work even when thumbnails leave memory.\n• Watch download speed, estimated time and item numbers when the source provides them.\n• Cancel a download, retry a temporary failure or share a saved file from its notification.\n• A smaller installer includes updated download support. New installations start with the gallery grid and MP4. Your existing choices stay in place.\n• Photo albums handle more link formats and rotated images. Vertical slideshows use the short edge for the selected quality.\nFixed:\n• Repairing a save keeps earlier files when the contents differ. Interrupted album deletions can be finished or retried.\n• Playlist selections survive rotation. Limits and unavailable entries are shown before you lose track of them.\n• Retry with current defaults now applies filename, folder and metadata choices.\n• Fixed problems with Instagram share links, original audio, stalled downloads and some mobile networks.\n• Direct WebM videos can now be saved when a host incorrectly labels them as audio.\n• Updating the app shows the new download engine before your first save.\n• An unavailable update feed now gives you a way to retry.\n• Floating Save checks for a fresh link only after your tap. Accessibility capture is limited to TikTok and TikTok Lite. For other apps and browsers, use Share → SnapTok or paste the link."
+  "size": 88264176,
+  "sha256": "0e094649f1476eee958c5224fd22cca2f491575ac1d7215327477c147c0a8771",
+  "url": "https://github.com/prabeshbhetwal/snaptok/releases/download/v2.2.1-preview/SnapTok-2.2.1-build27-universal-preview.apk",
+  "releaseNotes": "New:\n• Opt into current-post capture across supported apps and browsers in Floating Save settings. If you already enabled TikTok and TikTok Lite, they keep working with your existing permission.\nImproved:\n• Capture starts only when you tap Floating Save. It uses a visible browser address bar when you are out of the address field, or a single recognised Share or Copy link control in the app.\nFixed:\n• Floating Save supports the same apps and browsers as 2.1.1 again. Share to SnapTok and Paste work independently of Floating Save."
 }
