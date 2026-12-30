@@ -3,6 +3,17 @@
 All notable user-facing changes to SnapTok for Android are documented here.
 Release notes in GitHub Releases and the in-app updater are generated from this file.
 
+## [2.2.1] - 2026-12-31
+
+### New
+- Opt into current-post capture across supported apps and browsers in Floating Save settings. If you already enabled TikTok and TikTok Lite, they keep working with your existing permission.
+
+### Improved
+- Capture starts only when you tap Floating Save. It uses a visible browser address bar when you are out of the address field, or a single recognised Share or Copy link control in the app.
+
+### Fixed
+- Floating Save supports the same apps and browsers as 2.1.1 again. Share to SnapTok and Paste work independently of Floating Save.
+
 ## [2.2.0] - 2026-12-31
 
 ### New

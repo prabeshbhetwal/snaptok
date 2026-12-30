@@ -24,13 +24,15 @@ Use `sh scripts/package-android-apks.sh preview NEW_DIRECTORY PREVIOUS_UNIVERSAL
 4. Sync `updates/preview.json` from `CHANGELOG.md` and the built universal APK, then run the release hygiene gate before pushing to `master`:
 
 ```sh
-node scripts/sync-preview-feed.mjs --apk path/to/SnapTok-2.2.0-build26-universal-preview.apk --tag v2.2.0-preview
+node scripts/sync-preview-feed.mjs --apk path/to/SnapTok-2.2.1-build27-universal-preview.apk --tag v2.2.1-preview
 sh scripts/check-release-hygiene.sh
 ```
 
 `scripts/check-release-hygiene.sh` fails if `CHANGELOG.md` is missing or uses placeholders/engineering jargon, or if `updates/preview.json` does not match `app/build.gradle.kts`, `CHANGELOG.md`, and `PreviewUpdateFeed` validation rules. Draft release assets cannot serve the feed.
 
 5. From the previous Preview, open **Settings → Updates**, verify the displayed version and release notes, download the update, and confirm installation through Android. Confirm that the version has advanced and that existing Library entries remain intact.
+
+For **2.2.1 (build 27)**, verify the in-place upgrade from **2.2.0 (build 26)** using the existing Preview signing certificate. Confirm that existing TikTok-only capture consent still works on a Floating Save tap, that the other eligible apps require separate opt-in, and that ordinary Share and Paste work without capture consent. [Eligible sources and capture rules](android-terms.md#floating-save-and-accessibility)
 
 Keep the manifest on an existing verified release while a newer one is being prepared. A versioned installer remains available for manual recovery.
 

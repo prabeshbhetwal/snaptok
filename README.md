@@ -41,7 +41,7 @@ For several links, choose **Options → Batch links**. For a supported playlist,
 - **Choose what to share.** The player shares the current file. When a Library entry includes several files, review the selection before Android opens the share menu. Earlier copies and subtitles start unchecked.
 - **Choose where files go.** Save to the gallery or pick a folder in **Settings → Save location**. You can group new files in subfolders by platform or creator.
 - **Set your defaults.** Choose download quality, photo options, notifications, and appearance in Settings. Advanced settings include options for Wi-Fi-only downloads and playlists.
-- **Turn on Floating Save if you want a shortcut.** The optional button appears over other apps and can save the current post when you tap it in TikTok or TikTok Lite. In other apps and browsers, use Share → SnapTok or copy the link yourself. Android may ask for permission to display the button and to find the current post link.
+- **Turn on Floating Save if you want a shortcut.** Enable current-post capture in Floating Save settings, grant the Android permissions, then tap the floating button on a post in a supported app or browser. If you previously allowed capture for TikTok and TikTok Lite, you can opt into the full list in Floating Save settings. Share → SnapTok and Paste work independently. [Supported apps, browsers and capture rules](docs/android-terms.md#floating-save-and-accessibility)
 
 ## Privacy and support
 

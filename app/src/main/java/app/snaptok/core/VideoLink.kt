@@ -84,9 +84,20 @@ fun isPlaylistUrl(url: String): Boolean {
 internal fun hostMatches(host: String, domain: String): Boolean =
     host == domain || host.endsWith(".$domain")
 
+// Explicit country domains supported by the bundled Pinterest extractor, for pin URLs only.
+private val pinterestDomain = Regex(
+    """(?:(?:www|m|[a-z]{2})\.)?pinterest\.(?:com|fr|de|ch|jp|cl|ca|it|co\.uk|nz|ru|com\.au|at|pt|co\.kr|es|com\.mx|""" +
+        """dk|ph|th|com\.uy|co|nl|info|kr|ie|vn|com\.vn|ec|mx|in|pe|co\.at|hu|co\.in|co\.nz|id|com\.ec|com\.py|tw|be|uk|com\.bo|com\.pe)""",
+)
+private val pinPath = Regex("""/pin/(?:[\p{L}\p{N}_%-]+--)?[0-9]+/?""")
+
+internal fun isPinterestPin(uri: URI): Boolean =
+    pinterestDomain.matches(uri.host?.lowercase(Locale.ROOT).orEmpty()) && pinPath.matches(uri.rawPath.orEmpty())
+
 fun videoPlatform(url: String): String {
     if (url == IMPORTED_MEDIA_URL) return "Imported"
-    val host = runCatching { URI(url).host?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
+    val uri = runCatching { URI(url) }.getOrNull() ?: return "Other HTTPS"
+    val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
     return when {
         host == "www.tiktok.com" || host == "vm.tiktok.com" || host == "vt.tiktok.com" || host.endsWith(".tiktok.com") -> "TikTok"
         host == "www.instagram.com" || host.endsWith(".instagram.com") -> "Instagram"
@@ -95,7 +106,7 @@ fun videoPlatform(url: String): String {
         host == "www.facebook.com" || host == "fb.watch" || host.endsWith(".facebook.com") -> "Facebook"
         host == "www.reddit.com" || host == "v.redd.it" || host.endsWith(".reddit.com") -> "Reddit"
         host == "www.twitch.tv" || host == "clips.twitch.tv" || host.endsWith(".twitch.tv") -> "Twitch"
-        host == "pinterest.com" || host.endsWith(".pinterest.com") || host == "pin.it" -> "Pinterest"
+        host == "pinterest.com" || host.endsWith(".pinterest.com") || host == "pin.it" || isPinterestPin(uri) -> "Pinterest"
         host == "threads.net" || host.endsWith(".threads.net") || host == "threads.com" || host.endsWith(".threads.com") -> "Threads"
         host == "bsky.app" || host.endsWith(".bsky.app") -> "Bluesky"
         host == "vimeo.com" || host.endsWith(".vimeo.com") -> "Vimeo"

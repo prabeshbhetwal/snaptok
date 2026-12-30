@@ -358,6 +358,86 @@ class ShareLifecycleTest {
         assertEquals(listOf(video), jobs().map { it.url })
     }
 
+    private fun captureFrom(pkg: String, directUrl: String?, expanded: Boolean = true): SaveClipboardActivity {
+        application.getSharedPreferences(FloatingSaveService.PREFS, 0).edit()
+            .putBoolean(CurrentPostRules.MODE, true).putBoolean(CurrentPostRules.CONSENT, true)
+            .putBoolean(CurrentPostRules.EXPANDED_CONSENT, expanded).commit()
+        CurrentPostCapture.busy.value = true
+        CurrentPostCapture.tickets.issue("ticket", System.currentTimeMillis() - 1000, SystemClock.elapsedRealtime(), pkg, directUrl)
+        return openReader(token = "ticket").get()
+    }
+
+    @Test fun browserTicketUsesOnlyItsOwnCanonicalAddressAfterConsent() {
+        val direct = "https://www.youtube.com/watch?v=abcdefghijk"
+        copied(System.currentTimeMillis() - 500)
+        val activity = captureFrom("com.android.chrome", direct)
+        await("the browser job") { activity.isFinishing }
+        assertEquals(listOf(direct), jobs().map { it.url })
+        assertFalse(CurrentPostCapture.busy.value)
+    }
+
+    @Test fun invalidOrUnapprovedTicketsNeverUseAClipboardFallback() {
+        val chrome = "com.android.chrome"
+        for ((pkg, direct) in listOf(
+            chrome to null, chrome to "look here $VIDEO", chrome to "https://localhost/hidden",
+            "com.zhiliaoapp.musically" to VIDEO, "unknown.app" to null, "android" to VIDEO,
+        )) {
+            copied(System.currentTimeMillis() - 500)
+            assertTrue(pkg, captureFrom(pkg, direct).isFinishing)
+            assertTrue(jobs().isEmpty())
+            assertFalse(CurrentPostCapture.busy.value)
+        }
+        assertTrue(captureFrom(chrome, VIDEO, expanded = false).isFinishing)
+        runBlocking { container.preferences.update { it.copy(allowAnyHttps = false) } }
+        assertTrue(captureFrom(chrome, "https://example.org/movie").isFinishing)
+        assertTrue(jobs().isEmpty())
+    }
+
+    @Test fun disablingCaptureWhileWaitingForCopyStopsTheReader() {
+        val activity = captureFrom("com.google.android.youtube", null)
+        assertFalse(activity.isFinishing)
+        application.getSharedPreferences(FloatingSaveService.PREFS, 0).edit()
+            .remove(CurrentPostRules.EXPANDED_CONSENT).commit()
+        clipboard.setPrimaryClip(ClipData.newPlainText("Post", "https://youtu.be/abcdefghijk"))
+        clipboard.primaryClip!!.description.stamp(System.currentTimeMillis() - 500)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(600))
+        assertTrue(activity.isFinishing)
+        assertFalse(CurrentPostCapture.busy.value)
+        assertTrue(jobs().isEmpty())
+    }
+
+    @Test fun directPlaylistInSingleModeStillRequiresAChoice() {
+        settings(playlistMode = "single")
+        val activity = captureFrom("com.android.chrome", PLAYLIST)
+        await("the playlist sheet") { activity.isFinishing }
+        assertEquals(ShareActivity::class.java.name, shadowOf(activity).nextStartedActivity?.component?.className)
+        assertTrue(jobs().isEmpty())
+        assertFalse(reading)
+    }
+
+    @Test fun cancellingWhileWaitingReleasesTheCaptureBeforeDestruction() {
+        val activity = capture(System.currentTimeMillis() - 1000)
+        assertTrue(CurrentPostCapture.busy.value)
+        activity.onBackPressedDispatcher.onBackPressed()
+        assertTrue(activity.isFinishing)
+        assertFalse(CurrentPostCapture.busy.value)
+        assertFalse(CurrentPostCapture.tickets.owns("capture"))
+        copied(System.currentTimeMillis())
+        settle()
+        assertTrue(jobs().isEmpty())
+    }
+
+    @Test fun expiredReaderReleasesOnlyItsOwnOutstandingTicket() {
+        CurrentPostCapture.busy.value = true
+        CurrentPostCapture.tickets.issue("expired", System.currentTimeMillis() - 9000, SystemClock.elapsedRealtime() - 9000)
+        assertTrue(openReader(token = "other").get().isFinishing)
+        assertTrue(CurrentPostCapture.busy.value)
+        assertTrue(openReader(token = "expired").get().isFinishing)
+        assertFalse(CurrentPostCapture.busy.value)
+        assertFalse(CurrentPostCapture.tickets.owns("expired"))
+        assertTrue(jobs().isEmpty())
+    }
+
     @Test fun aClipCopiedAfterThePressIsSaved() {
         val now = System.currentTimeMillis()
         copied(now - 500)
