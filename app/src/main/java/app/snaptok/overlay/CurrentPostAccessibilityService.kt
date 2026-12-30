@@ -425,9 +425,8 @@ open class CurrentPostAccessibilityService : AccessibilityService() {
                 val root = readActiveRoot()
                 val rootPkg = root?.packageName?.toString()
                 val sameSheet = rootPkg != null && rootPkg == sheetPackage && root?.windowId == copyWindow
-                // Copy in a pre-opened native dialog can return to its underlying post window.
-                val sameSource = rootPkg == active.source && (!active.openedShare || root?.windowId == active.sourceWindow ||
-                    (sheetPackage == null && root?.windowId == copyWindow))
+                // Copy can dismiss both an overflow menu and its sheet. No more controls are used.
+                val sameSource = rootPkg == active.source
                 root?.let(::recycle)
                 if (root == null && SystemClock.elapsedRealtime() < windowDeadline) {
                     scheduleHandoff(active, clickedAt, windowDeadline, sheetPackage, copyWindow)

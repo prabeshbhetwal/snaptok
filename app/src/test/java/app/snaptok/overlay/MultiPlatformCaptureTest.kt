@@ -1,6 +1,7 @@
 package app.snaptok.overlay
 
 import app.snaptok.core.VideoLink
+import app.snaptok.core.videoPlatform
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -99,7 +100,19 @@ class MultiPlatformCaptureTest {
         fun read(url: String, websites: Boolean = true) =
             CurrentPostRules.freshLink(url, 1001, 1000, 1100, "com.pinterest", allowAnyHttps = websites)
         assertEquals(pin, read(pin))
+        for (host in listOf("m.pinterest.com", "www.pinterest.com.au", "pinterest.co.uk", "www.pinterest.de",
+            "pinterest.fr", "www.pinterest.ca", "www.pinterest.jp", "pinterest.co.nz")
+        ) {
+            val url = "https://$host/pin/summer--123456/"
+            assertEquals(url, read(url))
+            assertEquals("Pinterest", videoPlatform(url))
+            assertNull(read(url, websites = false))
+        }
         assertNull(read(pin, websites = false))
+        assertNull(read("https://pinterest.com.au/pin/settings/"))
+        assertNull(read("https://www.pinterest.com/settings/"))
+        assertNull(read("https://www.pinterest.com.au.example.org/pin/123456/"))
+        assertNull(read("https://pinterest.example/pin/123456/"))
         assertNull(read("https://au.pinterest.com/settings/"))
         assertNull(read("https://au.pinterest.com.example.org/pin/123456/"))
         assertNull(read("https://other.pinterest.com/pin/123456/"))

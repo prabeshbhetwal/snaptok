@@ -2,6 +2,7 @@ package app.snaptok.overlay
 
 import android.content.SharedPreferences
 import app.snaptok.core.VideoLink
+import app.snaptok.core.isPinterestPin
 import java.net.URI
 import java.util.Locale
 
@@ -100,7 +101,7 @@ internal object CurrentPostRules {
         AppCaptureProfile(
             name = "Pinterest",
             packages = setOf("com.pinterest"),
-            expectedHosts = setOf("pinterest.com", "www.pinterest.com", "pin.it"),
+            expectedHosts = setOf("pin.it"),
             shareLabels = setOf("share", "share pin"),
             copyLabels = setOf("copy link"),
         ),
@@ -333,8 +334,6 @@ internal object CurrentPostRules {
         }.getOrNull()
     }
 
-    private val regionalPinterest = Regex("[a-z]{2}\\.pinterest\\.com")
-
     fun freshLink(
         text: String?,
         copiedAt: Long,
@@ -349,8 +348,7 @@ internal object CurrentPostRules {
         if (profile.isBrowser || text == null) return null
         val link = runCatching { VideoLink.parse(text, allowAnyHttps, allowPlaylists) }.getOrNull() ?: return null
         val uri = URI(link.url)
-        val regionalPin = profile.name == "Pinterest" && regionalPinterest.matches(uri.host) && uri.rawPath.startsWith("/pin/")
-        return link.url.takeIf { uri.host in profile.expectedHosts || regionalPin }
+        return link.url.takeIf { uri.host in profile.expectedHosts || (profile.name == "Pinterest" && isPinterestPin(uri)) }
     }
 }
 

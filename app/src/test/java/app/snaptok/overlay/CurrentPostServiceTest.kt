@@ -359,6 +359,17 @@ class CurrentPostServiceTest {
         assertNotNull(shadowOf(service).nextStartedActivity)
     }
 
+    @Test fun copyingFromAnOverflowMenuCanDismissBothWindowsWithoutAnotherClick() {
+        val post = tree(node("Share", action = { true }).inWindow(71)).inWindow(71)
+        val sheet = tree(node("Copy link", action = { service.tree = post; true }).inWindow(73)).inWindow(73)
+        service.tree = tree(node("Share", action = { service.tree = sheet; true }).inWindow(72)).inWindow(72)
+        CurrentPostAccessibilityService.startCapture()
+        advance(900)
+        assertEquals(listOf("Share", "Copy link"), clicks)
+        val token = shadowOf(service).nextStartedActivity?.getStringExtra(CurrentPostCapture.EXTRA_TOKEN)
+        assertEquals(source, CurrentPostCapture.tickets.take(token, android.os.SystemClock.elapsedRealtime())?.sourcePackage)
+    }
+
     @Test fun movingToAnotherWindowBeforeAnActionCancelsEvenInTheSameApp() {
         service.tree = tree().inWindow(71)
         CurrentPostAccessibilityService.startCapture()
