@@ -24,12 +24,16 @@ internal object BundledExtractor {
 
     data class ReleaseMetadata(val version: String, val channel: String?, val origin: String?)
 
+    /** Settings and first use must agree even if the previous app left an older archive on disk. */
+    fun retainedVersion(target: File): String? = when (trustedDigest(target)) {
+        null -> null
+        SHA256 -> VERSION
+        else -> readVersion(target)?.takeUnless { isNewerVersion(VERSION, it) }
+    }
+
     @Synchronized
-    fun install(context: Context, target: File) {
-        val trusted = trustedDigest(target)
-        if (trusted == SHA256 ||
-            (trusted != null && readVersion(target)?.let { !isNewerVersion(VERSION, it) } == true)
-        ) return
+    fun install(context: Context, target: File): String {
+        retainedVersion(target)?.let { return it }
         val directory = requireNotNull(target.parentFile)
         Files.createDirectories(directory.toPath())
         val staged = File.createTempFile("bundled-", ".tmp", directory)
@@ -40,6 +44,7 @@ internal object BundledExtractor {
             check(digest(staged) == SHA256) { "Bundled extractor integrity check failed" }
             Files.move(staged.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally { staged.delete() }
+        return VERSION
     }
 
     /** Write both digests before replacing the archive so either side of the move can recover. */

@@ -48,6 +48,7 @@ internal class NativeExtractor(private val context: Context) {
     private val ffmpeg by lazy { File(nativeDirectory, "libffmpeg.so") }
     private val ffprobe by lazy { File(nativeDirectory, "libffprobe.so") }
     private var runtimeReady = false
+    @Volatile private var selectedVersion: String? = null
     private var lastCaFingerprint: String? = null
     private val healthChanges = MutableStateFlow(0)
     val healthRevision = healthChanges.asStateFlow()
@@ -70,7 +71,7 @@ internal class NativeExtractor(private val context: Context) {
                 throw EngineUpdateException("The new download engine does not work with this version of SnapTok. Check for a SnapTok app update.")
             }
             reported
-        }
+        }.also { selectedVersion = it }
     } finally {
         healthChanges.update { it + 1 }
     }
@@ -90,7 +91,12 @@ internal class NativeExtractor(private val context: Context) {
         return PluginCheck.passed(output)
     }
 
-    fun version(): String = BundledExtractor.readVersion(extractor) ?: BundledExtractor.VERSION
+    fun version(): String = selectedVersion ?: BundledExtractor.VERSION
+
+    /** Verify the installed copy on the health check's IO thread without unpacking the runtime. */
+    @Synchronized
+    fun versionForHealth(): String = selectedVersion
+        ?: (BundledExtractor.retainedVersion(extractor) ?: BundledExtractor.VERSION).also { selectedVersion = it }
 
     fun systemCaRootCount(): Int = systemCertificateFiles()?.size ?: 0
 
@@ -102,7 +108,7 @@ internal class NativeExtractor(private val context: Context) {
             pruneStaleRuntimes()
             ensurePythonNetworkGuard()
             installPlugins()
-            BundledExtractor.install(context, extractor)
+            selectedVersion = BundledExtractor.install(context, extractor)
             runtimeReady = true
             healthChanges.update { it + 1 }
         }

@@ -394,7 +394,7 @@ class YtDlpEngine(
     internal data class Health(val version: String, val ageDays: Long?, val caRootCount: Int)
 
     internal fun health(): Health {
-        val version = extractor.version()
+        val version = extractor.versionForHealth()
         return Health(
             versionLabel(version),
             DownloadDiagnostics.ageDays(version, java.time.LocalDate.now()),

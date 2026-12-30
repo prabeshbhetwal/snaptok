@@ -29,6 +29,29 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 class EngineReleaseTest : FakeEngineRelease() {
     @get:Rule val directory = TemporaryFolder()
 
+    @Test fun upgradeReportsTheBundledEngineBeforeTheFirstDownload() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val installed = File(context.noBackupFilesDir, "snaptok-extractor/ytdlp")
+        installed.parentFile!!.mkdirs()
+        zip("2026.11.23").copyTo(installed)
+        val extractor = NativeExtractor(context)
+        assertEquals(BundledExtractor.VERSION, extractor.versionForHealth())
+        assertEquals(BundledExtractor.VERSION, extractor.version())
+        assertEquals("Checking health does not change the file", "2026.11.23", BundledExtractor.readVersion(installed))
+        assertEquals(BundledExtractor.VERSION, BundledExtractor.install(context, installed))
+    }
+
+    @Test fun healthRecognisesOnlyAVerifiedNewerEngine() {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val installed = File(context.noBackupFilesDir, "snaptok-extractor/ytdlp")
+        installed.parentFile!!.mkdirs()
+        zip(latest).copyTo(installed)
+        assertEquals(BundledExtractor.VERSION, NativeExtractor(context).versionForHealth())
+        BundledExtractor.recordVerifiedUpdate(installed, BundledExtractor.digest(installed))
+        assertEquals(latest, NativeExtractor(context).versionForHealth())
+        assertEquals(latest, BundledExtractor.install(context, installed))
+    }
+
     @Test fun runsTheVerifiedArchiveBeforeAtomicallyReplacingTheInstalledEngine() {
         val installed = zip(BundledExtractor.VERSION)
         val installedBytes = installed.readBytes()
