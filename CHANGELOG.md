@@ -23,6 +23,8 @@ Release notes in GitHub Releases and the in-app updater are generated from this 
 - Playlist selections survive rotation. Limits and unavailable entries are shown before you lose track of them.
 - Retry with current defaults now applies filename, folder and metadata choices.
 - Fixed problems with Instagram share links, original audio, stalled downloads and some mobile networks.
+- Direct WebM videos can now be saved when a host incorrectly labels them as audio.
+- Updating the app shows the new download engine before your first save.
 - An unavailable update feed now gives you a way to retry.
 - Floating Save checks for a fresh link only after your tap. Accessibility capture is limited to TikTok and TikTok Lite. For other apps and browsers, use Share → SnapTok or paste the link.
 

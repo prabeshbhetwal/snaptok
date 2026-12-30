@@ -38,6 +38,8 @@ class EngineReleaseTest : FakeEngineRelease() {
         assertEquals(BundledExtractor.VERSION, extractor.versionForHealth())
         assertEquals(BundledExtractor.VERSION, extractor.version())
         assertEquals("Checking health does not change the file", "2026.11.23", BundledExtractor.readVersion(installed))
+        BundledExtractor.recordVerifiedUpdate(installed, BundledExtractor.digest(installed))
+        assertEquals(BundledExtractor.VERSION, NativeExtractor(context).versionForHealth())
         assertEquals(BundledExtractor.VERSION, BundledExtractor.install(context, installed))
     }
 

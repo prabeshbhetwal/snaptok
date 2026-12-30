@@ -35,6 +35,7 @@ object FailurePolicy {
         val httpStatuses = httpStatusPattern.findAll(text).map { it.groupValues[1].toInt() }.toSet()
         val outage = 401 !in httpStatuses && 403 !in httpStatuses && httpStatuses.any { it in temporaryHttpStatuses }
         return when {
+            error is app.snaptok.download.AudioOnlySourceException -> DownloadFailure(requireNotNull(error.message), false)
             error is ShareLinkException ->
                 DownloadFailure("Instagram could not resolve this share link. Open the post and copy its direct link.", error.retryable)
             error is app.snaptok.download.StalledEngineException ->

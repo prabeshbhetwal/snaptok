@@ -366,6 +366,7 @@ internal fun downloadRecovery(
             reason.startsWith("This post has no supported video or TikTok photo album.") ||
             reason.startsWith("This post has no supported video or photo album.") ||
             reason.startsWith("This post does not contain a downloadable video.") ||
+            reason.startsWith("This file has audio but no video.") ||
             reason.startsWith("Live streams cannot be saved.") ->
             DownloadRecovery(DownloadRecoveryAction.OPEN_ORIGINAL, message)
         reason.startsWith("The source is temporarily unavailable.") ||

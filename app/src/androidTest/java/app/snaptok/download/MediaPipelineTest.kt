@@ -61,6 +61,28 @@ class MediaPipelineTest {
         verifyNativeOutput(File(root, "video.mp4"), false, 10_000_000, selected, stdout)
     }
 
+    @Test fun directWebmUsesTheActualTracksWhenTheHostLabelsItAudioOnly() = withVerificationFixtures { root ->
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val extractor = NativeExtractor(context)
+        fun download(file: String, container: String = "auto") {
+            val job = DownloadJob("fixture", "fixture", container = container, qualityHeight = 720, embedMetadata = false)
+            clearPreviousNativeOutput(root)
+            val stream = format("webm", file, root).apply { remove("acodec") }
+            val info = post("fixture", listOf(stream)).put("direct", true)
+            val metadata = File(root, "source.json").apply { writeText(info.toString()) }
+            val output = extractor.execute(nativeDownloadOptions(job, root) +
+                listOf("--enable-file-urls", "--load-info-json", metadata.absolutePath))
+            val selected = JSONObject(File(root, "video.info.json").readText())
+            verifyNativeOutput(resolveDownloadedMediaFile(root, job), false, 10_000_000, selected, output, job.container)
+        }
+        download("video-only-vp9.webm")
+        assertArrayEquals(File(root, "video-only-vp9.webm").readBytes(), File(root, "video.webm").readBytes())
+        download("video-only-vp9.webm", "mp4")
+        assertTrue(File(root, "video.mp4").length() > 0)
+        val audio = assertThrows(AudioOnlySourceException::class.java) { download("audio-only-opus.webm") }
+        assertFalse(app.snaptok.core.FailurePolicy.classify(audio).retryable)
+    }
+
     @Test fun nativeDownloadKeepsVp9AndOpusInAPlayableWebm() = withVerificationFixtures { root ->
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val info = post("fixture", listOf(

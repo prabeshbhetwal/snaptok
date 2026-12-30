@@ -8,6 +8,7 @@ import java.io.File
 import java.io.IOException
 
 internal class MediaVerificationException(message: String, cause: Throwable? = null) : IOException(message, cause)
+internal class AudioOnlySourceException : IOException("This file has audio but no video. Choose Audio only in Options.")
 
 /** The audio files that SnapTok saves, by extension. Another file must not be saved under one of these names. */
 internal val AUDIO_MIME_TYPES = mapOf(
@@ -107,6 +108,9 @@ internal fun verifyNativeOutput(
             if (audioOnly) {
                 if (!hasAudio || (hasVideo && !hasCover)) throw IOException("Audio verification failed after extraction")
             } else {
+                if (!hasVideo && hasAudio && metadata?.optBoolean("direct") == true &&
+                    metadata.optString("extractor_key") == "Generic"
+                ) throw AudioOnlySourceException()
                 if (!hasVideo) throw MediaVerificationException("Downloaded media failed verification: no video stream")
                 if (!hasAudio && metadata?.reportsAudio() == true) throw IOException("Audio verification failed after merging")
             }

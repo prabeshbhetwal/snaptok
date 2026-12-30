@@ -83,6 +83,12 @@ class SnapTokPlanPP(PostProcessor):
             return [], info
         self._share_size_limit()
         if info.get('formats'):
+            # Some direct WebM hosts send audio/webm even for VP9 video. Treat the
+            # unprobed stream as unknown. Android still verifies the actual video track.
+            if info.get('direct') and info.get('extractor_key') == 'Generic' and len(info['formats']) == 1:
+                stream = info['formats'][0]
+                if stream.get('ext') == 'webm' and stream.get('vcodec') == 'none' and not stream.get('acodec'):
+                    stream.pop('vcodec')
             # The sort is stable, so formats of equal standing keep the order that yt-dlp gave them.
             info['formats'] = sorted(info['formats'], key=_standing)
         if self._container != 'mkv':
