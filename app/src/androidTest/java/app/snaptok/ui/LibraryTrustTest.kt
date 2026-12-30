@@ -3,6 +3,8 @@ package app.snaptok.ui
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Point
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
@@ -481,12 +483,20 @@ class LibraryTrustTest {
                 val row = By.clickable(true).hasDescendant(By.descEndsWith("actions · $title"))
                     .hasDescendant(By.text(label))
                 val minimum = 36 * context.resources.displayMetrics.density
-                repeat(12) {
+                var previous: Rect? = null
+                repeat(16) {
                     device.waitForIdle()
                     val card = device.findObject(row)
                     val button = generateSequence(card?.findObject(By.text(label))) { it.parent }
                         .firstOrNull { it.isClickable }
-                    if (card != null && button != null && button.visibleBounds.height() >= minimum) {
+                    val bounds = button?.visibleBounds
+                    if (card != null && button != null && bounds != null && bounds.height() >= minimum) {
+                        // Accessibility can go idle before the grid stops moving. Re-find the same button at rest.
+                        if (bounds != previous) {
+                            previous = bounds
+                            SystemClock.sleep(150)
+                            return@repeat
+                        }
                         assertTrue(button.isEnabled)
                         assertEquals("Retry actions on $title", if (label == "Retry") 1 else 0,
                             card.findObjects(By.text("Retry")).size)
@@ -494,7 +504,10 @@ class LibraryTrustTest {
                     }
                     val x = device.displayWidth / 2
                     val y = device.displayHeight / 2
-                    device.swipe(x, y, x, y + (if (down) -1 else 1) * y / 3, 60)
+                    previous = null
+                    val end = Point(x, y + (if (down) -1 else 1) * y / 3)
+                    // Hold at the end of the drag so lifting does not fling the list past the next card.
+                    device.swipe(arrayOf(Point(x, y), end, end), 60)
                 }
                 error("Could not bring $label on $title into view")
             }
