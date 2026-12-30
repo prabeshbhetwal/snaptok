@@ -63,6 +63,8 @@ internal fun PlayerSurface(
             PlayerView(context).apply {
                 // Android 14 can draw a SurfaceView inside Compose stretched or cropped when it is resized, as for fullscreen.
                 setEnableComposeSurfaceSyncWorkaround(true)
+                findViewById<View>(androidx.media3.ui.R.id.exo_settings)?.contentDescription =
+                    "Playback speed and audio tracks"
                 setShowNextButton(false)
                 setShowPreviousButton(false)
                 setShowFastForwardButton(true)

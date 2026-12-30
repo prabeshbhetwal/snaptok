@@ -14,20 +14,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.snaptok.data.DownloadJob
 
-private val playbackSpeeds = listOf(.5f, .75f, 1f, 1.25f, 1.5f, 1.75f, 2f)
 private val mutedText = Color(0xFFA4A6B0)
 
 /** A plain class: every seek is a new hint, even in the same direction. */
@@ -38,9 +33,6 @@ internal class SeekHint(val forward: Boolean)
 internal fun PlayerHeader(
     title: String?,
     speed: Float,
-    speedMenu: Boolean,
-    onSpeedMenu: (Boolean) -> Unit,
-    onSpeed: (Float) -> Unit,
     onShare: () -> Unit,
     onLevels: (() -> Unit)?,
     close: () -> Unit,
@@ -53,7 +45,7 @@ internal fun PlayerHeader(
     ) {
         Column(Modifier.weight(1f)) {
             Text(
-                "Now playing",
+                if (speed == 1f) "Now playing" else "Now playing · ${speedLabel(speed)}",
                 Modifier.semantics { heading() },
                 color = if (title != null) mutedText else Color.White,
                 style = if (title != null) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleMedium,
@@ -62,29 +54,8 @@ internal fun PlayerHeader(
                 Text(it, color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        Box {
-            OutlinedButton(
-                onClick = { onSpeedMenu(true) },
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.heightIn(min = SnapTokLayout.TouchTarget).semantics {
-                    contentDescription = "Playback speed"
-                    stateDescription = speedLabel(speed)
-                },
-            ) { Text(speedLabel(speed)) }
-            DropdownMenu(speedMenu, { onSpeedMenu(false) }) {
-                playbackSpeeds.forEach { rate ->
-                    DropdownMenuItem(
-                        text = { Text(speedLabel(rate)) },
-                        onClick = { onSpeed(rate); onSpeedMenu(false) },
-                        modifier = Modifier.semantics { role = Role.RadioButton; selected = rate == speed },
-                        trailingIcon = { if (rate == speed) Icon(SnapIcons.Check, null) },
-                    )
-                }
-            }
-        }
         if (onLevels != null) {
-            IconButton(onClick = onLevels) { Icon(SnapIcons.Settings, "Video controls", tint = Color.White) }
+            IconButton(onClick = onLevels) { Icon(SnapIcons.Tune, "Video controls", tint = Color.White) }
         }
         IconButton(onClick = onShare) { Icon(SnapIcons.Share, "Share this file", tint = Color.White) }
         TextButton(onClick = close, modifier = Modifier.heightIn(min = SnapTokLayout.TouchTarget)) { Text("Done") }

@@ -186,10 +186,9 @@ internal fun SavedVideoDetails(uri: String, album: String? = null) {
                     else -> "Saved audio"
                 }
                 Text(summary, style = MaterialTheme.typography.labelLarge)
-                val seconds = media.durationMs / 1000
                 if (!media.hasAudio && !media.photo) Text("No audio track", style = MaterialTheme.typography.labelSmall)
                 Text(
-                    (if (media.photo) "Image" else formatDurationClock(seconds)) +
+                    (if (media.photo) "Image" else mediaDurationLabel(media.durationMs)) +
                         (media.bytes?.let { " · ${Formatter.formatFileSize(context, it)}" } ?: ""),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

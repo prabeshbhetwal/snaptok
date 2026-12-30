@@ -106,7 +106,6 @@ internal fun PlayerPlayback(
     var hasCaptions by remember { mutableStateOf(false) }
     var tall by remember { mutableStateOf<Boolean?>(null) }
     var controlsVisible by remember { mutableStateOf(true) }
-    var speedMenu by remember { mutableStateOf(false) }
     var lastSeek by remember { mutableStateOf<SeekHint?>(null) }
     var lastLevel by remember { mutableStateOf<PlayerLevelHint?>(null) }
     var levelMenu by remember { mutableStateOf(false) }
@@ -222,9 +221,6 @@ internal fun PlayerPlayback(
                     PlayerHeader(
                         title = job.title.takeIf { compact || immersive },
                         speed = speed,
-                        speedMenu = speedMenu,
-                        onSpeedMenu = { speedMenu = it },
-                        onSpeed = player::setPlaybackSpeed,
                         onShare = { shareSaved(context, job.only(output)) },
                         onLevels = if (videoActivity != null) ({ levelMenu = true }) else null,
                         close = close,
@@ -295,7 +291,7 @@ internal fun PlayerPlayback(
                     }
                 }
                 // An open menu or a message keeps the way out on screen.
-                if (!pictureOnly && immersive && (controlsVisible || speedMenu || levelMenu || problem != null)) {
+                if (!pictureOnly && immersive && (controlsVisible || levelMenu || problem != null)) {
                     header(Modifier.align(Alignment.TopCenter).background(Color.Black.copy(alpha = .7f)).safeDrawingPadding())
                 }
                 if (!pictureOnly) {

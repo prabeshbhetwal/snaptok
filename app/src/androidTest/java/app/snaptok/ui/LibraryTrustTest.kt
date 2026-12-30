@@ -690,6 +690,8 @@ class LibraryTrustTest {
                 mediaUri = Uri.fromFile(file).toString()))
             launch { putExtra(EXTRA_PLAY_DOWNLOAD_ID, id) }
             assertShown(By.desc("Video controls"))
+            assertShown(By.desc("Playback speed and audio tracks"))
+            assertFalse(device.hasObject(By.desc("Playback speed")))
             val backgrounded = resumedPlayer().also { activity = it }
             device.pressHome()
             withTimeout(10_000) {

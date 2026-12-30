@@ -58,6 +58,10 @@ internal fun parseTimestampSeconds(raw: String): Long? {
     return seconds.takeIf { it in 0L..86_400L }
 }
 
+/** Match the player's nearest-second clock while keeping a positive sub-second clip visible. */
+internal fun mediaDurationLabel(ms: Long): String = if (ms in 1..499) formatTrimTime(ms)
+    else formatDurationClock(ms / 1_000 + if (ms % 1_000 >= 500) 1 else 0)
+
 internal fun formatDurationClock(totalSeconds: Long): String {
     val safe = totalSeconds.coerceAtLeast(0L)
     val h = safe / 3600L

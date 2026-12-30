@@ -764,7 +764,7 @@ internal fun RecentSaves(
                             !ready -> currentTransfer(job)?.let { transferLabel(it, compact = true) } ?: capsuleSubtitle(job)
                             album.isAlbum && album.pages.size > 1 -> album.countLabel
                             media != null && media.durationMs > 0L -> buildString {
-                                append(formatDurationClock(media.durationMs / 1000L))
+                                append(mediaDurationLabel(media.durationMs))
                                 sizeBytes?.let { append(" · ${Formatter.formatFileSize(context, it)}") }
                             }
                             sizeBytes != null -> Formatter.formatFileSize(context, sizeBytes)

@@ -1096,7 +1096,7 @@ private fun MediaFirstGridCard(
         else -> "Video"
     }
     val duration = media?.durationMs?.takeIf { it > 0L && !album.isAlbum }
-    val durationLabel = duration?.let { if (it < 1_000L) formatTrimTime(it) else formatDurationClock(it / 1_000L) }
+    val durationLabel = duration?.let(::mediaDurationLabel)
     val label = if (durationLabel != null) "$badge · $durationLabel" else badge
     val darkBadge = Color(0xFF141418)
     val shape = RoundedCornerShape(20.dp)

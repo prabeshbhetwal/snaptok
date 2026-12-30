@@ -29,6 +29,14 @@ class DownloadPresentationTest {
         assertEquals("Source changed.", exportResultMessage(WorkInfo.State.FAILED, null, "Source changed."))
     }
 
+    @Test fun displayedDurationRoundsLikeThePlayerWithoutChangingTrimTimes() {
+        assertEquals("0:00.120", mediaDurationLabel(120))
+        assertEquals("0:01", mediaDurationLabel(990))
+        assertEquals("0:02", mediaDurationLabel(1999))
+        assertEquals("1:00", mediaDurationLabel(59500))
+        assertEquals("0:01.999", formatTrimTime(1999))
+    }
+
     @Test fun stagesDistinguishAutomaticRetryFromVerifyingAndSaved() {
         assertEquals("Queued · waiting for Wi-Fi and charging", downloadStage(job.copy(charging = true, unmetered = true)))
         assertEquals("Queued · waiting for Wi-Fi", downloadStage(job.copy(unmetered = true)))

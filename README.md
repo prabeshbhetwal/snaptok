@@ -37,7 +37,7 @@ For several links, choose **Options → Batch links**. For a supported playlist,
 ## Library and settings
 
 - **Find and organise media.** Search, switch between list and grid views, filter by media type, and keep favourites or collections. Long-press an item to select several files for sharing or organising.
-- **Play and export.** Saved captions appear in the player. Double-tap to seek ten seconds. Open **Video controls** to adjust volume or brightness and enter picture-in-picture on supported phones. Use **Trim / export audio** to save a new file in the background.
+- **Play and export.** Saved captions appear in the player. Double-tap to seek ten seconds. Use the gear beside the timeline for playback speed and audio tracks. Open **Video controls** to adjust volume or brightness and enter picture-in-picture on supported phones. Use **Trim / export audio** to save a new file in the background.
 - **Choose what to share.** The player shares the current file. When a Library entry includes several files, review the selection before Android opens the share menu. Earlier copies and subtitles start unchecked.
 - **Choose where files go.** Save to the gallery or pick a folder in **Settings → Save location**. You can group new files in subfolders by platform or creator.
 - **Set your defaults.** Choose download quality, photo options, notifications, and appearance in Settings. Advanced settings include options for Wi-Fi-only downloads and playlists.
