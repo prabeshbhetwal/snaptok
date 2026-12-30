@@ -1,5 +1,6 @@
 package app.snaptok.ui
 
+import androidx.work.WorkInfo
 import app.snaptok.core.VideoLink
 import app.snaptok.core.VideoQuality
 import app.snaptok.core.usesPhotoPostRoute
@@ -12,6 +13,14 @@ import app.snaptok.data.outputs
 import app.snaptok.data.unfinishedOutputs
 import app.snaptok.download.RETRY_WITHOUT_MUSIC_GUIDANCE
 import java.net.URI
+
+internal fun exportResultMessage(state: WorkInfo.State, receipt: DownloadJob?, error: String?): String = when {
+    receipt?.status == JobStatus.SAVED -> "Export saved · ${receipt.destinationLabel}"
+    state == WorkInfo.State.SUCCEEDED -> "Export finished. Check Library."
+    receipt?.error != null -> receipt.error
+    state == WorkInfo.State.CANCELLED -> "Export cancelled."
+    else -> error ?: "The export could not finish. Try again from the original file."
+}
 
 internal fun formatSizeLimitMb(mb: Int): String =
     if (mb >= 1024 && mb % 1024 == 0) "${mb / 1024} GB" else "$mb MB"
@@ -48,6 +57,10 @@ internal fun parseTimestampSeconds(raw: String): Long? {
     }
     return seconds.takeIf { it in 0L..86_400L }
 }
+
+/** Match the player's nearest-second clock while keeping a positive sub-second clip visible. */
+internal fun mediaDurationLabel(ms: Long): String = if (ms in 1..499) formatTrimTime(ms)
+    else formatDurationClock(ms / 1_000 + if (ms % 1_000 >= 500) 1 else 0)
 
 internal fun formatDurationClock(totalSeconds: Long): String {
     val safe = totalSeconds.coerceAtLeast(0L)
@@ -351,14 +364,17 @@ internal fun downloadRecovery(
         reason.startsWith("Custom extractor flags were rejected") ->
             DownloadRecovery(DownloadRecoveryAction.EDIT_FLAGS, message)
         reason.startsWith("This video is private, removed or unavailable.") ||
+            reason.startsWith("Instagram could not resolve this share link.") ||
             reason.startsWith("The source blocked this request.") ||
             reason.startsWith("The source is limiting requests.") ||
             reason.startsWith("This post has no supported video or TikTok photo album.") ||
             reason.startsWith("This post has no supported video or photo album.") ||
             reason.startsWith("This post does not contain a downloadable video.") ||
+            reason.startsWith("This file has audio but no video.") ||
             reason.startsWith("Live streams cannot be saved.") ->
             DownloadRecovery(DownloadRecoveryAction.OPEN_ORIGINAL, message)
         reason.startsWith("The source is temporarily unavailable.") ||
+            reason.startsWith("The download stopped making progress.") ||
             reason.startsWith("The download was interrupted.") ||
             reason.startsWith("A secure HTTPS connection could not be verified.") ||
             reason.startsWith("Could not save the video. Check free storage,") ->

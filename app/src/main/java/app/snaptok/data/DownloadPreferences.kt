@@ -2,6 +2,7 @@ package app.snaptok.data
 
 import android.content.Context
 import androidx.core.content.edit
+import app.snaptok.core.PlatformRoutes
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -71,9 +72,9 @@ data class DownloadSettings(
 class DownloadPreferences(context: Context) {
     private val prefs = context.getSharedPreferences("download-settings", Context.MODE_PRIVATE)
     init {
-        // Only a new install starts with the best quality. Someone who already used SnapTok keeps getting MP4.
+        // Preserve the saved format and layout on upgrade, including the older list-view default.
         if (prefs.all.isEmpty() && !context.getDatabasePath(DOWNLOAD_DATABASE).exists()) {
-            prefs.edit { putString("container", "auto") }
+            prefs.edit { putString("container", "mp4"); putBoolean("grid", true) }
         }
     }
     private val lock = Mutex()
@@ -216,7 +217,7 @@ class DownloadPreferences(context: Context) {
 }
 
 fun downloadRequestKey(url: String, options: DownloadOptions): String {
-    val base = "$url|${options.qualityHeight}|${options.destinationTreeUri.orEmpty()}" +
+    val base = "${PlatformRoutes.requestIdentity(url)}|${options.qualityHeight}|${options.destinationTreeUri.orEmpty()}" +
         (if (options.itemIndex != 1) "|item=${options.itemIndex}" else "") +
         (if (options.audioOnly) "|audio" else "") +
         (if (options.photoMode == "images") "" else "|photos=${options.photoMode}:${options.slideSeconds}:${options.slideMusic}")

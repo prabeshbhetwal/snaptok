@@ -22,6 +22,8 @@ object FailurePolicy {
     /** Match only real HTTP status text; bare digits also occur inside 19-digit post IDs. */
     private val httpStatusPattern = Regex("""\bhttp(?: error)?(?::[ \t]*|[ \t]+)([0-9]{3})\b""")
     private val temporaryHttpStatuses = setOf(408, 500, 502, 503, 504)
+    private val signInText = Regex("""\b(?:sign in|log in|login|authentication|protected)\b""")
+    private val unsupported = DownloadFailure("This post has no supported video or photo album. Live streams and inaccessible posts are not supported.", false)
 
     fun classify(error: Throwable, engineStale: Boolean = false): DownloadFailure {
         val message = error.message.orEmpty().lowercase()
@@ -31,7 +33,13 @@ object FailurePolicy {
             .joinToString("\n")
             .ifBlank { message }
         val httpStatuses = httpStatusPattern.findAll(text).map { it.groupValues[1].toInt() }.toSet()
+        val outage = 401 !in httpStatuses && 403 !in httpStatuses && httpStatuses.any { it in temporaryHttpStatuses }
         return when {
+            error is app.snaptok.download.AudioOnlySourceException -> DownloadFailure(requireNotNull(error.message), false)
+            error is ShareLinkException ->
+                DownloadFailure("Instagram could not resolve this share link. Open the post and copy its direct link.", error.retryable)
+            error is app.snaptok.download.StalledEngineException ->
+                DownloadFailure("The download stopped making progress. Check your connection and retry.", true)
             error is PublicNetworkBlockedException ||
                 "blocked a connection to a local or private network address" in text ->
                 DownloadFailure("Local and private network addresses are blocked for security.", false)
@@ -74,30 +82,32 @@ object FailurePolicy {
             error is SecurityException -> DownloadFailure("Storage access was denied. Open SnapTok and retry.", false)
             "separate audio track" in text ->
                 DownloadFailure("This video’s audio and video tracks could not be combined with sound. Try another format or open the original post.", false)
+            "unsupported url" in text || error is IllegalArgumentException || "drm protected" in text || "drm-protected" in text -> unsupported
             // One source reports "rate-limit reached or login required" for both; with cookies paused, sign-in is the part to fix.
             // That applies to its own line only, so a separate rate limit still counts.
             429 in httpStatuses || "too many requests" in text || text.lineSequence().any { line ->
-                ("rate-limit" in line || "rate limit" in line) && !(error is CookiesPausedException && "or login required" in line)
+                ("rate-limit" in line || "rate limit" in line) && !((error is CookiesPausedException || outage) && "or login required" in line)
             } ->
                 DownloadFailure("The source is limiting requests. Wait a while before retrying, or open the original post.", false)
+            "captcha" in text || "not a bot" in text || "bot check" in text || "bot-check" in text ->
+                DownloadFailure("The source blocked this request. Its bot check may prevent saving. Wait before retrying or open the original post.", false)
+            outage ->
+                DownloadFailure("The source is temporarily unavailable. Try again later.", true)
             error is CookiesPausedException && (signInRequired(text, httpStatuses) || privateMedia(text) || itemsWithheld(text)) ->
                 DownloadFailure("This post requires login or is not publicly accessible. Cookies Vault is paused, so this download ran without your sign-in cookies. Turn on Use cookies with downloads, then retry.", false)
             itemsWithheld(text) ->
                 DownloadFailure("Instagram did not return the items of this post. Try again later, or open the original post to check it.", true)
-            "captcha" in text || 403 in httpStatuses ->
-                DownloadFailure("The source blocked this request. Open the original post to check access, then try again later.", false)
-            "requested format" in text || "unsupported url" in text || error is IllegalArgumentException ->
-                DownloadFailure("This post has no supported video or photo album. Live streams and inaccessible posts are not supported.", false)
             signInRequired(text, httpStatuses) ->
-                DownloadFailure("This post requires login or is not publicly accessible. Open the original post to check it.", false)
+                DownloadFailure("This post requires login or is not publicly accessible. Open the original post to check access, or use Cookies Vault if the source requires sign-in.", false)
+            403 in httpStatuses ->
+                DownloadFailure("The source blocked this request. Open the original post to check access, then try again later.", false)
+            "requested format" in text -> unsupported
             // SnapTok has looked for photos by now, which it does without cookies. Signing in would not show them.
             "no video could be found in this tweet" in text ->
                 DownloadFailure("This post does not contain a downloadable video. If it has photos, X did not show them to SnapTok. Open the original post to check it.", false)
             "no video" in text -> DownloadFailure("This post does not contain a downloadable video.", false)
             privateMedia(text) ->
                 DownloadFailure(UNAVAILABLE_POST, false)
-            httpStatuses.any { it in temporaryHttpStatuses } ->
-                DownloadFailure("The source is temporarily unavailable. Try again later.", true)
             "not available" in text || "unavailable" in text || "removed" in text ->
                 DownloadFailure(UNAVAILABLE_POST, false)
             "extract" in text || "webpage" in text ->
@@ -110,12 +120,12 @@ object FailurePolicy {
         failure.retryable && previousAttempts < MAX_ATTEMPTS - 1
 
     private fun signInRequired(text: String, httpStatuses: Set<Int>) =
-        "protected" in text || "sign in" in text || "login" in text || "authentication" in text ||
-            "confirm your age" in text || "age-restricted" in text || "not a bot" in text ||
+        signInText.containsMatchIn(text) ||
+            "confirm your age" in text || "age-restricted" in text ||
             "cookies are no longer valid" in text || "members-only" in text || 401 in httpStatuses
 
     private fun privateMedia(text: String) =
-        "video is private" in text || "private video" in text || "private account" in text || "log in" in text
+        "video is private" in text || "private video" in text || "private account" in text
 
     private fun itemsWithheld(text: String) = "did not return the items of this post" in text
 

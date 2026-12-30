@@ -2,10 +2,12 @@ package app.snaptok.ui
 
 import app.snaptok.download.EnginePreparationException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Test
 import java.io.IOException
@@ -40,5 +42,16 @@ class EngineUpdateFeedbackTest {
         } catch (error: CancellationException) {
             assertSame(cancellation, error)
         }
+    }
+
+    @Test fun aTimeoutOfTheCallerDoesNotReturnAnEngineFailureMessage() = runTest {
+        var returned = false
+        try {
+            withTimeout(100) {
+                engineUpdateFailure { awaitCancellation() }
+                returned = true
+            }
+        } catch (_: TimeoutCancellationException) {}
+        assertFalse(returned)
     }
 }

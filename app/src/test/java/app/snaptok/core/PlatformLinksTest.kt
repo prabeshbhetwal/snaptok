@@ -46,8 +46,8 @@ class PlatformLinksTest {
         assertEquals("",parseBatch("https://youtu.be/BaW_jenozKc").skippedNote())
     }
     @Test fun acceptsCommonShareShapes() {
-        assertEquals("https://www.instagram.com/p/AbC_123/",VideoLink.parse("https://www.instagram.com/someuser/reel/AbC_123/").url)
-        assertEquals("https://www.instagram.com/p/AbC_123/",VideoLink.parse("https://www.instagram.com/tv/AbC_123/").url)
+        assertEquals("https://www.instagram.com/reel/AbC_123/",VideoLink.parse("https://www.instagram.com/someuser/reel/AbC_123/").url)
+        assertEquals("https://www.instagram.com/tv/AbC_123/",VideoLink.parse("https://www.instagram.com/tv/AbC_123/").url)
         assertEquals("https://www.reddit.com/comments/abc123/",VideoLink.parse("https://redd.it/abc123").url)
         assertEquals("https://www.reddit.com/r/videos/s/AbC123xyz/",VideoLink.parse("https://www.reddit.com/r/videos/s/AbC123xyz").url)
         assertEquals("https://www.facebook.com/page/videos/some-title/12345/",VideoLink.parse("https://www.facebook.com/page/videos/some-title/12345/").url)

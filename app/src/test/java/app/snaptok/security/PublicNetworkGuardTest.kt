@@ -6,6 +6,14 @@ import org.junit.Test
 import java.net.InetAddress
 
 class PublicNetworkGuardTest {
+    @Test fun wellKnownNat64UsesTheSamePublicAddressRuleAsIpv4() {
+        for (address in listOf("93.184.216.34", "8.8.8.8", "127.0.0.1", "10.1.2.3", "100.64.0.1", "192.0.2.1")) {
+            assertEquals(address,
+                PublicNetworkGuard.isPublicIpAddress(InetAddress.getByName(address)),
+                PublicNetworkGuard.isPublicIpAddress(InetAddress.getByName("64:ff9b::$address")))
+        }
+    }
+
     @Test fun allowsGloballyRoutablePublicIpv4AndIpv6() {
         val allowed = listOf(
             byteArrayOf(1, 1, 1, 1),

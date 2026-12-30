@@ -1,5 +1,6 @@
 package app.snaptok.download
 
+import app.snaptok.core.FailurePolicy
 import app.snaptok.core.VideoQuality
 import app.snaptok.data.DownloadJob
 import app.snaptok.data.VIDEO_CONTAINERS
@@ -10,18 +11,23 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.io.IOException
 
 class NativeDownloadTest {
     @Test fun progressDoesNotConsumeTheNativeOutputBudgetOrDiscardSkipReasons() {
-        val progress = mutableListOf<Int>()
+        val details = mutableListOf<TransferDetails>()
+        val progress = TransferProgress(details::add)
+        val mark = progress.options[1].removePrefix("download:").substringBefore(' ')
         val skip = "[download] File is larger than max-filesize"
         val stdout = NativeExtractor.ProcessLog(
-            "[download]   0.1% of 2MiB\n[download] 100% of 2MiB\n$skip\n".byteInputStream(),
-            progress::add,
+            ("$mark D downloading NA NA 2048 2097152 NA NA NA\n" +
+                "$mark D finished NA NA 2097152 2097152 NA 1000.5 NA\n$skip\n").byteInputStream(),
+            progress,
         )
         try {
-            stdout.join()
-            assertEquals(listOf(0, 100), progress)
+            assertTrue(stdout.join())
+            assertEquals(3L, stdout.lines)
+            assertEquals(listOf(0, 100), details.map { it.percent })
             assertEquals("$skip\n", stdout.collect())
         } finally {
             stdout.close()
@@ -68,11 +74,71 @@ class NativeDownloadTest {
     @Test fun audioOnlyRequestsKeepTheirFormatChoice() {
         val audio = DownloadJob("fixture", "fixture", audioOnly = true)
         val best = nativeDownloadOptions(audio, File("staging"))
-        assertEquals("bestaudio/best", best[best.indexOf("-f") + 1])
+        for (format in listOf("m4a", "original")) {
+            val options = nativeDownloadOptions(audio.copy(audioFormat = format), File("staging"))
+            assertEquals("Known silent formats are refused", "bestaudio/best[acodec!=?none]", options[options.indexOf("-f") + 1])
+            assertEquals("yt-dlp must never convert original audio", format == "m4a", "--extract-audio" in options)
+            assertEquals(format == "m4a", options.getOrNull(options.indexOf("--audio-format") + 1) == "m4a")
+        }
         assertFalse("-S" in best)
         val limited = nativeDownloadOptions(audio.copy(qualityHeight = 720), File("staging"))
         assertEquals("res:720", limited[limited.indexOf("-S") + 1])
         assertFalse("--format-sort-force" in best || "--format-sort-force" in limited)
+    }
+
+    @Test fun audioFilesKeepTheirRealTypeAndExtension() {
+        for ((extension, type) in AUDIO_MIME_TYPES) {
+            val audio = DownloadedVideo(File("video.$extension"), "Audio", audioOnly = true)
+            assertEquals(extension, audio.extension)
+            assertEquals(type, audio.mimeType)
+        }
+        assertEquals("audio/x-wav", DownloadedVideo(File("video.wav"), "Audio", audioOnly = true).mimeType)
+
+        val directory = File.createTempFile("audio-", "").apply { delete(); mkdirs() }
+        try {
+            fun file(name: String, header: String) = File(directory, name).apply { writeBytes((header + "x".repeat(200)).toByteArray(Charsets.ISO_8859_1)) }
+            val wav = "RIFF\u0024\u0000\u0000\u0000WAVEfmt "
+            assertTrue(containerMatchesExtension(file("a.wav", wav)))
+            assertTrue(containerMatchesExtension(file("a.opus", "OggS")))
+            assertTrue(containerMatchesExtension(file("a.flac", "fLaC")))
+            for ((name, header) in listOf("b.wav" to "RIFF\u0024\u0000\u0000\u0000AVI LIST", "c.wav" to "OggS", "b.opus" to wav, "b.flac" to wav, "b.m4a" to wav)) {
+                assertFalse(name, containerMatchesExtension(file(name, header)))
+            }
+            val unnamed = assertThrows(IOException::class.java) { verifyNativeOutput(file("a.aiff", "FORM"), true, 10_000, null, "") }
+            assertFalse("Another attempt gives the same file", FailurePolicy.classify(unnamed).retryable)
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun aSilentSourceIsReportedOnceAndOnlyForAudioJobs() {
+        val audio = DownloadJob("fixture", "fixture", audioOnly = true, audioFormat = "original")
+        val refused = listOf(
+            "ERROR: [generic] fixture: Requested format is not available. Use --list-formats for a list of available formats",
+            "ERROR: Postprocessing: WARNING: unable to obtain file audio codec with ffprobe",
+        )
+        for (message in refused) {
+            val failure = FailurePolicy.classify(requireNotNull(audioSourceFailure(audio, message)))
+            assertFalse(message, failure.retryable)
+            assertTrue(failure.message, "audio" in failure.message)
+            assertNull(message, audioSourceFailure(audio.copy(audioOnly = false), message))
+        }
+        for (message in listOf(
+            "ERROR: Postprocessing: audio conversion failed: No space left on device",
+            "ERROR: [generic] fixture: HTTP Error 503: Service Unavailable",
+            "WARNING: Requested format is not available",
+        )) assertNull(message, audioSourceFailure(audio, message))
+    }
+
+    @Test fun theSizeLimitCoversSidecarsToo() {
+        val directory = File.createTempFile("limit-", "").apply { delete(); mkdirs() }
+        try {
+            // The container is wrong on purpose: that check comes after the size, and needs no Android decoder.
+            val video = File(directory, "video.mp4").apply { writeBytes(ByteArray(900)) }
+            val subtitle = File(directory, "video.en.vtt").apply { writeBytes(ByteArray(101)) }
+            fun verify(limit: Long) = verifyNativeOutput(video, false, limit, null, "", sidecars = listOf(subtitle))
+            val tooLarge = assertThrows(IllegalStateException::class.java) { verify(1_000) }
+            assertTrue(FailurePolicy.classify(tooLarge).message.contains("file size limit"))
+            assertThrows(MediaVerificationException::class.java) { verify(1_001) }
+        } finally { directory.deleteRecursively() }
     }
 
     @Test fun videoOrderReplacesThePreferenceOfTheSource() {

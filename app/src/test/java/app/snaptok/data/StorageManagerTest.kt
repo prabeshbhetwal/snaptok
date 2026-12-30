@@ -3,10 +3,18 @@ package app.snaptok.data
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.testing.TestListenableWorkerBuilder
+import androidx.work.workDataOf
 import app.snaptok.SnapTokApplication
+import app.snaptok.download.DownloadEngine
+import app.snaptok.download.DownloadWorker
 import app.snaptok.download.DownloadedVideo
 import app.snaptok.download.VideoPublisher
 import app.snaptok.runBounded
+import app.snaptok.ui.DownloadRecovery
+import app.snaptok.ui.DownloadRecoveryAction
+import app.snaptok.ui.downloadRecovery
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -15,6 +23,8 @@ import org.junit.Assert.*
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.File
+import java.io.IOException
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = SnapTokApplication::class)
@@ -48,6 +58,21 @@ class StorageManagerTest {
         })
 
     @After fun teardown() { db.close() }
+
+    @Test fun interruptedExportDeletionCanBeFinishedAfterReopening() = runBlocking {
+        val dao = db.downloads()
+        val uri = "content://fixture/trimmed"
+        val copy = job.exportCopy("trimmed", false).copy(mediaUri = uri)
+        dao.insert(copy)
+        assertEquals(1, dao.beginDeletion(copy.id, encodeOutputs(copy.outputs())))
+        assertEquals(1, dao.recoverDeletions("Interrupted"))
+        val recovered = requireNotNull(dao.get(copy.id))
+        assertEquals(JobStatus.FAILED, recovered.status)
+        assertEquals(uri, recovered.unfinishedOutputs().single().uri)
+        assertEquals(0, storage.deletePartial(recovered))
+        assertEquals(listOf(uri), removed)
+        assertNull(dao.get(copy.id))
+    }
 
     /** Replays a new save finishing after the prompt captured the row. */
     private suspend fun saveNewFiles(outputs: String, uri: String) {
@@ -324,7 +349,18 @@ class StorageManagerTest {
             fail("Deletion must report denied access")
         } catch (_: SecurityException) { }
         val left = db.downloads().get(job.id)!!
-        assertEquals(saved.copy(mediaUri = "content://fixture/two", outputsJson = photos("two", "three")), left)
+        assertEquals(
+            saved.copy(
+                status = JobStatus.FAILED,
+                mediaUri = null,
+                outputsJson = photos("two", "three"),
+                error = INTERRUPTED_DELETE_ADVICE,
+            ),
+            left,
+        )
+        assertEquals("Remaining files must block history-only removal", 0, db.downloads().removeFinished(job.id))
+        assertTrue(left.unfinishedOutputs().isEmpty())
+        assertEquals(DownloadRecovery(DownloadRecoveryAction.RETRY, INTERRUPTED_DELETE_ADVICE), downloadRecovery(left, hasPublishedOutputs = true))
 
         denied = false
         interrupted.delete(left)
@@ -344,13 +380,156 @@ class StorageManagerTest {
             fail("Deletion must report denied access")
         } catch (_: SecurityException) { }
         val left = db.downloads().get(job.id)!!
-        assertEquals(saved.copy(mediaUri = null, outputsJson = encodeOutputs(listOf(subtitle))), left)
+        assertEquals(
+            saved.copy(
+                status = JobStatus.FAILED,
+                mediaUri = null,
+                outputsJson = encodeOutputs(listOf(subtitle)),
+                error = INTERRUPTED_DELETE_ADVICE,
+            ),
+            left,
+        )
         assertEquals("The entry still lists what is left", listOf(subtitle), left.outputs())
+        assertEquals(0, db.downloads().removeFinished(job.id))
 
         denied = false
         assertEquals(0, interrupted.delete(left))
         assertEquals(listOf(video.uri, subtitle.uri), removed)
         assertNull(db.downloads().get(job.id))
+    }
+
+    /** Regression for PRO-215 probe 185: interrupted multi-file delete transitions out of Saved and stays repairable. */
+    @Test fun interruptedMultiFileDeleteIsNoLongerSavedAndCanBeRepairedByWorker(): Unit = runBlocking {
+        val post = "https://www.tiktok.com/@sample/photo/1234567890"
+        val outputs = (1..3).map {
+            MediaOutput("content://review/$it", "image/jpeg", "$it/3", place = ItemPlace("TikTok:1234567890", "", it, 3))
+        }
+        val present = outputs.map { it.uri }.toMutableSet()
+        val dao = db.downloads()
+        val localQueue = DownloadQueue(dao, object : DownloadScheduler {
+            override suspend fun schedule(id: String, replace: Boolean) { scheduled += id }
+            override suspend fun cancel(id: String) = Unit
+        }, fileExists = { it in present })
+        localQueue.enqueue(post)
+        val id = dao.incomplete().single().id
+        dao.start(id, 1)
+        dao.saving(id)
+        dao.savedOutputs(id, "3 photos", outputs.first().uri, encodeOutputs(outputs), "Images")
+
+        val localStorage = StorageManager(ApplicationProvider.getApplicationContext(), dao, localQueue, object : VideoPublisher {
+            override suspend fun publish(job: DownloadJob, video: DownloadedVideo): String = error("Not expected")
+            override suspend fun remove(uri: String) {
+                if (uri == outputs[1].uri) throw IOException("Folder no longer available")
+                check(present.remove(uri))
+            }
+        })
+        val result = localStorage.deleteAll(listOf(dao.get(id)!!))
+        assertEquals(1, result.errors.size)
+
+        val remaining = dao.get(id)!!
+        assertEquals(outputs.drop(1), remaining.outputs())
+        assertEquals(JobStatus.FAILED, remaining.status)
+        assertNull(remaining.mediaUri)
+        assertEquals(INTERRUPTED_DELETE_ADVICE, remaining.error)
+        assertTrue(remaining.unfinishedOutputs().isEmpty())
+        assertEquals(0, dao.removeFinished(id))
+        assertEquals(DownloadRecovery(DownloadRecoveryAction.RETRY, INTERRUPTED_DELETE_ADVICE), downloadRecovery(remaining, hasPublishedOutputs = true))
+        try {
+            localQueue.retryWithFolder(id, "content://test/tree/other", "Other")
+            fail("Option-mutating recovery must refuse while surviving files remain")
+        } catch (_: IllegalArgumentException) { }
+
+        // Re-sharing the link repairs the entry instead of claiming "Already saved".
+        assertEquals("Queued again", localQueue.enqueue(post))
+        assertEquals(listOf(id), dao.incomplete().map { it.id })
+
+        // Worker repair completes and preserves surviving originals rather than deleting them.
+        val repairEngine = object : DownloadEngine {
+            override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit) =
+                DownloadedVideo(
+                    File(directory, "1.jpg"), "1/3", photo = true, place = ItemPlace("TikTok:1234567890", "", 1, 3),
+                    extraOutputs = (2..3).map {
+                        DownloadedVideo(File(directory, "$it.jpg"), "$it/3", photo = true, place = ItemPlace("TikTok:1234567890", "", it, 3))
+                    },
+                )
+        }
+        val repairRemoved = mutableListOf<String>()
+        val repairPublisher = object : VideoPublisher {
+            override suspend fun publish(job: DownloadJob, video: DownloadedVideo): String = "content://review/repaired-${job.id}"
+            override suspend fun remove(uri: String) { repairRemoved += uri }
+            override suspend fun isMissing(uri: String) = uri !in present
+        }
+        TestListenableWorkerBuilder<DownloadWorker>(ApplicationProvider.getApplicationContext(), inputData = workDataOf("jobId" to id))
+            .build().execute(dao, repairEngine, repairPublisher, false, attempts = localQueue.attempts)
+        val repaired = dao.get(id)!!
+        assertEquals(JobStatus.SAVED, repaired.status)
+        assertTrue("Surviving originals must not be deleted during repair", repairRemoved.isEmpty())
+        assertTrue(repaired.outputs().map { it.uri }.containsAll(outputs.drop(1).map { it.uri }))
+    }
+
+    @Test fun restartWhileDeletingDoesNotMakeTheRemainingItemsACompleteAlbum() = runBlocking {
+        val dao = db.downloads()
+        val saved = job.copy(status = JobStatus.SAVED, mediaUri = "content://fixture/one", outputsJson = photos("one", "two"))
+        dao.insert(saved)
+        assertEquals(1, dao.beginDeletion(job.id, saved.outputsJson))
+        dao.remainingOutputs(job.id, photos("two"), null)
+        assertEquals(0, dao.start(job.id, 1))
+        assertEquals(1, dao.recoverDeletions("Interrupted"))
+        val left = dao.get(job.id)!!
+        assertEquals(JobStatus.FAILED, left.status)
+        assertEquals(photos("two"), left.outputsJson)
+        assertNull(left.mediaUri)
+        assertEquals(0, dao.removeFinished(job.id))
+    }
+
+    @Test fun deleteFailingBeforeAnyFileIsRemovedKeepsEntrySaved(): Unit = runBlocking {
+        val saved = job.copy(status = JobStatus.SAVED, mediaUri = "content://fixture/one", outputsJson = photos("one", "two"))
+        db.downloads().insert(saved)
+        val blocked = storage { throw SecurityException("Folder access revoked") }
+        try {
+            blocked.delete(saved)
+            fail("Expected failure")
+        } catch (_: SecurityException) { }
+        assertEquals(saved, db.downloads().get(job.id))
+        assertTrue(removed.isEmpty())
+    }
+
+    @Test fun interruptedDeletePreservesSharedFilesForOtherEntries(): Unit = runBlocking {
+        val entry = job.copy(status = JobStatus.SAVED, mediaUri = "content://fixture/own1", outputsJson = photos("own1", "shared", "own2"))
+        val other = job.copy(id = "other", requestKey = "other", status = JobStatus.SAVED, mediaUri = "content://fixture/shared", outputsJson = photos("shared"))
+        db.downloads().insert(entry)
+        db.downloads().insert(other)
+        var blockSecond = true
+        val interrupted = storage { if (blockSecond && it.endsWith("/own2")) throw IOException("Folder unavailable") }
+        val outcome = interrupted.deleteAll(listOf(entry, other))
+        assertEquals(listOf(1, 0, 1, 1), listOf(outcome.deleted, outcome.changed, outcome.keptFiles, outcome.errors.size))
+        assertEquals(listOf("content://fixture/own1"), removed)
+        assertNull(db.downloads().get("other"))
+        val left = db.downloads().get(job.id)!!
+        assertEquals(JobStatus.FAILED, left.status)
+        assertNull(left.mediaUri)
+        assertEquals(photos("shared", "own2"), left.outputsJson)
+        assertEquals(INTERRUPTED_DELETE_ADVICE, left.error)
+
+        blockSecond = false
+        assertEquals(0, interrupted.delete(left))
+        assertEquals(listOf("content://fixture/own1", "content://fixture/shared", "content://fixture/own2"), removed)
+        assertNull(db.downloads().get(job.id))
+    }
+
+    @Test fun cancellationMidDeleteStillMarksRemainingEntryFailed(): Unit = runBlocking {
+        val saved = job.copy(status = JobStatus.SAVED, mediaUri = "content://fixture/one", outputsJson = photos("one", "two"))
+        db.downloads().insert(saved)
+        val cancelling = storage { if (it.endsWith("/two")) throw CancellationException("Stopped") }
+        try {
+            cancelling.delete(saved)
+            fail("Expected cancellation")
+        } catch (_: CancellationException) { }
+        val left = db.downloads().get(job.id)!!
+        assertEquals(JobStatus.FAILED, left.status)
+        assertNull(left.mediaUri)
+        assertEquals(photos("two"), left.outputsJson)
+        assertEquals(INTERRUPTED_DELETE_ADVICE, left.error)
     }
 
     @Test fun unchangedDownloadsAreDeletedWithTheirFiles(): Unit = runBlocking {

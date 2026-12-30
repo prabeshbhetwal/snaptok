@@ -38,13 +38,14 @@ class FloatingSaveTest {
     }
     @After fun stop() { context.stopService(Intent(context, FloatingSaveService::class.java)); device.wait(Until.gone(selector), 5000) }
     private fun assertHome() {
-        val deadline = android.os.SystemClock.elapsedRealtime() + 8000
-        while (android.os.SystemClock.elapsedRealtime() < deadline) {
-            if (device.executeShellCommand("dumpsys activity activities").lineSequence()
-                .any { it.contains("topResumedActivity") && it.contains("com.android.launcher3") }) return
-            android.os.SystemClock.sleep(100)
+        val home = device.executeShellCommand("cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.HOME")
+            .lineSequence().firstOrNull { '/' in it }?.trim()?.substringBefore('/') ?: requireNotNull(device.launcherPackageName)
+        assertTrue("Expected launcher $home, foreground was ${device.currentPackageName}",
+            device.wait(Until.hasObject(By.pkg(home).depth(0)), 8_000))
+        instrumentation.runOnMainSync {
+            val resumed = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+            assertFalse("SnapTok remained in the foreground", resumed.any { it is MainActivity || it is SaveClipboardActivity })
         }
-        fail("Launcher should remain the resumed activity")
     }
     private fun tapAndWaitForReturn() {
         val finished = CountDownLatch(1)
@@ -62,22 +63,36 @@ class FloatingSaveTest {
     private fun copy(value: String) {
         instrumentation.runOnMainSync { context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Test", value)) }
     }
-    @Test fun savesCopiedLinkFromHomeAndReturnsWithoutOpeningLibrary() = runBlocking {
+    @Test fun savesCopiedLinkFromHomeAndReturnsWithoutOpeningLibrary(): Unit = runBlocking {
         val container = (context.applicationContext as SnapTokApplication).container
-        val options = container.preferences.snapshot().options
+        val previous = container.preferences.snapshot()
+        val options = previous.options.copy(charging = true)
         val job = DownloadJob(UUID.randomUUID().toString(), "https://www.tiktok.com/@floatingtest/video/999999999999999998", status = JobStatus.CANCELLED,
-            qualityHeight = options.qualityHeight, destinationTreeUri = options.destinationTreeUri, destinationLabel = options.destinationLabel)
-        container.dao.insert(job)
+            requestKey = app.snaptok.data.downloadRequestKey("https://www.tiktok.com/@floatingtest/video/999999999999999998", options),
+            qualityHeight = options.qualityHeight, destinationTreeUri = options.destinationTreeUri, destinationLabel = options.destinationLabel, charging = true)
         try {
+            assertEquals("1", device.executeShellCommand("getprop ro.kernel.qemu").trim())
+            device.executeShellCommand("dumpsys battery unplug")
+            device.executeShellCommand("dumpsys battery set status 3")
+            container.preferences.update { it.copy(options = options) }
+            assertNotEquals(-1L, container.dao.insert(job))
             copy(job.url)
             device.pressHome()
             assertHome()
             tapAndWaitForReturn()
-            assertNotEquals("Copied URL should requeue the cancelled job", JobStatus.CANCELLED, container.dao.get(job.id)!!.status)
+            assertEquals("The copied link waits offline for charging", JobStatus.QUEUED, container.dao.get(job.id)!!.status)
             assertHome()
             assertFalse(device.hasObject(By.desc("Paste link")))
             assertNotNull(device.findObject(selector))
-        } finally { container.queue.cancel(job.id); container.dao.removeFinished(job.id) }
+        } finally {
+            try {
+                container.queue.cancel(job.id)
+                container.dao.removeFinished(job.id)
+            } finally {
+                container.preferences.update { previous }
+                device.executeShellCommand("dumpsys battery reset")
+            }
+        }
     }
     @Test fun invalidClipboardReturnsToPreviousScreenWithoutAJob() = runBlocking {
         val dao = (context.applicationContext as SnapTokApplication).container.dao

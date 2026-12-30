@@ -41,6 +41,8 @@ internal fun ContentResolver.matchesPublishedFile(uri: Uri, staged: File): Boole
         } ?: false
     } catch (_: IOException) { false }
     catch (_: SecurityException) { false }
+    catch (_: IllegalArgumentException) { false }
+    catch (_: UnsupportedOperationException) { false }
 }
 
 /** [created] is false when an identical file was already there, so undoing this publication must leave it alone. */
@@ -97,17 +99,17 @@ class GalleryPublisher(private val context: Context) : VideoPublisher {
                 resolver.openFileDescriptor(value, "r")?.use { }
                 throw IOException("Some files could not be deleted. Check folder access and retry.")
             }
-        } catch (_: FileNotFoundException) {
-            // A missing asset already satisfies cleanup; denied access must still fail.
+        } catch (error: FileNotFoundException) {
+            // Cloud documents can be listed but temporarily unreadable.
+            if (!isMissing(uri)) throw error
         }
     }
 
     override suspend fun isMissing(uri: String): Boolean = withContext(Dispatchers.IO) {
         try {
-            context.contentResolver.openFileDescriptor(uri.toUri(), "r")?.close()
-            false
-        } catch (_: FileNotFoundException) { true }
-        catch (_: Exception) { false }
+            context.contentResolver.query(uri.toUri(), arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null, null, null)?.use { !it.moveToFirst() } == true
+        } catch (_: Exception) { false }
     }
 
     override suspend fun publish(job: DownloadJob, video: DownloadedVideo): String = publishFile(job, video).uri

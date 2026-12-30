@@ -72,7 +72,7 @@ class PhotoPipelineTest {
         val downloader = PhotoDownloader(context, publicHost) { url ->
             requests += url.toString()
             when (url.toString()) {
-                PAGE -> Response(url, 200, meta(listOf(listOf(truncated, red), listOf(blue))))
+                POST -> Response(url, 200, meta(listOf(listOf(truncated, red), listOf(blue))))
                 truncated -> Response(url, 200, first.copyOf(33))
                 red -> Response(url, 200, first)
                 blue -> Response(url, 200, second)
@@ -82,7 +82,7 @@ class PhotoPipelineTest {
         try {
             val result = requireNotNull(downloader.downloadIfPhoto(DownloadJob("album", POST, photoMode = "images"), root) {})
             val outputs = listOf(result) + result.extraOutputs
-            assertEquals(listOf(PAGE, truncated, red, blue), requests)
+            assertEquals(listOf(POST, truncated, red, blue), requests)
             assertEquals(2, outputs.size)
             assertTrue(outputs.all { it.photo && it.mimeType == "image/png" })
             assertArrayEquals(first, outputs[0].file.readBytes())
@@ -157,7 +157,7 @@ class PhotoPipelineTest {
                 requests.clear()
                 val downloader = PhotoDownloader(context, publicHost) { url -> requests += url.toString(); Response(url, status) }
                 val error = requireNotNull(runCatching { downloader.downloadIfPhoto(job, root) {} }.exceptionOrNull())
-                assertEquals(listOf(PAGE), requests)
+                assertEquals(listOf(POST), requests)
                 assertEquals(status, (error as PhotoHttpException).status)
                 assertEquals(status != 403 && status != 429, FailurePolicy.shouldRetry(FailurePolicy.classify(error), 0))
             }
@@ -169,12 +169,12 @@ class PhotoPipelineTest {
                     requests += url.toString()
                     when (url.toString()) {
                         short -> Response(url, 302, location = "$POST?tracking=1")
-                        PAGE -> Response(url, status)
+                        POST -> Response(url, status)
                         else -> error("Unexpected fixture request $url")
                     }
                 }
                 val error = requireNotNull(runCatching { downloader.downloadIfPhoto(shortened, root) {} }.exceptionOrNull())
-                assertEquals(listOf(short, PAGE), requests)
+                assertEquals(listOf(short, POST), requests)
                 assertEquals(status, (error as PhotoHttpException).status)
             }
             for (location in listOf(PAGE, POST.replace("www.tiktok.com", "www.tiktok.com.evil.test"),
@@ -194,14 +194,14 @@ class PhotoPipelineTest {
                 val downloader = PhotoDownloader(context, publicHost) { url ->
                     requests += url.toString()
                     when (url.toString()) {
-                        PAGE -> Response(url, 200, meta(listOf(listOf(image)), music))
+                        POST -> Response(url, 200, meta(listOf(listOf(image)), music))
                         image -> Response(url, 200, photo)
                         music -> if (status == null) throw SocketTimeoutException("Read timed out") else Response(url, status)
                         else -> error("Unexpected fixture request $url")
                     }
                 }
                 val error = requireNotNull(runCatching { downloader.downloadIfPhoto(job, root) {} }.exceptionOrNull())
-                assertEquals(listOf(PAGE, image, music), requests)
+                assertEquals(listOf(POST, image, music), requests)
                 assertEquals(status != 404, FailurePolicy.shouldRetry(FailurePolicy.classify(error), 0))
                 if (status == 404) assertTrue(error is PhotoPostException && error.message.orEmpty().contains("music could not be downloaded"))
                 if (status == 503) assertEquals(503, (error as PhotoHttpException).status)

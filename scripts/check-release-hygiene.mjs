@@ -9,6 +9,7 @@
  */
 
 import fs from "node:fs";
+import { createPublicKey, verify } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -17,6 +18,21 @@ export const ROOT = path.resolve(__dirname, "..");
 export const GRADLE_FILE = path.join(ROOT, "app", "build.gradle.kts");
 export const CHANGELOG_FILE = path.join(ROOT, "CHANGELOG.md");
 export const PREVIEW_FEED_FILE = path.join(ROOT, "updates", "preview.json");
+const FEED_KEY_FILE = path.join(ROOT, "updates", "preview-key.spki");
+
+export function signingPayload(feed) {
+  return Buffer.from([feed.versionCode, feed.versionName, feed.minSdk, feed.size, feed.sha256.toLowerCase(),
+    feed.url, feed.releaseNotes].join("\n"), "utf8");
+}
+
+export function verifyFeedSignature(feed, publicKey = fs.existsSync(FEED_KEY_FILE) ? fs.readFileSync(FEED_KEY_FILE, "utf8").trim() : null) {
+  if (publicKey === null && !feed.signature) return;
+  if (!publicKey || !feed.signature) throw new Error("The Preview feed needs its pinned public key and signature.");
+  const key = createPublicKey({ key: Buffer.from(publicKey, "base64"), type: "spki", format: "der" });
+  if (key.asymmetricKeyType !== "ec" || !verify("sha256", signingPayload(feed), key, Buffer.from(feed.signature, "base64"))) {
+    throw new Error("The Preview feed signature does not verify.");
+  }
+}
 
 const ASSET_URL_RE =
   /^https:\/\/github\.com\/prabeshbhetwal\/snaptok\/releases\/download\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.apk$/;
@@ -121,6 +137,10 @@ function checkNotesQuality(label, notes, errors) {
 }
 
 function main() {
+  const args = process.argv.slice(2);
+  if (args.length > 1 || (args.length && args[0] !== "--pending-release")) {
+    throw new Error("Usage: check-release-hygiene.sh [--pending-release]");
+  }
   const errors = [];
   const { versionCode, versionName, minSdk } = parseGradleVersions();
   const section = extractChangelogSection(versionName);
@@ -137,11 +157,20 @@ function main() {
       errors.push(`updates/preview.json is not valid JSON: ${err.message}`);
     }
 
-    if (feed && typeof feed === "object") {
-      if (feed.versionCode !== versionCode) {
+    if (!feed || typeof feed !== "object" || Array.isArray(feed)) {
+      errors.push("updates/preview.json must be an object.");
+    } else {
+      // A binary release must become public before its URL can replace the working feed.
+      const pending = args[0] === "--pending-release" && feed.versionCode === versionCode - 1 &&
+        feed.versionName !== versionName && /^\d+\.\d+\.\d+$/.test(feed.versionName) &&
+        feed.url?.endsWith?.(`/v${feed.versionName}-preview/SnapTok-${feed.versionName}-build${feed.versionCode}-universal-preview.apk`);
+      if (!pending || feed.signature) {
+        try { verifyFeedSignature(feed); } catch (error) { errors.push(error.message); }
+      }
+      if (!pending && feed.versionCode !== versionCode) {
         errors.push(`updates/preview.json versionCode (${feed.versionCode}) != Gradle versionCode (${versionCode}).`);
       }
-      if (feed.versionName !== versionName) {
+      if (!pending && feed.versionName !== versionName) {
         errors.push(`updates/preview.json versionName (${feed.versionName}) != Gradle versionName (${versionName}).`);
       }
       if (feed.minSdk !== minSdk) {
@@ -160,7 +189,8 @@ function main() {
         errors.push("updates/preview.json releaseNotes is empty.");
       } else {
         checkNotesQuality("updates/preview.json releaseNotes", feed.releaseNotes, errors);
-        if (feed.releaseNotes.trim() !== expectedNotes.trim()) {
+        const publishedNotes = pending ? formatReleaseNotes(extractChangelogSection(feed.versionName)) : expectedNotes;
+        if (feed.releaseNotes.trim() !== publishedNotes.trim()) {
           errors.push(
             "updates/preview.json releaseNotes is out of sync with CHANGELOG.md. " +
               "Run `node scripts/sync-preview-feed.mjs --notes-only` (or with --apk and --tag) to sync."

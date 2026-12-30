@@ -130,6 +130,7 @@ result="$scratch/result"
     -I"$prefix/include/python3.14" -L"$prefix/lib" "$script_dir/native/python_launcher.c" \
     -lpython3.14 -o "$result/libsnaptok_python.so"
 "$tools/llvm-strip" --strip-unneeded "$result/libsnaptok_python.so"
+"$tools/llvm-strip" --strip-unneeded "$prefix/lib/libpython3.14.so"
 "$compiler" --version > "$result/compiler.txt"
 printf 'ABI=%s\nAPI=%s\nNDK=%s\nHOST=%s\nPYTHON=%s\n' \
     "$abi" "$api" "$ndk_version" "$build_host" "$version" > "$result/build-target.txt"
@@ -211,10 +212,18 @@ with (result / "elf-report.txt").open("w", encoding="utf-8") as report:
         report.write(f"=== {path.name} ===\n{inspection}\n")
 
 with ZipFile(result / "python.zip", "w", compression=ZIP_DEFLATED, compresslevel=9) as output:
+    aliases = {
+        "libcrypto.so": "libcrypto_python.so", "libssl.so": "libssl_python.so",
+        "libsqlite3.so": "libsqlite3_python.so", "libsqlite3.so.0": "libsqlite3_python.so",
+    }
     for path in files:
         if not path.resolve().is_relative_to(prefix.resolve()):
             raise SystemExit(f"Unexpected Python symlink: {path}")
-        # Materialise upstream SONAME aliases as regular files for Android's ZIP extractor.
+        # NativeExtractor recreates byte-identical aliases in the app-private runtime.
+        if path.parent == library and path.name in aliases:
+            canonical = library / aliases[path.name]
+            if canonical in files and path.read_bytes() == canonical.read_bytes():
+                continue
         entry = ZipInfo(path.relative_to(prefix).as_posix())
         entry.compress_type = ZIP_DEFLATED
         entry.compress_level = 9

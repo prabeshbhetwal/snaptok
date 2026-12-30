@@ -32,24 +32,23 @@ class DownloadDiagnosticsTest {
         assertTrue(FailurePolicy.classify(error, engineStale = true).message.contains("more than ${DownloadDiagnostics.STALE_DAYS} days old"))
         assertFalse(FailurePolicy.classify(IOException("Connection reset"), engineStale = true).message.contains("days old"))
     }
-    @Test fun sanitizesCookiesHeadersTokensUrlsAndPaths() {
-        val raw = """
-            Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secretpayload
-            Cookie: sessionid=super_secret_cookie
-            .tiktok.com	TRUE	/	TRUE	1893456000	sessionid	netscape_secret_val
-            Request failed: https://alice:hunter2@media.example.org/watch?v=123&token=tok_live_999&sig=abc123&hd=1
-            Temp file: /data/user/0/app.snaptok/cache/vault-tmp/c-1234.txt
-        """.trimIndent()
-        val clean = DownloadDiagnostics.sanitize(raw)
-        assertFalse(clean.contains("secretpayload"))
-        assertFalse(clean.contains("super_secret_cookie"))
-        assertFalse(clean.contains("netscape_secret_val"))
-        assertFalse(clean.contains("hunter2"))
-        assertFalse(clean.contains("tok_live_999"))
-        assertFalse(clean.contains("abc123"))
-        assertFalse(clean.contains("vault-tmp"))
-        assertTrue(clean.contains("hd=1"))
-        assertTrue(clean.contains("[REDACTED]"))
-        assertTrue(clean.contains("[PATH_REDACTED]"))
+    @Test fun storedFailureDetailsKeepOnlyTheCategoryAndHttpStatus() {
+        val failure = IOException("HTTP Error 503: https://example.org/private-name?secret=private /data/private")
+        assertEquals("I/O · HTTP 503 · temporary", DownloadDiagnostics.failureDetail(failure, true))
+        assertEquals("Host lookup · action needed",
+            DownloadDiagnostics.failureDetail(java.net.UnknownHostException("hidden.example"), false))
+    }
+
+    @Test fun copiedReportContainsOnlyStructuredFailureDetails() {
+        fun report(detail: String?) = DownloadDiagnostics.buildSafeReport(
+            "2.2.0", 26, "2026.12.12", 35, "TikTok", "Failed", detail, 2, false,
+        )
+        val detail = DownloadDiagnostics.failureDetail(IOException("HTTP 403, HTTP 503, HTTP 504"), true)
+        assertTrue(report(detail).contains("Failure: I/O · HTTP 403, 503, 504 · temporary"))
+        assertTrue(report("Engine stalled · action needed").contains("Engine stalled"))
+        for (untrusted in listOf("https://example.org/private?token=secret", "/data/private", "Cookie: private",
+            "user input", "$detail\nprivate", "I/O · HTTP 999 · temporary")) {
+            assertEquals(report(null), report(untrusted))
+        }
     }
 }

@@ -66,7 +66,7 @@ private fun UpdateAvailablePreview() {
                     install = {},
                     discard = {}
                 )
-                DownloadEngineCard("Engine 2026.11.23 (built-in)", updating = false) {}
+                DownloadEngineCard("Engine 2026.12.12 (built-in)", updating = false) {}
             }
         }
     }

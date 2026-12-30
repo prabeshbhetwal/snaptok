@@ -76,7 +76,7 @@ fun DownloadJob.exportCopy(id: String, audio: Boolean): DownloadJob = copy(
     destinationLabel = if (audio && destinationTreeUri == null) "Music · Music/SnapTok" else destinationLabel,
     audioOnly = audio, status = JobStatus.SAVED, mediaUri = null, outputsJson = "[]",
     container = "mp4", audioFormat = "m4a",
-    sourceId = "", requestKey = "export:$id"
+    sourceId = "", requestKey = "export:$id", error = null, diagnostic = null, progress = 100, attempts = 0
 )
 
 fun DownloadJob.outputs(): List<MediaOutput> = parseMediaOutputs(

@@ -10,14 +10,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -26,10 +26,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -77,20 +77,15 @@ class SaveClipboardActivity : ComponentActivity() {
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { cancel() }
+                        .pointerInput(Unit) { detectTapGestures { cancel() } }
+                        .systemBarsPadding()
                         .padding(24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Surface(
                         modifier = Modifier
                             .border(1.dp, semantics.hairline, RoundedCornerShape(22.dp))
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) {},
+                            .pointerInput(Unit) { detectTapGestures {} },
                         shape = RoundedCornerShape(22.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
                     ) {
@@ -106,7 +101,7 @@ class SaveClipboardActivity : ComponentActivity() {
                                     captureRequested -> "Capturing this post…"
                                     else -> "Saving copied link…"
                                 },
-                                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                                Modifier.weight(1f, fill = false).semantics { liveRegion = LiveRegionMode.Polite },
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             TextButton(onClick = { cancel() }) { Text("Cancel") }
@@ -115,26 +110,23 @@ class SaveClipboardActivity : ComponentActivity() {
                 }
             }
         }
-        // Tier 1 browser captures already extracted a verified URL — queue immediately without waiting for clipboard!
-        ticket?.directUrl?.let { direct ->
-            handled = true
-            enqueue(direct)
-        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (!hasFocus || handled || isFinishing) return
         handled = true
-        if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
-            finish()
+        val capture = ticket
+        if (capture != null && !canReadCapture(capture)) {
+            failCapture(capture)
             return
         }
-        val app = application as SnapTokApplication
-        val settings = app.container.preferences.snapshot()
-        if (captureRequested) {
+        if (getSystemService(KeyguardManager::class.java).isKeyguardLocked) {
+            if (capture != null) failCapture(capture) else finish()
+            return
+        }
+        if (capture != null) {
             lifecycleScope.launch {
-                val capture = ticket ?: return@launch
                 val clipboard = getSystemService(ClipboardManager::class.java)
                 val clipEvents = Channel<Unit>(Channel.CONFLATED)
                 val listener = ClipboardManager.OnPrimaryClipChangedListener { clipEvents.trySend(Unit) }
@@ -143,35 +135,34 @@ class SaveClipboardActivity : ComponentActivity() {
                 try {
                     val deadline = minOf(capture.expiresAt, SystemClock.elapsedRealtime() + 4_500L)
                     while (SystemClock.elapsedRealtime() < deadline) {
-                        val prefs = getSharedPreferences(FloatingSaveService.PREFS, MODE_PRIVATE)
-                        if (!hasWindowFocus() || getSystemService(KeyguardManager::class.java).isKeyguardLocked ||
-                            !CurrentPostCapture.tickets.owns(capture.token) ||
-                            !CurrentPostCapture.busy.value || !prefs.getBoolean(CurrentPostRules.MODE, false) ||
-                            !prefs.getBoolean(CurrentPostRules.CONSENT, false)
-                        ) break
+                        if (!canReadCapture(capture)) {
+                            failCapture(capture)
+                            return@launch
+                        }
 
                         // Inspect ClipDescription metadata first so we avoid triggering Android 12+ paste toasts on stale data.
                         // Only Android's own copy time shows a clip is newer than the press on Copy link. A clip
                         // without one is never read, and the capture ends as a failure below.
-                        val descTimestamp = runCatching { clipboard.primaryClipDescription?.timestamp ?: 0L }.getOrDefault(0L)
-                        if (descTimestamp >= capture.clickedAt && descTimestamp != lastReadTimestamp) {
-                            lastReadTimestamp = descTimestamp
+                        val descTimestamp = if (hasWindowFocus()) {
+                            runCatching { clipboard.primaryClipDescription?.timestamp ?: 0L }.getOrDefault(0L)
+                        } else 0L
+                        if (descTimestamp > capture.clickedAt && descTimestamp != lastReadTimestamp && hasWindowFocus()) {
                             val clip = runCatching { clipboard.primaryClip }.getOrNull()
-                            val text = if (clip?.itemCount == 1) clip.getItemAt(0).text?.toString() else null
-                            val link = CurrentPostRules.freshLink(
-                                text = text,
-                                // The clip just read, which can differ from the one described above.
-                                copiedAt = clip?.description?.timestamp ?: 0L,
-                                clickedAt = capture.clickedAt,
-                                now = System.currentTimeMillis(),
-                                sourcePackage = capture.sourcePackage,
-                                allowAnyHttps = settings.allowAnyHttps,
-                                allowPlaylists = settings.playlistMode != "off",
-                            )
-                            if (link != null) {
-                                CurrentPostCapture.clearDiagnostic()
-                                enqueue(link)
-                                return@launch
+                            if (clip != null && clip.description.timestamp == descTimestamp) {
+                                lastReadTimestamp = descTimestamp
+                                val text = if (clip.itemCount == 1) clip.getItemAt(0).text?.toString() else null
+                                val link = CurrentPostRules.freshLink(
+                                    text = text,
+                                    copiedAt = descTimestamp,
+                                    clickedAt = capture.clickedAt,
+                                    now = System.currentTimeMillis(),
+                                    sourcePackage = capture.sourcePackage,
+                                )
+                                if (link != null && hasWindowFocus() && canReadCapture(capture)) {
+                                    CurrentPostCapture.clearDiagnostic()
+                                    enqueue(link)
+                                    return@launch
+                                }
                             }
                         }
 
@@ -183,20 +174,11 @@ class SaveClipboardActivity : ComponentActivity() {
                     runCatching { clipboard.removePrimaryClipChangedListener(listener) }
                     clipEvents.close()
                 }
-                // A stopped or replaced capture has already said why; leave the current one alone.
-                if (!CurrentPostCapture.tickets.owns(capture.token)) {
-                    finish()
-                    return@launch
-                }
-                val message = "No fresh post link was captured. Use Share → SnapTok."
-                CurrentPostCapture.recordFailure(
+                failCapture(
+                    capture,
                     CaptureFailureReason.CLIPBOARD_TIMEOUT,
-                    CurrentPostRules.profileFor(capture.sourcePackage)?.name,
-                    message,
+                    "No fresh post link was captured. Use Share → SnapTok.",
                 )
-                FloatingFeedback.latest.value = SaveFeedback(message, SaveOutcome.FAILED)
-                Toast.makeText(this@SaveClipboardActivity, message, Toast.LENGTH_LONG).show()
-                finish()
             }
             return
         }
@@ -214,6 +196,36 @@ class SaveClipboardActivity : ComponentActivity() {
         } else {
             enqueue(text)
         }
+    }
+
+    private fun canReadCapture(capture: CaptureTicketStore.Ticket): Boolean {
+        val prefs = getSharedPreferences(FloatingSaveService.PREFS, MODE_PRIVATE)
+        return capture.sourcePackage in CurrentPostRules.packages && !isFinishing &&
+            CurrentPostCapture.tickets.owns(capture.token) && CurrentPostCapture.busy.value &&
+            SystemClock.elapsedRealtime() < capture.expiresAt && !getSystemService(KeyguardManager::class.java).isKeyguardLocked &&
+            prefs.getBoolean(CurrentPostRules.MODE, false) && prefs.getBoolean(CurrentPostRules.CONSENT, false)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        val capture = ticket ?: return
+        if (!isFinishing && CurrentPostCapture.tickets.owns(capture.token)) failCapture(capture)
+    }
+
+    private fun failCapture(
+        capture: CaptureTicketStore.Ticket,
+        reason: CaptureFailureReason = CaptureFailureReason.INTERRUPTED,
+        message: String = "Capture was interrupted. Tap again on the post or use Share → SnapTok.",
+    ) {
+        if (isFinishing) return
+        // A stopped or replaced capture has already reported its outcome.
+        if (CurrentPostCapture.tickets.owns(capture.token)) {
+            CurrentPostCapture.recordFailure(reason, CurrentPostRules.APP, message)
+            FloatingFeedback.latest.value = SaveFeedback(message, SaveOutcome.FAILED)
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            CurrentPostAccessibilityService.finishCapture(capture.token)
+        }
+        finish()
     }
 
     /** Stops a playlist read. A single link already handed over is still queued. */

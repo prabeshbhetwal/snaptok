@@ -11,8 +11,8 @@ import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 
 internal object BundledExtractor {
-    const val VERSION = "2026.11.23"
-    const val SHA256 = "e8665ed64d6b9172773e812f891fb707a0cb1ee8d9ef4fc1acb00cabee4c5256"
+    const val VERSION = "2026.12.12"
+    const val SHA256 = "64dc23fcd1838b1c085d20b4e60c63add7d8847f93348f58f28dc91ddf9a07cf"
     private const val MAX_VERSION_BYTES = 4096
     private const val MAX_LAUNCHER_LINE = 128
     private val zipSignature = listOf<Byte>(0x50, 0x4b, 3, 4)
@@ -24,12 +24,16 @@ internal object BundledExtractor {
 
     data class ReleaseMetadata(val version: String, val channel: String?, val origin: String?)
 
+    /** Settings and first use must agree even if the previous app left an older archive on disk. */
+    fun retainedVersion(target: File): String? = when (trustedDigest(target)) {
+        null -> null
+        SHA256 -> VERSION
+        else -> readVersion(target)?.takeUnless { isNewerVersion(VERSION, it) }
+    }
+
     @Synchronized
-    fun install(context: Context, target: File) {
-        val trusted = trustedDigest(target)
-        if (trusted == SHA256 ||
-            (trusted != null && readVersion(target)?.let { !isNewerVersion(VERSION, it) } == true)
-        ) return
+    fun install(context: Context, target: File): String {
+        retainedVersion(target)?.let { return it }
         val directory = requireNotNull(target.parentFile)
         Files.createDirectories(directory.toPath())
         val staged = File.createTempFile("bundled-", ".tmp", directory)
@@ -40,6 +44,7 @@ internal object BundledExtractor {
             check(digest(staged) == SHA256) { "Bundled extractor integrity check failed" }
             Files.move(staged.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally { staged.delete() }
+        return VERSION
     }
 
     /** Write both digests before replacing the archive so either side of the move can recover. */

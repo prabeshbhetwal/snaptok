@@ -3,6 +3,31 @@
 All notable user-facing changes to SnapTok for Android are documented here.
 Release notes in GitHub Releases and the in-app updater are generated from this file.
 
+## [2.2.0] - 2026-12-31
+
+### New
+- SnapTok opens in your Library. Tap Save to paste a link, preview a post or use Paste & Save.
+- Check the files before sharing an album. Subtitles and earlier copies are separate choices.
+- Play saved subtitles, double-tap to seek ten seconds or open picture-in-picture from Video controls.
+- Preview frames while trimming. Exports can continue after you leave the app.
+
+### Improved
+- The Library shows which files still need attention. Largest and Longest now work even when thumbnails leave memory.
+- Watch download speed, estimated time and item numbers when the source provides them.
+- Cancel a download, retry a temporary failure or share a saved file from its notification.
+- A smaller installer includes updated download support. New installations start with the gallery grid and MP4. Your existing choices stay in place.
+- Photo albums handle more link formats and rotated images. Vertical slideshows use the short edge for the selected quality.
+
+### Fixed
+- Repairing a save keeps earlier files when the contents differ. Interrupted album deletions can be finished or retried.
+- Playlist selections survive rotation. Limits and unavailable entries are shown before you lose track of them.
+- Retry with current defaults now applies filename, folder and metadata choices.
+- Fixed problems with Instagram share links, original audio, stalled downloads and some mobile networks.
+- Direct WebM videos can now be saved when a host incorrectly labels them as audio.
+- Updating the app shows the new download engine before your first save.
+- An unavailable update feed now gives you a way to retry.
+- Floating Save checks for a fresh link only after your tap. Accessibility capture is limited to TikTok and TikTok Lite. For other apps and browsers, use Share → SnapTok or paste the link.
+
 ## [2.1.1] - 2026-12-29
 
 ### New

@@ -1,5 +1,7 @@
 #!/bin/sh
 set -eu
+# Don't extract Finder sidecar files while staging the source.
+export COPYFILE_DISABLE=1
 
 if [ "$#" -ne 4 ]; then
     echo 'Usage: sh scripts/package-android-source.sh GIT_REVISION MEDIA_BUILD_ROOT PYTHON_BUILD_ROOT NEW_SOURCE_TARBALL' >&2
@@ -26,11 +28,11 @@ cp -R "$python_root/arm64-v8a/corresponding-source/." "$bundle/upstream/"
 cp -R "$python_root/arm64-v8a/notices" "$bundle/python-notices"
 
 curl -fsSL --retry 2 --connect-timeout 15 --max-time 90 \
-    -o "$bundle/upstream/yt-dlp-696c0673.tar.gz" \
-    https://codeload.github.com/yt-dlp/yt-dlp/tar.gz/696c0673e9e06bf50514a11e6796644771ce330e
+    -o "$bundle/upstream/yt-dlp-0a046790.tar.gz" \
+    https://codeload.github.com/yt-dlp/yt-dlp/tar.gz/0a046790f7f0bbf3b8e8e5d518ed3e1d4f7beb2e
 curl -fsSL --retry 2 --connect-timeout 15 --max-time 90 \
-    -o "$bundle/upstream/yt-dlp-ejs-4fb477f4.tar.gz" \
-    https://codeload.github.com/yt-dlp/ejs/tar.gz/4fb477f4af56880cfd324c48bd4294a2d2294e50
+    -o "$bundle/upstream/yt-dlp-ejs-5af8de3b.tar.gz" \
+    https://codeload.github.com/yt-dlp/ejs/tar.gz/5af8de3bb853104ef77f0718d3f08cd75e7735f6
 
 for abi in arm64-v8a armeabi-v7a x86_64; do
     media_records="$bundle/build-records/$abi/media"
@@ -59,4 +61,4 @@ if command -v shasum >/dev/null 2>&1; then
 else
     (cd "$bundle" && sha256sum upstream/* > UPSTREAM-SHA256SUMS)
 fi
-tar -czf "$output" -C "$scratch" snaptok-android-source
+python3 -B "$project/scripts/write_android_source.py" "$bundle" "$output" "$(git -C "$project" show -s --format=%ct "$revision")"

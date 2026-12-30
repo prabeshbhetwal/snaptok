@@ -16,15 +16,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal sealed interface AppUpdateState {
-    data class Check(val message: String? = null) : AppUpdateState
+    data class Check(val message: String? = null, val canRetry: Boolean = false) : AppUpdateState
     data object Checking : AppUpdateState
     data class Available(val update: PreviewUpdate, val message: String? = null) : AppUpdateState
-    data class Downloading(val update: PreviewUpdate, val bytes: Long = 0) : AppUpdateState
+    data class Downloading(val update: PreviewUpdate, val progress: StateFlow<Long>) : AppUpdateState
     data class Ready(val update: PreviewUpdate, val apk: File, val message: String? = null) : AppUpdateState
     data object OpeningInstaller : AppUpdateState
 }
@@ -44,13 +45,21 @@ internal class AppUpdateViewModel(application: Application, private val feed: Pr
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { cleanExpiredUpdates() }
-                val update = feed.check(BuildConfig.VERSION_CODE.toLong(), Build.VERSION.SDK_INT)
-                current.value = if (update == null) AppUpdateState.Check("You’re up to date.")
-                else AppUpdateState.Available(update)
+                current.value = when (val result = feed.check(BuildConfig.VERSION_CODE.toLong(), Build.VERSION.SDK_INT)) {
+                    PreviewUpdateCheck.UpToDate -> AppUpdateState.Check("You’re up to date.")
+                    is PreviewUpdateCheck.Incompatible -> AppUpdateState.Check(
+                        "Version ${result.versionName} requires Android API level ${result.minSdk} or higher. " +
+                            "Your device is on API level ${Build.VERSION.SDK_INT}.",
+                    )
+                    is PreviewUpdateCheck.Available -> AppUpdateState.Available(result.update)
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                current.value = AppUpdateState.Check(updateError(error, "Could not check for an app update. Try again."))
+                current.value = AppUpdateState.Check(
+                    updateError(error, "Could not check for an app update. Try again."),
+                    canRetry = true,
+                )
             }
         }
     }
@@ -58,7 +67,8 @@ internal class AppUpdateViewModel(application: Application, private val feed: Pr
     fun download() {
         val available = current.value as? AppUpdateState.Available ?: return
         val update = available.update
-        current.value = AppUpdateState.Downloading(update)
+        val progress = MutableStateFlow(0L)
+        current.value = AppUpdateState.Downloading(update, progress.asStateFlow())
         var launchedJob: Job? = null
         launchedJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val apk = File(directory, "preview-${update.versionCode}-${UUID.randomUUID()}.apk")
@@ -67,18 +77,13 @@ internal class AppUpdateViewModel(application: Application, private val feed: Pr
                 withContext(Dispatchers.IO) {
                     if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Could not create update directory")
                 }
-                feed.download(update, apk) { bytes ->
-                    if (downloadJob === launchedJob) current.value = AppUpdateState.Downloading(update, bytes)
-                }
+                feed.download(update, apk) { bytes -> progress.value = bytes }
                 withContext(Dispatchers.IO) { installer.verify(apk, update.versionCode, update.sha256) }
                 if (downloadJob === launchedJob) {
                     current.value = AppUpdateState.Ready(update, apk)
                     keep = true
                 }
             } catch (error: CancellationException) {
-                if (downloadJob === launchedJob && current.value is AppUpdateState.Downloading) {
-                    current.value = available.copy(message = "Update download cancelled.")
-                }
                 throw error
             } catch (error: Exception) {
                 if (downloadJob === launchedJob) {
@@ -97,7 +102,13 @@ internal class AppUpdateViewModel(application: Application, private val feed: Pr
         if (current.value is AppUpdateState.Available) current.value = AppUpdateState.Check()
     }
 
-    fun cancelDownload() { downloadJob?.cancel() }
+    fun cancelDownload() {
+        val downloading = current.value as? AppUpdateState.Downloading ?: return
+        val job = downloadJob
+        downloadJob = null
+        job?.cancel()
+        current.value = AppUpdateState.Available(downloading.update, message = "Update download cancelled.")
+    }
 
     suspend fun installIntent(): Intent? {
         val ready = current.value as? AppUpdateState.Ready ?: return null
@@ -117,11 +128,12 @@ internal class AppUpdateViewModel(application: Application, private val feed: Pr
             current.value = ready
             throw error
         } catch (error: Exception) {
-            val missingApk = withContext(Dispatchers.IO) { !ready.apk.isFile }
-            current.value = if (missingApk) {
-                AppUpdateState.Available(ready.update, message = updateError(error, "The downloaded update is unavailable. Download it again."))
+            val message = updateError(error, "Android could not prepare the app update.")
+            if (error is PreviewInstallException && error.discardApk) {
+                current.value = AppUpdateState.Available(ready.update, message)
+                withContext(NonCancellable + Dispatchers.IO) { ready.apk.delete() }
             } else {
-                ready.copy(message = updateError(error, "Android could not prepare the app update."))
+                current.value = ready.copy(message = message)
             }
             return null
         }

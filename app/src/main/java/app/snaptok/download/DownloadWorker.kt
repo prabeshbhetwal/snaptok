@@ -12,20 +12,19 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import app.snaptok.SnapTokApplication
 import app.snaptok.core.DownloadFailure
+import app.snaptok.core.DownloadDiagnostics
 import app.snaptok.core.FailurePolicy
 import app.snaptok.data.DownloadDao
 import app.snaptok.data.DownloadJob
+import app.snaptok.data.sameSourceItem
 import app.snaptok.data.JobAttempts
 import app.snaptok.data.JobStatus
 import app.snaptok.data.MediaOutput
 import app.snaptok.data.encodeOutputs
 import app.snaptok.data.outputs
 import app.snaptok.data.outputsWithPlaces
-import app.snaptok.data.replaces
 import app.snaptok.data.sameItem
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.io.IOException
@@ -55,12 +54,16 @@ private const val MAX_REPLACEMENT_NAMES = 20
  * Publishes under the job's stable name. A file kept from an earlier save may still hold that name,
  * so its replacement takes the next stable one, which a restarted attempt will find again.
  */
-private suspend fun VideoPublisher.publishBeside(job: DownloadJob, suffix: String, asset: DownloadedVideo, replacing: Boolean): PublishedFile {
+private suspend fun VideoPublisher.publishBeside(
+    job: DownloadJob, suffix: String, asset: DownloadedVideo, replacing: Boolean, claimed: Set<String>,
+): PublishedFile {
     var revision = 0
     while (true) {
         val id = if (revision == 0) job.id else "${job.id}-r$revision"
         try {
-            return publishFile(job.copy(id = id + suffix), asset)
+            val published = publishFile(job.copy(id = id + suffix), asset)
+            if (savedFileKey(published.uri) !in claimed) return published
+            throw DestinationConflictException("The destination returned the same file for two items.")
         } catch (conflict: DestinationConflictException) {
             if (!replacing || ++revision > MAX_REPLACEMENT_NAMES) throw conflict
         }
@@ -70,7 +73,7 @@ private suspend fun VideoPublisher.publishBeside(job: DownloadJob, suffix: Strin
 class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     private val container get() = (applicationContext as SnapTokApplication).container
     private val jobId get() = inputData.getString("jobId").orEmpty()
-    override suspend fun getForegroundInfo() = container.notifications.foreground(jobId)
+    override suspend fun getForegroundInfo() = container.notifications.foreground(jobId, id.toString())
 
     override suspend fun doWork(): Result = execute(container.dao, container.engine, container.publisher, foreground = true)
 
@@ -84,9 +87,10 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
         // WorkManager keeps this ID when it resumes a request; Retry creates a new one.
         stagingDirectory: File = File(applicationContext.cacheDir, "staging/$jobId/$id"),
         attempts: JobAttempts = container.queue.attempts,
-    ): Result {
+    ): Result = engine.withDownloadPermit {
+        // Waiting for a slot must not mark a job as Downloading or start its foreground service.
         val run = attempts.begin(jobId)
-        return try {
+        try {
             executeAttempt(dao, engine, publisher, foreground, promoteForeground, stagingDirectory, attempts, run)
         } finally {
             attempts.end(run)
@@ -139,27 +143,14 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             container.notifications.clearFailure(jobId)
             var lastProgress = -1
             var lastUpdate = 0L
-            val progressUpdates = MutableStateFlow<Int?>(null)
             val video = try {
-                coroutineScope {
-                    val writer = launch(Dispatchers.IO) {
-                        progressUpdates.filterNotNull().collect { value ->
-                            attempts.ifCurrent(run) { dao.progress(jobId, value) }
-                        }
-                    }
-                    try {
-                        engine.download(job, directory) { progress ->
-                            val clamped = progress.coerceIn(0, 100)
-                            val now = System.currentTimeMillis()
-                            if (clamped != lastProgress && (now - lastUpdate >= 1000 || clamped == 100)) {
-                                lastProgress = clamped
-                                lastUpdate = now
-                                progressUpdates.value = clamped
-                                if (foreground && run.current) container.notifications.progress(jobId, clamped)
-                            }
-                        }
-                    } finally {
-                        writer.cancel()
+                engine.download(job, directory) { progress ->
+                    val clamped = progress.coerceIn(0, 100)
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (clamped != lastProgress && (lastProgress < 0 || now - lastUpdate >= 1000 || clamped == 100)) {
+                        lastProgress = clamped
+                        lastUpdate = now
+                        if (foreground && run.current) container.notifications.progress(jobId, clamped, id.toString())
                     }
                 }
             } catch (error: TimeoutCancellationException) {
@@ -175,7 +166,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 withContext(NonCancellable + Dispatchers.IO) { directory.deleteRecursively() }
                 return Result.success()
             }
-            if (foreground) container.notifications.saving(jobId)
+            if (foreground) container.notifications.saving(jobId, id.toString())
             // Finish publication or rollback even if WorkManager cancels during the copy.
             withContext(NonCancellable) {
                 container.publication.withLock {
@@ -192,12 +183,31 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                     // Files from an earlier save stay in place and on record until their replacements are Saved.
                     val recorded = dao.get(jobId)
                     val previous = recorded?.outputs().orEmpty()
+                    val previousWithPlaces = recorded?.outputsWithPlaces().orEmpty()
                     val previousFiles = previous.map { savedFileKey(it.uri) }.toSet()
                     val published = mutableListOf<MediaOutput>()
-                    val superseded = try {
+                    val publishedFiles = mutableSetOf<String>()
+                    try {
                         val assets = listOf(video.copy(extraOutputs = emptyList())) + video.extraOutputs
+                        // Reserve each item's own match first. Two identical photos must still get distinct files.
+                        val claimed = mutableSetOf<String>()
+                        val reusablePrevious = arrayOfNulls<MediaOutput>(assets.size)
+                        if (previousWithPlaces.isNotEmpty()) withContext(Dispatchers.IO) {
+                            val candidates = previousWithPlaces.sortedBy { it.kept || it.unfinished }
+                            for (sameItem in listOf(true, false)) for ((index, asset) in assets.withIndex()) {
+                                if (reusablePrevious[index] != null) continue
+                                val target = MediaOutput("", asset.mimeType, asset.title, place = asset.place)
+                                val match = candidates.firstOrNull {
+                                    it.mimeType == asset.mimeType && savedFileKey(it.uri) !in claimed &&
+                                        target.sameSourceItem(it) == sameItem &&
+                                        applicationContext.contentResolver.matchesPublishedFile(it.uri.toUri(), asset.file)
+                                } ?: continue
+                                claimed += savedFileKey(match.uri)
+                                reusablePrevious[index] = match
+                            }
+                        }
                         val skipDupes = container.preferences.snapshot().skipDuplicates
-                        val duplicateCandidates = if (!skipDupes || video.sourceId.isBlank() || video.incomplete != null) {
+                        val duplicateCandidates = if (reusablePrevious.any { it != null } || !skipDupes || video.sourceId.isBlank() || video.incomplete != null) {
                             emptyList()
                         } else {
                             dao.savedBySourceId(jobId, video.sourceId)
@@ -210,7 +220,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                                 it.container == job.container && it.audioFormat == job.audioFormat &&
                                 it.outputs().filterNot(MediaOutput::kept).let { outputs ->
                                     outputs.size == assets.size &&
-                                        outputs.distinctBy { output -> output.uri }.size == outputs.size &&
+                                        outputs.distinctBy { output -> savedFileKey(output.uri) }.size == outputs.size &&
                                         withContext(Dispatchers.IO) {
                                             outputs.indices.all { index ->
                                                 val output = outputs[index]
@@ -225,15 +235,21 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                         val saved = duplicate?.outputs()?.filterNot(MediaOutput::kept)?.mapIndexed { index, output ->
                             output.copy(place = assets[index].place)
                         } ?: assets.mapIndexed { index, asset ->
-                            // An item is named after its place in the post, so it keeps its name when others are missing.
-                            val suffix = if (assets.size == 1 && !asset.photo && asset.position == null) ""
-                                else "-${(asset.position ?: (index + 1)).toString().padStart(3, '0')}"
-                            val (uri, created) = publisher.publishBeside(job, suffix, asset, replacing = previous.isNotEmpty())
-                            MediaOutput(uri, asset.mimeType, asset.title, place = asset.place).also { output ->
-                                val file = savedFileKey(output.uri)
-                                if (created && file !in sharedFiles && file !in previousFiles) {
-                                    published += output.copy(unfinished = true)
-                                    dao.outputs(jobId, encodeOutputs(previous + published))
+                            val reused = reusablePrevious[index]
+                            if (reused != null) {
+                                MediaOutput(reused.uri, asset.mimeType, asset.title, place = asset.place)
+                            } else {
+                                // An item is named after its place in the post, so it keeps its name when others are missing.
+                                val suffix = if (assets.size == 1 && !asset.photo && asset.position == null) ""
+                                    else "-${(asset.position ?: (index + 1)).toString().padStart(3, '0')}"
+                                val (uri, created) = publisher.publishBeside(job, suffix, asset, previous.isNotEmpty(), claimed)
+                                claimed += savedFileKey(uri)
+                                MediaOutput(uri, asset.mimeType, asset.title, place = asset.place).also { output ->
+                                    val file = savedFileKey(output.uri)
+                                    if (created && file !in sharedFiles && file !in previousFiles && publishedFiles.add(file)) {
+                                        published += output.copy(unfinished = true)
+                                        dao.outputs(jobId, encodeOutputs(previous + published))
+                                    }
                                 }
                             }
                         }
@@ -245,16 +261,20 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                             return@withLock
                         }
                         val current = saved.map { savedFileKey(it.uri) }.toSet()
-                        val (replaced, others) = recorded?.outputsWithPlaces().orEmpty()
-                            .filter { savedFileKey(it.uri) !in current }
-                            .partition { earlier -> saved.any { it.replaces(earlier) } }
-                        // The source may no longer have the other items, so their files stay in this entry.
-                        val kept = others.filterNot { publisher.isMissing(it.uri) }.map { it.copy(unfinished = false, kept = true) }
+                        // Even a file from an incomplete album may have been edited since it became visible.
+                        val kept = previousWithPlaces.filterNot { savedFileKey(it.uri) in current || publisher.isMissing(it.uri) }
+                            .map { it.copy(unfinished = false, kept = true) }
                         val uri = saved.first().uri
                         val sub = MediaNaming.subfolder(job, video)
+                        val previousSub = MediaNaming.subfolder(job, DownloadedVideo(video.file, job.title, creator = job.creator))
                         val subSuffix = if (sub != null) "/$sub" else ""
                         val destination = when {
-                            job.destinationTreeUri != null -> if (sub != null) "${job.destinationLabel}/$sub" else job.destinationLabel
+                            job.destinationTreeUri != null -> FolderStorage(applicationContext).displayDestinationLabel(
+                                treeUri = job.destinationTreeUri,
+                                storedLabel = job.destinationLabel,
+                                subfolder = sub,
+                                previousSubfolder = previousSub,
+                            )
                             assets.any { it.photo } -> "Gallery · Pictures/SnapTok$subSuffix${if (assets.any { !it.photo && !it.subtitle }) " and Movies/SnapTok$subSuffix" else ""}"
                             job.audioOnly -> "Music · Music/SnapTok$subSuffix"
                             else -> "Gallery · Movies/SnapTok$subSuffix"
@@ -263,7 +283,6 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                             "The download receipt could not be saved"
                         }
                         if (foreground) runCatching { container.notifications.completed(jobId, video.title, uri, destination) }
-                        replaced
                     } catch (error: Exception) {
                         published.toList().asReversed().forEach { output ->
                             try {
@@ -276,10 +295,6 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                         dao.outputs(jobId, encodeOutputs(previous + published))
                         if (published.isNotEmpty()) throw PublicationCleanupException(error, previous.any { !it.unfinished })
                         throw error
-                    }
-                    // The replacements are Saved, so a leftover that cannot be removed must not undo them.
-                    superseded.filter { savedFileKey(it.uri) !in sharedFiles }.forEach { output ->
-                        try { publisher.remove(output.uri) } catch (_: Exception) { }
                     }
                 }
             }
@@ -305,8 +320,11 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             }
             val retry = FailurePolicy.shouldRetry(failure, attempt - 1)
             val recorded = attempts.ifCurrent(run) {
-                dao.failed(jobId, if (retry) JobStatus.RETRYING else JobStatus.FAILED, failure.message)
-                if (foreground && !retry) runCatching { container.notifications.failed(jobId, failure.message) }
+                dao.failed(jobId, if (retry) JobStatus.RETRYING else JobStatus.FAILED, failure.message,
+                    DownloadDiagnostics.failureDetail(error, failure.retryable))
+                if (foreground && !retry) runCatching {
+                    container.notifications.failed(jobId, failure.message, id.toString().takeIf { failure.retryable })
+                }
                 true
             } ?: false
             if (retry && recorded) Result.retry() else {
@@ -314,8 +332,9 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
                 Result.success()
             }
         } finally {
-            if (foreground && !promotedForeground && run.current) {
-                runCatching { container.notifications.clearProgress(jobId) }
+            // Each attempt owns its notification, including a cancelled one superseded by Retry.
+            if (foreground && !promotedForeground) {
+                runCatching { container.notifications.clearProgress(id.toString()) }
             }
         }
     }

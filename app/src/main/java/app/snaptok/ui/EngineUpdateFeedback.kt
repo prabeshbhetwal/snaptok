@@ -4,6 +4,8 @@ import app.snaptok.download.EnginePreparationException
 import app.snaptok.download.EngineUpdateException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 internal suspend fun engineUpdateFailure(
     onSuccess: suspend () -> Unit = {},
@@ -13,6 +15,7 @@ internal suspend fun engineUpdateFailure(
     onSuccess()
     null
 } catch (_: TimeoutCancellationException) {
+    currentCoroutineContext().ensureActive()
     "The engine update timed out. Check your connection and try again."
 } catch (error: CancellationException) {
     throw error

@@ -1,10 +1,16 @@
 <resources>
+    <!-- Light is the starting window when Android is in light mode; values-night/snaptok_window.xml supplies the dark colours. -->
     <style name="Theme.SnapTok" parent="android:style/Theme.Material.Light.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:windowBackground">#060608</item>
+        <item name="android:windowBackground">@color/snaptok_window</item>
+        <item name="android:windowLightStatusBar">@bool/snaptok_light_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/snaptok_light_bars</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+    <style name="Theme.SnapTok.Player" parent="Theme.SnapTok">
+        <item name="android:windowBackground">@android:color/black</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
-        <item name="android:windowActionModeOverlay">true</item>
     </style>
     <style name="Theme.SnapTok.Share" parent="Theme.SnapTok">
         <item name="android:windowIsTranslucent">true</item>

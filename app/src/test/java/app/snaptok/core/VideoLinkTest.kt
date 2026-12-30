@@ -39,13 +39,16 @@ class VideoLinkTest {
     @Test fun rejectsXProfilesAndLookalikeDomains() {
         listOf("https://x.com/user", "https://x.com.evil.test/user/status/1234567890", "https://twitter.com@evil.test/user/status/1234567890", "https://t.co/whatever").forEach(::reject)
     }
-    @Test fun instagramAliasesDeduplicateAndStripTracking() {
-        val expected = "https://www.instagram.com/p/Chunk8-jurw/"
-        assertEquals(expected, VideoLink.parse("Look https://www.instagram.com/reel/Chunk8-jurw/?igsh=tracking").url)
-        assertEquals(expected, VideoLink.parse("http://m.instagram.com/reels/Chunk8-jurw/").url)
-        assertEquals(expected, VideoLink.parse("https://www.instagram.com/p/Chunk8-jurw/").url)
+    @Test fun instagramAliasesRetainSourceRoutesAndDeduplicateByCode() {
+        val reel = "https://www.instagram.com/reel/Chunk8-jurw/"
+        val post = "https://www.instagram.com/p/Chunk8-jurw/"
+        assertEquals(reel, VideoLink.parse("Look $reel?igsh=tracking").url)
+        assertEquals(reel, VideoLink.parse("http://m.instagram.com/reels/Chunk8-jurw/").url)
+        assertEquals(post, VideoLink.parse(post).url)
+        assertEquals(reel, VideoLink.parse("$reel $post").url)
+        assertEquals(listOf(VideoLink(reel)), parseBatch("$reel\n$post").links)
     }
-    @Test fun rejectsInstagramProfilesStoriesSpoofingAndEncodedPaths() {
+    @Test fun rejectsInstagramProfilesIncompleteStoriesSpoofingAndEncodedPaths() {
         listOf("https://instagram.com/author/", "https://instagram.com/stories/author/1234/",
             "https://instagram.com.evil.test/reel/abc/", "https://evil@instagram.com/p/abc/",
             "https://instagram.com:123/p/abc/", "https://instagram.com/p/abc%2fdef/").forEach(::reject)

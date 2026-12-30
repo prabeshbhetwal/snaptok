@@ -5,9 +5,9 @@ import app.snaptok.core.AvailableQualities
 import app.snaptok.core.DownloadDiagnostics
 import app.snaptok.core.FailurePolicy
 import app.snaptok.core.MediaChoice
+import app.snaptok.core.ShareLinkResolver
 import app.snaptok.core.VideoLink
 import app.snaptok.core.VideoQuality
-import app.snaptok.core.hostMatches
 import app.snaptok.data.DownloadJob
 import app.snaptok.data.FIRST_ITEM_ONLY
 import app.snaptok.data.ItemPlace
@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
@@ -29,7 +30,6 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.net.URI
 
 class CustomArgsRejectedException(message: String) : IOException(message)
 
@@ -67,6 +67,7 @@ internal fun ranWithCookiesPaused(job: DownloadJob, cookieFile: File?, cookiesEn
 
 /** Native extraction stays behind this boundary so the provider can be replaced. */
 interface DownloadEngine {
+    suspend fun <T> withDownloadPermit(block: suspend () -> T): T = block()
     suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo
     /** True when the extractor is old enough that updating it is a likely cure for extraction failures. */
     fun isStale(): Boolean = false
@@ -103,14 +104,7 @@ data class DownloadedVideo(
                 "webp" -> "image/webp"
                 else -> "image/jpeg"
             }
-            audioOnly -> when (file.extension.lowercase()) {
-                "opus", "ogg" -> "audio/ogg"
-                "webm" -> "audio/webm"
-                "mp3" -> "audio/mpeg"
-                "aac" -> "audio/aac"
-                "flac" -> "audio/flac"
-                else -> "audio/mp4"
-            }
+            audioOnly -> AUDIO_MIME_TYPES[file.extension.lowercase()] ?: "audio/mp4"
             else -> when (file.extension.lowercase()) {
                 "mkv" -> "video/x-matroska"
                 "webm" -> "video/webm"
@@ -122,12 +116,11 @@ data class DownloadedVideo(
         get() = when {
             subtitle -> file.extension.lowercase().takeIf { it in setOf("srt", "vtt") } ?: "srt"
             photo -> file.extension.lowercase().ifBlank { "jpg" }
-            audioOnly -> file.extension.lowercase().takeIf { it in KNOWN_AUDIO_EXTENSIONS } ?: "m4a"
+            audioOnly -> file.extension.lowercase().takeIf { it in AUDIO_MIME_TYPES } ?: "m4a"
             else -> file.extension.lowercase().takeIf { it in KNOWN_VIDEO_EXTENSIONS } ?: "mp4"
         }
 
     private companion object {
-        val KNOWN_AUDIO_EXTENSIONS = setOf("m4a", "opus", "ogg", "webm", "mp3", "aac", "flac")
         val KNOWN_VIDEO_EXTENSIONS = setOf("mp4", "mkv", "webm")
     }
 }
@@ -139,13 +132,29 @@ class YtDlpEngine(
     private val maxConcurrency: () -> Int = { 2 },
 ) : DownloadEngine {
     private val extractor = NativeExtractor(context)
+    private val shareLinks = ShareLinkResolver()
+
+    private suspend fun sourceUrl(url: String): String = if (shareLinks.needsNetwork(url)) {
+        withTimeout(45_000L) {
+            runInterruptible(Dispatchers.IO) { shareLinks.resolve(url).sourceUrl }
+        }
+    } else url
     internal val healthRevision get() = extractor.healthRevision
     private val gate = ConcurrencyGate(maxConcurrency)
     // Video format inspection only reads metadata, so it must not queue behind an hour-long download.
     private val inspectMutex = Mutex()
+    private val live = LiveTransfers()
+    /** Live details of the running engine downloads by job id. An entry goes away when its attempt ends. */
+    val transfers: StateFlow<Map<String, TransferDetails>> get() = live.details
 
-    override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo =
-        gate.withDownloadPermit {
+    override suspend fun <T> withDownloadPermit(block: suspend () -> T): T = gate.withDownloadPermit(block)
+
+    override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit): DownloadedVideo {
+        val transfer = live.begin(job.id, progress)
+        return try {
+            val progress = transfer::reportPercent
+            // Keep the original shared URL on the queue receipt. Only extraction follows the redirect.
+            val job = job.copy(url = sourceUrl(job.url))
             val photoDownloader = PhotoDownloader(context)
             val explicitSource = when {
                 XPhotoPost.isExplicit(job.url) -> PhotoSource.X
@@ -153,14 +162,14 @@ class YtDlpEngine(
                 else -> null
             }
             if (explicitSource != null) {
-                return@withDownloadPermit downloadSocialAlbum(photoDownloader, explicitSource, job, directory, progress)
+                return downloadSocialAlbum(photoDownloader, explicitSource, job, directory, progress)
                     ?: throw PhotoPostException("${explicitSource.title} did not return a complete photo post for this link.")
             }
             withTimeout(PHOTO_TIMEOUT_MS) { photoDownloader.downloadIfPhoto(job, directory, progress) }?.let {
-                return@withDownloadPermit it
+                return it
             }
             try {
-                downloadStandard(photoDownloader, job, directory, progress)
+                downloadStandard(photoDownloader, job, directory, transfer)
             } catch (photos: PhotoOnlyPostException) {
                 withTimeout(PHOTO_TIMEOUT_MS) {
                     val embedded = try {
@@ -175,7 +184,7 @@ class YtDlpEngine(
             } catch (error: NativeExtractorException) {
                 currentCoroutineContext().ensureActive()
                 nativeTikTokPhotoAliasId(job, error.message)?.let { id ->
-                    return@withDownloadPermit withTimeout(PHOTO_TIMEOUT_MS) {
+                    return withTimeout(PHOTO_TIMEOUT_MS) {
                         photoDownloader.downloadTikTokVideoAlias(job, directory, id, progress)
                     } ?: throw error
                 }
@@ -187,7 +196,10 @@ class YtDlpEngine(
                     }
                 }
             }
+        } finally {
+            transfer.end()
         }
+    }
 
     private suspend fun downloadSocialAlbum(
         downloader: PhotoDownloader,
@@ -200,7 +212,7 @@ class YtDlpEngine(
     }
 
     private suspend fun loadAlbum(source: PhotoSource, url: String): PhotoPost? = when (source) {
-        PhotoSource.X -> XPhotoPost.load(url)
+        PhotoSource.X -> XPhotoPost.load(url, extractor)
         PhotoSource.INSTAGRAM -> InstagramPhotoPost.load(url)
         PhotoSource.YOUTUBE -> YouTubePhotoPost.load(url)
         PhotoSource.TIKTOK -> error("TikTok albums use the dedicated photo route")
@@ -210,7 +222,7 @@ class YtDlpEngine(
         photoDownloader: PhotoDownloader,
         job: DownloadJob,
         directory: File,
-        progress: (Int) -> Unit,
+        transfer: LiveTransfers.Attempt,
     ): DownloadedVideo =
         withTimeout(60 * 60 * 1000L) {
             val runWithCookie: suspend (File?) -> DownloadedVideo = { cookieFile ->
@@ -226,10 +238,10 @@ class YtDlpEngine(
                     val maxBytes = job.maxSizeMb.toLong() * 1024 * 1024
                     var failure: NativeExtractorException? = null
                     val output = try {
-                        extractor.execute(request, progress)
+                        extractor.execute(request, directory, transfer::report)
                     } catch (error: NativeExtractorException) {
                         // A post with photos always ends in an error, even after all its videos were saved.
-                        if (!savesWholePost(job)) throw error
+                        if (!savesWholePost(job)) throw audioSourceFailure(job, error.message) ?: error
                         failure = error
                         error.stdout
                     }
@@ -243,10 +255,20 @@ class YtDlpEngine(
                         )
                     }
                     failure?.let { throw it }
-                    val file = resolveDownloadedMediaFile(directory, job)
+                    val staged = resolveDownloadedMediaFile(directory, job)
+                    val sound = if (job.audioOnly && staged.isFile) extractor.sound(staged) else null
+                    val file = sound?.file ?: staged
                     val info = File(directory, "${stagedName(directory)}.info.json")
                     val metadata = runCatching { JSONObject(info.readText()) }.getOrNull()
-                    verifyNativeOutput(file, job.audioOnly, maxBytes, metadata, output, job.container)
+                    val subtitleFiles = if (job.downloadSubtitles) {
+                        directory.listFiles().orEmpty()
+                            .filter { it.isFile && it.length() > 0 && it.extension.lowercase() in setOf("srt", "vtt") }
+                            .sortedBy { it.name }
+                            .take(2)
+                    } else {
+                        emptyList()
+                    }
+                    verifyNativeOutput(file, job.audioOnly, maxBytes, metadata, output, job.container, subtitleFiles, sound?.hasCover == true)
                     val title = metadata?.optString("title")?.takeUnless { it == "null" }?.take(160).orEmpty().ifBlank { "Video" }
                     val creator = metadata?.optString("uploader")?.takeUnless { it == "null" }.orEmpty().take(200)
                     val caption = metadata?.optString("description")?.takeUnless { it == "null" }.orEmpty().take(4000)
@@ -255,24 +277,16 @@ class YtDlpEngine(
                         val identity = json.optString("id").takeUnless { it.isBlank() || it == "null" }
                         if (provider != null && identity != null) "$provider:$identity" else ""
                     }.orEmpty()
-                    val subtitles = if (job.downloadSubtitles) {
-                        directory.listFiles().orEmpty()
-                            .filter { it.isFile && it.length() > 0 && it.extension.lowercase() in setOf("srt", "vtt") }
-                            .sortedBy { it.name }
-                            .take(2)
-                            .map { subFile ->
-                                DownloadedVideo(
-                                    file = subFile,
-                                    title = "$title (${subFile.extension.uppercase()})",
-                                    creator = creator,
-                                    caption = caption,
-                                    sourceId = sourceId,
-                                    subtitle = true,
-                                    place = subtitlePlace(ItemPlace(sourceId, sourceId, 1, 1), subFile),
-                                )
-                            }
-                    } else {
-                        emptyList()
+                    val subtitles = subtitleFiles.map { subFile ->
+                        DownloadedVideo(
+                            file = subFile,
+                            title = "$title (${subFile.extension.uppercase()})",
+                            creator = creator,
+                            caption = caption,
+                            sourceId = sourceId,
+                            subtitle = true,
+                            place = subtitlePlace(ItemPlace(sourceId, sourceId, 1, 1), subFile),
+                        )
                     }
                     DownloadedVideo(
                         file = file,
@@ -293,11 +307,12 @@ class YtDlpEngine(
 
     suspend fun inspect(url: String, playlistCap: Int = 50, useCookies: Boolean = false): AvailableQualities =
         inspectMutex.withLock {
+            val source = sourceUrl(url)
             val isPlaylist = VideoLink.isPlaylistUrl(url)
-            val wholePost = InstagramPhotoPost.isSource(url)
+            val wholePost = InstagramPhotoPost.isSource(source)
             val boundedCap = playlistCap.coerceIn(1, 100)
             val runInspect: (File?) -> AvailableQualities = { cookieFile ->
-                PublicNetworkGuard.requirePublicUrl(url)
+                PublicNetworkGuard.requirePublicUrl(source)
                 val request = buildList {
                     add("--dump-single-json")
                     add("--skip-download")
@@ -313,30 +328,13 @@ class YtDlpEngine(
                     if (wholePost) add("--ignore-no-formats-error")
                     addAll(listOf("--socket-timeout", "20", "--retries", "1"))
                     cookieFile?.let { addAll(listOf("--cookies", it.absolutePath)) }
-                    addAll(listOf("--", url))
+                    addAll(listOf("--", source))
                 }
                 val info = JSONObject(extractor.execute(request))
-                val entries = info.optJSONArray("entries")
-                if (isPlaylist && entries != null) {
-                    val choices = (0 until entries.length()).mapNotNull { i ->
-                        val entry = entries.optJSONObject(i) ?: return@mapNotNull null
-                        val entryUrl = resolvePlaylistEntryUrl(url, entry).takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                        MediaChoice(
-                            index = i + 1,
-                            title = entry.optString("title").takeUnless { it.isBlank() || it == "null" } ?: "Item ${i + 1}",
-                            url = entryUrl,
-                        )
-                    }
-                    val playlistTitle = info.optString("title").takeUnless { it.isBlank() || it == "null" } ?: "Playlist"
-                    AvailableQualities(
-                        url = url,
-                        title = playlistTitle,
-                        heights = VideoQuality.defaults.filter { it > 0 },
-                        items = choices,
-                        isPlaylist = true,
-                        capReached = entries.length() >= boundedCap,
-                    )
+                if (isPlaylist) {
+                    playlistChoices(info, url, boundedCap)
                 } else {
+                    val entries = info.optJSONArray("entries")
                     val posts = (0 until (entries?.length() ?: 0)).mapNotNull { entries?.optJSONObject(it) }
                     val video = posts.firstOrNull { (it.optJSONArray("formats")?.length() ?: 0) > 0 } ?: posts.firstOrNull() ?: info
                     val formats = video.optJSONArray("formats")
@@ -369,12 +367,13 @@ class YtDlpEngine(
                         heights = VideoQuality.heights(available),
                         items = choices,
                         isPlaylist = false,
+                        preview = postPreview(source, video),
                     )
                 }
             }
 
             withTimeout(90_000L) {
-                withCookies(url, useCookies, cookieVault, context.cacheDir, cookiesEnabled) { cookieFile ->
+                withCookies(source, useCookies, cookieVault, context.cacheDir, cookiesEnabled) { cookieFile ->
                     runInterruptible(Dispatchers.IO) { runInspect(cookieFile) }
                 }
             }
@@ -395,7 +394,7 @@ class YtDlpEngine(
     internal data class Health(val version: String, val ageDays: Long?, val caRootCount: Int)
 
     internal fun health(): Health {
-        val version = extractor.version()
+        val version = extractor.versionForHealth()
         return Health(
             versionLabel(version),
             DownloadDiagnostics.ageDays(version, java.time.LocalDate.now()),
@@ -475,20 +474,6 @@ internal fun wholePostChoices(entries: JSONArray, url: String): List<MediaChoice
     return if (entries.length() > 1) listOf(whole) + videos else listOf(whole)
 }
 
-private fun resolvePlaylistEntryUrl(parentUrl: String, entry: JSONObject): String {
-    val direct = entry.optString("webpage_url").takeUnless { it.isBlank() || it == "null" }
-        ?: entry.optString("url").takeUnless { it.isBlank() || it == "null" }
-    if (direct != null && direct.startsWith("https://", ignoreCase = true)) {
-        runCatching { VideoLink.parse(direct, allowAnyHttps = true, allowPlaylists = false).url }.getOrNull()?.let { return it }
-    }
-    val id = entry.optString("id").takeUnless { it.isBlank() || it == "null" } ?: direct.orEmpty()
-    val parentHost = runCatching { URI(parentUrl).host?.lowercase() }.getOrNull().orEmpty()
-    if (id.matches(Regex("[A-Za-z0-9_-]{11}")) && hostMatches(parentHost, "youtube.com")) {
-        return "https://www.youtube.com/watch?v=$id"
-    }
-    return ""
-}
-
 internal fun resolveDownloadedMediaFile(directory: File, job: DownloadJob): File {
     val name = stagedName(directory)
     val preferred = when {
@@ -525,11 +510,10 @@ internal fun nativeDownloadOptions(job: DownloadJob, directory: File, cookieFile
     addAll(listOf("--no-mtime", "--newline", "--abort-on-unavailable-fragments", "--downloader", "native", "--max-filesize", "${job.maxSizeMb}M"))
     addAll(listOf("--write-info-json", "--no-write-playlist-metafiles"))
     if (job.audioOnly) {
-        if (job.audioFormat == "original") {
-            addAll(listOf("-f", "bestaudio/best"))
-        } else {
-            addAll(listOf("-f", "bestaudio/best", "--extract-audio", "--audio-format", "m4a"))
-        }
+        // A post that is known to be silent is refused before it is downloaded.
+        addAll(listOf("-f", "bestaudio/best[acodec!=?none]"))
+        // yt-dlp turns a codec that it does not know into MP3, so soundOf copies original audio out of a video instead.
+        if (job.audioFormat != "original") addAll(listOf("--extract-audio", "--audio-format", "m4a"))
     } else {
         val (merged, remuxed) = when (job.container) {
             // VP9 and Opus belong in WebM. Android documents no MP4 support for VP9.

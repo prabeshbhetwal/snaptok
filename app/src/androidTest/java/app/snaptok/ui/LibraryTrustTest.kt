@@ -1,10 +1,16 @@
 package app.snaptok.ui
 
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Bundle
 import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.view.WindowCompat
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
+import androidx.core.view.allViews
+import androidx.media3.ui.PlayerView
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
@@ -28,6 +34,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
 import java.util.UUID
+import kotlin.math.roundToLong
 
 class LibraryTrustTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -174,6 +181,7 @@ class LibraryTrustTest {
             launch { putExtra(EXTRA_DOWNLOAD_DETAILS_ID, id) }
             assertShown(By.text("Download details"))
             assertShown(By.text("Saved · 2 videos"))
+            assertShown(By.text("Share album"))
             find(By.desc("Open album $title")).click()
             assertShown(By.desc("Play video 1 of 2"))
             find(By.text("Next")).click()
@@ -187,6 +195,73 @@ class LibraryTrustTest {
         } finally {
             deleteRow(id)
             files.forEach { it.delete() }
+        }
+    }
+
+    @Test fun trimHandlesExposeExactAccessibleTimesAndCanBeAdjusted(): Unit = runBlocking {
+        val id = UUID.randomUUID().toString()
+        val title = "Trim fixture"
+        val file = File(context.cacheDir, "trim-$id.mp4")
+        val setProgress = AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id
+        fun findHandle(label: String, node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (node == null || node.contentDescription?.toString() == label) return node
+            return (0 until node.childCount).firstNotNullOfOrNull { findHandle(label, node.getChild(it)) }
+        }
+        fun handle(label: String): AccessibilityNodeInfo {
+            assertShown(By.desc(label))
+            return requireNotNull(findHandle(label, instrumentation.uiAutomation.rootInActiveWindow))
+        }
+        suspend fun assertTime(label: String, expected: String) {
+            val deadline = SystemClock.elapsedRealtime() + 10_000
+            while (true) {
+                val actual = AccessibilityNodeInfoCompat.wrap(handle(label)).stateDescription?.toString()
+                if (actual == expected) return
+                if (SystemClock.elapsedRealtime() >= deadline) fail("$label expected $expected, reported $actual")
+                delay(50)
+            }
+        }
+        fun adjust(label: String, fraction: Float) {
+            val node = handle(label)
+            assertTrue(node.actionList.any { it.id == setProgress })
+            assertTrue(node.performAction(setProgress, Bundle().apply {
+                putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, fraction)
+            }))
+        }
+
+        try {
+            instrumentation.context.assets.open("sample.mp4").use { input -> file.outputStream().use { input.copyTo(it) } }
+            val duration = readSavedMedia(context, Uri.fromFile(file)).durationMs
+            assertTrue("Expected a one-second fixture, found $duration ms", duration in 950L..1100L)
+            val quarter = formatTrimTime((duration * 0.25).roundToLong())
+            val threeQuarters = formatTrimTime((duration * 0.75).roundToLong())
+            container.dao.insert(DownloadJob(id, "https://www.tiktok.com/@trusttest/video/999999999999999976",
+                title = title, status = JobStatus.SAVED, requestKey = "trust-$id", mediaUri = Uri.fromFile(file).toString()))
+            launch { putExtra(EXTRA_DOWNLOAD_DETAILS_ID, id) }
+            find(By.desc("Video actions · $title")).click()
+            find(By.text("Trim / export audio")).click()
+            assertTime("Trim start", "0:00")
+            adjust("Trim start", 0.25f)
+            assertTime("Trim start", quarter)
+            adjust("Trim end", 0.75f)
+            assertTime("Trim end", threeQuarters)
+            assertTime("Trim start", quarter)
+        } finally {
+            deleteRow(id)
+            file.delete()
+        }
+    }
+
+    @Test fun failedExportDescribesUnflaggedOutputAsPartial(): Unit = runBlocking {
+        val id = UUID.randomUUID().toString()
+        try {
+            container.dao.insert(DownloadJob(id, "https://www.tiktok.com/@trusttest/video/999999999999999975",
+                title = "Export fixture", status = JobStatus.FAILED, requestKey = "export:$id",
+                mediaUri = "content://snaptok.fixture/$id", audioOnly = true))
+            launch { putExtra(EXTRA_DOWNLOAD_DETAILS_ID, id) }
+            assertShown(By.text("1 partial file"))
+            assertShown(By.text("Delete partial files…"))
+        } finally {
+            deleteRow(id)
         }
     }
 
@@ -388,28 +463,45 @@ class LibraryTrustTest {
                 })))
             container.dao.insert(DownloadJob(incomplete, "https://www.tiktok.com/@trusttest/photo/999999999999999982",
                 status = JobStatus.FAILED, charging = true, requestKey = "trust-$incomplete",
-                createdAt = soon, outputsJson = outputs(files.drop(2), unfinished = true),
+                createdAt = soon - 1, outputsJson = outputs(files.drop(2), unfinished = true),
                 error = "The download failed and some published files could not be removed. Restore folder access, then choose Delete partial files."))
             launch { putExtra("showLibrary", true) }
             assertShown(By.text("Kept grid fixture"))
-            device.swipe(550, 1450, 550, 900, 80)
-            device.waitForIdle()
-
-            find(By.text("Delete partial files…")).click()
+            // A clipped button is already in the accessibility tree. Bring its whole touch
+            // target into the grid before tapping, including on shorter displays.
+            fun action(label: String, down: Boolean = true): UiObject2 {
+                val minimum = 36 * context.resources.displayMetrics.density
+                repeat(8) {
+                    device.waitForIdle()
+                    val button = generateSequence(device.findObject(By.text(label))) { it.parent }
+                        .firstOrNull { it.isClickable }
+                    if (button != null && button.visibleBounds.height() >= minimum) {
+                        assertTrue(button.isEnabled)
+                        return button
+                    }
+                    val x = device.displayWidth / 2
+                    val y = device.displayHeight / 2
+                    device.swipe(x, y, x, y + (if (down) -1 else 1) * y / 3, 60)
+                }
+                error("Could not bring $label into view")
+            }
+            action("Delete partial files…").click()
             assertShown(By.text("Delete partial files?"))
             find(By.text("Cancel")).click()
             assertTrue(device.wait(Until.gone(By.text("Delete partial files?")), 10_000))
+            action("Retry", down = false)
             assertEquals("Only the item with good files leads with Retry", 1, device.findObjects(By.text("Retry")).size)
 
             // An entry with no files offers the action its error needs, as it does in the list.
             container.dao.outputs(incomplete, "[]")
             container.dao.failed(incomplete, JobStatus.FAILED, "Folder access was revoked. Choose the folder again in Settings, then retry.")
-            find(By.text("Change folder")).click()
+            assertShown(By.text("Change folder"))
+            action("Change folder").click()
             assertShown(By.text("Change save location"))
             find(By.text("Cancel")).click()
             assertTrue(device.wait(Until.gone(By.text("Change save location")), 10_000))
 
-            find(By.text("Retry")).click()
+            action("Retry", down = false).click()
             withTimeout(10_000) { while (container.dao.get(kept)!!.status != JobStatus.QUEUED) delay(50) }
             assertEquals(JobStatus.FAILED, container.dao.get(incomplete)!!.status)
             assertTrue(files.all { it.isFile })
@@ -430,6 +522,7 @@ class LibraryTrustTest {
         val prompt = By.text("Delete saved file?")
         fun openPrompt() {
             find(By.desc("Photo album actions · Single fixture")).click()
+            assertShown(By.text("Share saved file"))
             find(By.text("Delete file…")).click()
             assertShown(prompt)
         }
@@ -561,7 +654,7 @@ class LibraryTrustTest {
                 container.preferences.update { it.copy(theme = theme) }
                 launch { putExtra(EXTRA_PLAY_DOWNLOAD_ID, id) }
                 assertShown(By.text("Now playing"))
-                awaitDarkBarIcons(false, "$theme theme, player open")
+                awaitDarkBarIcons(false, "$theme theme, player open", playerOpen = true)
                 if (systemBack) device.pressBack() else find(By.text("Done")).click()
                 assertTrue(device.wait(Until.gone(By.text("Now playing")), 10_000))
                 assertShown(By.pkg(context.packageName))
@@ -574,12 +667,75 @@ class LibraryTrustTest {
         }
     }
 
-    private suspend fun awaitDarkBarIcons(expected: Boolean, state: String) {
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun videoOnlyEntersPictureInPictureFromItsExplicitControl(): Unit = runBlocking {
+        val id = UUID.randomUUID().toString()
+        val file = File(context.cacheDir, "pip-$id.mp4")
+        var activity: PlayerActivity? = null
+        fun <T> onMain(read: () -> T): T {
+            var value: Result<T>? = null
+            instrumentation.runOnMainSync { value = runCatching(read) }
+            return checkNotNull(value).getOrThrow()
+        }
+        fun resumedPlayer() = onMain {
+            ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                .filterIsInstance<PlayerActivity>().single()
+        }
+        fun playbackView(player: PlayerActivity) = player.window.decorView.allViews.filterIsInstance<PlayerView>().single()
+
+        try {
+            instrumentation.context.assets.open("sample-av.mp4").use { input -> file.outputStream().use { input.copyTo(it) } }
+            container.dao.insert(DownloadJob(id, "https://www.tiktok.com/@trusttest/video/999999999999999995",
+                title = "PiP fixture", status = JobStatus.SAVED, requestKey = "trust-$id",
+                mediaUri = Uri.fromFile(file).toString()))
+            launch { putExtra(EXTRA_PLAY_DOWNLOAD_ID, id) }
+            assertShown(By.desc("Video controls"))
+            assertShown(By.desc("Playback speed and audio tracks"))
+            assertFalse(device.hasObject(By.desc("Playback speed")))
+            val backgrounded = resumedPlayer().also { activity = it }
+            device.pressHome()
+            withTimeout(10_000) {
+                while (onMain { playbackView(backgrounded).player?.playWhenReady != false }) delay(50)
+            }
+            assertFalse(onMain { backgrounded.isInPictureInPictureMode })
+
+            launch { putExtra(EXTRA_PLAY_DOWNLOAD_ID, id) }
+            find(By.desc("Video controls")).click()
+            val playing = resumedPlayer().also { activity = it }
+            fun volume(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+                if (node == null || node.contentDescription?.toString() == "Video volume") return node
+                return (0 until node.childCount).firstNotNullOfOrNull { volume(node.getChild(it)) }
+            }
+            assertShown(By.desc("Video volume"))
+            val slider = requireNotNull(volume(instrumentation.uiAutomation.rootInActiveWindow))
+            assertTrue(slider.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id,
+                Bundle().apply { putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, 0.4f) }))
+            withTimeout(10_000) {
+                while (onMain { playbackView(playing).player?.volume != 0.4f }) delay(50)
+            }
+            val pip = By.text("Picture-in-picture")
+            if (context.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+                withTimeout(10_000) { while (disabled(pip)) delay(50) }
+                find(pip).click()
+                withTimeout(10_000) { while (onMain { !playing.isInPictureInPictureMode }) delay(50) }
+                assertFalse(onMain { playbackView(playing).useController })
+                assertFalse(device.hasObject(By.text("Now playing")))
+            } else {
+                assertFalse(device.hasObject(pip))
+            }
+        } finally {
+            onMain { activity?.finish() }
+            deleteRow(id)
+            file.delete()
+        }
+    }
+
+    private suspend fun awaitDarkBarIcons(expected: Boolean, state: String, playerOpen: Boolean = false) {
         fun current(): Pair<Boolean, Boolean>? {
             var bars: Pair<Boolean, Boolean>? = null
             instrumentation.runOnMainSync {
                 ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
-                    .filterIsInstance<MainActivity>().firstOrNull()?.window?.let { window ->
+                    .firstOrNull { if (playerOpen) it is PlayerActivity else it is MainActivity }?.window?.let { window ->
                         val controller = WindowCompat.getInsetsController(window, window.decorView)
                         bars = controller.isAppearanceLightStatusBars to controller.isAppearanceLightNavigationBars
                     }

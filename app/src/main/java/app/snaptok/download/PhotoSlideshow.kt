@@ -2,6 +2,8 @@ package app.snaptok.download
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import androidx.exifinterface.media.ExifInterface
+import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import androidx.media3.common.MediaItem
@@ -13,6 +15,7 @@ import kotlinx.coroutines.*
 import java.io.File
 import java.io.IOException
 import java.util.UUID
+import kotlin.math.roundToInt
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -24,9 +27,9 @@ object PhotoSlideshow {
         BitmapFactory.decodeFile(images.first().absolutePath, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IOException("Could not read the first slideshow image.")
         if (music != null) verifySourceSoundtrack(music)
-        val scale = minOf(1.0, (if (quality == 0) 1080 else quality).toDouble() / maxOf(bounds.outWidth, bounds.outHeight))
-        val width = maxOf(2, (bounds.outWidth * scale).toInt() / 2 * 2)
-        val height = maxOf(2, (bounds.outHeight * scale).toInt() / 2 * 2)
+        // Media3 decodes images upright, so the frame follows the displayed, not the stored, orientation.
+        val (shown, tall) = displaySize(bounds.outWidth, bounds.outHeight, orientation(images.first()))
+        val (width, height) = frameSize(shown, tall, quality, ::encoderSupports)
         val frames = images.map { file ->
             EditedMediaItem.Builder(MediaItem.Builder().setUri(android.net.Uri.fromFile(file)).setImageDurationMs(seconds * 1000L).build())
                 .setDurationUs(seconds * 1_000_000L).setFrameRate(24)
@@ -80,6 +83,49 @@ object PhotoSlideshow {
         } finally {
             ticker?.let(handler::removeCallbacks)
             if (!currentCoroutineContext().isActive) transformer?.cancel()
+        }
+    }
+
+    /**
+     * Quality names the short edge, as video qualities do. The long edge stays within 16:9 of it, so a panorama
+     * or a very tall image cannot ask the encoder for an extreme frame. A size the encoder rejects steps down.
+     */
+    internal fun frameSize(width: Int, height: Int, quality: Int, supported: (Int, Int) -> Boolean): Pair<Int, Int> {
+        val target = if (quality <= 0) 1080 else quality
+        val longest = (target * 16 + 8) / 9
+        var scale = minOf(1.0, target.toDouble() / minOf(width, height), longest.toDouble() / maxOf(width, height))
+        fun even(value: Double) = maxOf(2, value.roundToInt() / 2 * 2)
+        val first = even(width * scale) to even(height * scale)
+        repeat(6) {
+            val size = even(width * scale) to even(height * scale)
+            if (supported(size.first, size.second)) return size
+            scale *= 0.75
+        }
+        // Nothing reported support. Let the encoder's own fallback choose.
+        return first
+    }
+
+    internal fun displaySize(width: Int, height: Int, orientation: Int): Pair<Int, Int> = when (orientation) {
+        ExifInterface.ORIENTATION_TRANSPOSE, ExifInterface.ORIENTATION_ROTATE_90,
+        ExifInterface.ORIENTATION_TRANSVERSE, ExifInterface.ORIENTATION_ROTATE_270 -> height to width
+        else -> width to height
+    }
+
+    private fun orientation(file: File): Int = try {
+        ExifInterface(file).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    } catch (_: IOException) { ExifInterface.ORIENTATION_NORMAL
+    } catch (_: RuntimeException) { ExifInterface.ORIENTATION_NORMAL }
+
+    private val encoders by lazy {
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
+            info.isEncoder && info.supportedTypes.any { it.equals(MimeTypes.VIDEO_H264, ignoreCase = true) }
+        }
+    }
+
+    private fun encoderSupports(width: Int, height: Int): Boolean {
+        // No listed encoder, as in a test runtime. Media3 then reports what it can do.
+        return encoders.isEmpty() || encoders.any {
+            it.getCapabilitiesForType(MimeTypes.VIDEO_H264).videoCapabilities?.isSizeSupported(width, height) == true
         }
     }
 

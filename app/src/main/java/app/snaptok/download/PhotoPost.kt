@@ -7,9 +7,7 @@ import app.snaptok.data.DownloadJob
 import app.snaptok.data.ItemPlace
 import app.snaptok.security.PublicNetworkGuard
 import kotlinx.coroutines.*
-import org.json.JSONArray
 import org.json.JSONException
-import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
@@ -18,113 +16,6 @@ import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
-
-open class PhotoPostException(message: String, cause: Throwable? = null) : IOException(message, cause)
-internal class PhotoHttpException(val status: Int, private val source: String = "TikTok", val soundtrack: Boolean = false) :
-    IOException("HTTP Error $status: $source could not deliver the requested resource.") {
-    val blocked get() = status == 401 || status == 403 || status == 429 || status == 451
-    fun forSoundtrack() = PhotoHttpException(status, source, soundtrack = true)
-}
-internal const val RETRY_WITHOUT_MUSIC_GUIDANCE = "Open Download details and choose Retry without music."
-internal const val PHOTO_BROWSER_USER_AGENT =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
-
-internal class PhotoSoundtrackException(description: String, val retryable: Boolean = false, cause: Throwable? = null) :
-    PhotoPostException("$description $RETRY_WITHOUT_MUSIC_GUIDANCE", cause)
-
-internal class PhotoSoundtrackTimeoutException(cause: SocketTimeoutException) :
-    SocketTimeoutException("The slideshow soundtrack download timed out.") {
-    init { initCause(cause) }
-}
-
-/** [itemIds] holds the source id of each image, if the source gives its images ids of their own. */
-data class PhotoPost(val id: String, val title: String, val creator: String, val caption: String, val images: List<List<String>>,
-    val soundtrackUrls: List<String> = emptyList(), val itemIds: List<String> = emptyList())
-
-private class PhotoPostNotIdentified(message: String) : PhotoPostException(message)
-private class IncompletePhotoAlbum(val imageCount: Int, index: Int) :
-    PhotoPostException("Image $index is unavailable. The album was not saved.")
-
-internal enum class PhotoSource(val title: String, val referer: String) {
-    TIKTOK("TikTok", "https://www.tiktok.com/"),
-    X("X", "https://x.com/"),
-    INSTAGRAM("Instagram", "https://www.instagram.com/"),
-    YOUTUBE("YouTube", "https://www.youtube.com/");
-
-    fun acceptsMedia(value: String): Boolean = when (this) {
-        TIKTOK -> PhotoMetadata.mediaURL(value)
-        X -> XPhotoPost.mediaUrl(value)
-        INSTAGRAM -> isInstagramPhotoMedia(value)
-        YOUTUBE -> YouTubePhotoPost.mediaUrl(value)
-    }
-}
-
-internal fun isInstagramPhotoMedia(value: String): Boolean = runCatching {
-    val uri = URI(value)
-    val host = uri.host?.lowercase().orEmpty()
-    uri.scheme == "https" && uri.port == -1 && uri.rawUserInfo == null && uri.rawFragment == null &&
-        uri.rawPath.startsWith("/v/") && (host.endsWith(".cdninstagram.com") ||
-            Regex("instagram\\.[a-z0-9-]+(?:\\.fna)?\\.fbcdn\\.net").matches(host))
-}.getOrDefault(false)
-
-object PhotoMetadata {
-    private val script = Regex("<script[^>]+id=[\"']__UNIVERSAL_DATA_FOR_REHYDRATION__[\"'][^>]*>(.*?)</script>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-    fun parse(html: String, expectedId: String): PhotoPost {
-        val raw = script.find(html)?.groupValues?.get(1) ?: throw PhotoPostNotIdentified("TikTok did not return this photo post. It may be unavailable or temporarily restricted. Try again later.")
-        val detail = JSONObject(raw).optJSONObject("__DEFAULT_SCOPE__")?.optJSONObject("webapp.video-detail")
-        if (detail != null && detail.has("statusCode") && detail.optInt("statusCode", -1) != 0) {
-            throw PhotoPostException("TikTok marked this post unavailable. Open the original link to check access.")
-        }
-        val item = detail?.optJSONObject("itemInfo")?.optJSONObject("itemStruct")
-            ?: throw PhotoPostNotIdentified("TikTok did not return this photo post. Open the original link to check availability.")
-        if (item.optString("id") != expectedId) throw PhotoPostNotIdentified("The source returned a different post. Nothing was saved.")
-        if (item.optBoolean("privateItem") || (item.optBoolean("isContentClassified") && item.optJSONObject("video") == null)) {
-            throw PhotoPostException("TikTok restricted access to this post. Open the original link to check access.")
-        }
-        val images = item.optJSONObject("imagePost")?.optJSONArray("images") ?: throw PhotoPostNotIdentified("The post did not contain downloadable images.")
-        val urls = orderedImages(images) { it?.optJSONObject("imageURL")?.optJSONArray("urlList") }
-        val caption = item.optString("desc").take(4000)
-        return PhotoPost(expectedId, caption.take(100).ifBlank { "TikTok photos" }, item.optJSONObject("author")?.optString("uniqueId").orEmpty(), caption,
-            urls, mediaCandidates(item.optJSONObject("music")?.opt("playUrl")))
-    }
-    fun parseEmbed(html: String, expectedId: String): PhotoPost {
-        val script = Regex("<script[^>]+id=[\"']__FRONTITY_CONNECT_STATE__[\"'][^>]*>(.*?)</script>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-        val raw = script.find(html)?.groupValues?.get(1) ?: throw PhotoPostException("TikTok did not return this photo post. Open the original link and try again later.")
-        val data = JSONObject(raw).optJSONObject("source")?.optJSONObject("data")?.optJSONObject("/embed/v2/$expectedId")?.optJSONObject("videoData")
-            ?: throw PhotoPostException("The photo post is not publicly available right now.")
-        val item = data.optJSONObject("itemInfos")
-        if (item?.optString("id") != expectedId) throw PhotoPostException("The source returned a different post. Nothing was saved.")
-        val images = data.optJSONObject("imagePostInfo")?.optJSONArray("displayImages") ?: throw PhotoPostException("No public images were returned.")
-        val urls = orderedImages(images) { it?.optJSONArray("urlList") }
-        val sound = data.optJSONObject("musicInfos")?.opt("playUrl")
-        val caption = item.optString("text").take(4000)
-        return PhotoPost(expectedId, caption.take(100).ifBlank { "TikTok photos" }, data.optJSONObject("authorInfos")?.optString("uniqueId").orEmpty(), caption, urls, mediaCandidates(sound))
-    }
-
-    private fun orderedImages(images: JSONArray, variants: (JSONObject?) -> JSONArray?): List<List<String>> {
-        if (images.length() !in 1..50) throw PhotoPostException("Photo posts must contain between 1 and 50 images.")
-        return (0 until images.length()).map { index ->
-            mediaCandidates(variants(images.optJSONObject(index))).ifEmpty { throw IncompletePhotoAlbum(images.length(), index + 1) }
-        }
-    }
-
-    private fun mediaCandidates(value: Any?): List<String> {
-        val candidates = when (value) {
-            is String -> sequenceOf(value)
-            is JSONArray -> (0 until value.length()).asSequence().mapNotNull { value.opt(it) as? String }
-            else -> emptySequence()
-        }
-        return candidates.filter(::mediaURL).distinct().take(4).toList()
-    }
-    fun mediaURL(value: String): Boolean = runCatching {
-        val uri = URI(value); val host = uri.host?.lowercase().orEmpty()
-        uri.scheme == "https" && uri.userInfo == null && uri.port == -1 &&
-            listOf(
-                "tiktokcdn.com", "tiktokcdn-us.com", "tiktokcdn-eu.com", "tiktokv.com", "tiktokw.us",
-                "ttwstatic.com", "byteoversea.com", "bytefcdn-oversea.com", "ibytedtos.com", "byteimg.com", "musical.ly",
-            ).any { host == it || host.endsWith(".$it") }
-    }.getOrDefault(false)
-}
 
 /** Public post metadata only. No account, cookies, third-party API or profile scraping. */
 class PhotoDownloader internal constructor(
@@ -151,37 +42,56 @@ class PhotoDownloader internal constructor(
         val (kind, id) = tiktokPostPath.matchEntire(canonical.rawPath)?.destructured ?: return null
         if (nativeId == null && kind != "photo" || nativeId != null && id != nativeId) return null
         if (job.audioOnly) throw PhotoPostException("This is a photo post. Turn off Audio only and choose Images or Slideshow.")
-        val page = "https://www.tiktok.com" + canonical.rawPath.replace("/photo/", "/video/")
+        // The canonical photo page first, then the video alias TikTok also serves, then the public embed.
+        val video = "https://www.tiktok.com" + canonical.rawPath.replace("/photo/", "/video/")
+        val pages = if (kind == "photo") listOf("https://www.tiktok.com" + canonical.rawPath, video) else listOf(video)
+        val embed = "https://www.tiktok.com/embed/v2/$id"
         val post = photoIo {
-            val html = readPage(page)
-            val embed = "https://www.tiktok.com/embed/v2/$id"
-            val primary = try {
-                PhotoMetadata.parse(html, id)
-            } catch (incomplete: IncompletePhotoAlbum) {
-                return@photoIo PhotoMetadata.parseEmbed(readPage(embed), id).also {
-                    if (it.images.size != incomplete.imageCount) throw incomplete
-                }
-            } catch (missing: PhotoPostNotIdentified) {
-                return@photoIo if (kind == "photo") PhotoMetadata.parseEmbed(readPage(embed), id) else null
-            } catch (_: JSONException) {
-                return@photoIo if (kind == "photo") PhotoMetadata.parseEmbed(readPage(embed), id) else null
-            }
+            val (primary, from) = readTikTokPost(pages, embed, id, allowEmbed = kind == "photo") ?: return@photoIo null
             if (job.photoMode == "images" || !job.slideMusic || primary.soundtrackUrls.isNotEmpty()) return@photoIo primary
-            // Some public pages expose the soundtrack only in the embed. Keep the original ordered photos.
-            val alternate = try {
-                PhotoMetadata.parseEmbed(readPage(embed), id)
-            } catch (error: PhotoHttpException) {
-                throw error.forSoundtrack()
-            } catch (error: SocketTimeoutException) {
-                throw PhotoSoundtrackTimeoutException(error)
-            } catch (_: PhotoPostException) {
-                null
-            } catch (_: JSONException) {
-                null
+            // Some public layouts expose the soundtrack only elsewhere. Keep the original ordered photos.
+            // Earlier pages were already read while looking for the first complete album.
+            for (address in (pages + embed).dropWhile { it != from }.drop(1)) {
+                val alternate = try {
+                    if (address == embed) PhotoMetadata.parseEmbed(readPage(address), id) else PhotoMetadata.parse(readPage(address), id)
+                } catch (error: PhotoHttpException) {
+                    throw error.forSoundtrack()
+                } catch (error: SocketTimeoutException) {
+                    throw PhotoSoundtrackTimeoutException(error)
+                } catch (_: PhotoPostException) {
+                    continue
+                } catch (_: JSONException) {
+                    continue
+                }
+                if (alternate.images.size == primary.images.size && alternate.soundtrackUrls.isNotEmpty()) {
+                    return@photoIo primary.copy(soundtrackUrls = alternate.soundtrackUrls)
+                }
             }
-            if (alternate?.images?.size == primary.images.size) primary.copy(soundtrackUrls = alternate.soundtrackUrls) else primary
+            primary
         } ?: return null
         return downloadAlbum(job, post, directory, PhotoSource.TIKTOK, progress)
+    }
+
+    /** The first complete album of the exact post, and the address it came from. A partial album is never replaced by a different count. */
+    private fun readTikTokPost(pages: List<String>, embed: String, id: String, allowEmbed: Boolean): Pair<PhotoPost, String>? {
+        var incomplete: IncompletePhotoAlbum? = null
+        for (page in pages) {
+            val post = try {
+                PhotoMetadata.parse(readPage(page), id)
+            } catch (error: IncompletePhotoAlbum) {
+                if (incomplete == null) incomplete = error
+                continue
+            } catch (_: PhotoPostNotIdentified) {
+                continue
+            } catch (_: JSONException) {
+                continue
+            }
+            if (incomplete == null || post.images.size == incomplete.imageCount) return post to page
+        }
+        if (incomplete == null && !allowEmbed) return null
+        val post = PhotoMetadata.parseEmbed(readPage(embed), id)
+        if (incomplete != null && post.images.size != incomplete.imageCount) throw incomplete
+        return post to embed
     }
 
     private fun readPage(address: String): String {
@@ -194,10 +104,11 @@ class PhotoDownloader internal constructor(
     internal suspend fun downloadAlbum(job: DownloadJob, post: PhotoPost, directory: File, source: PhotoSource, progress: (Int) -> Unit): DownloadedVideo {
         if (job.audioOnly) throw PhotoPostException("This is a photo post. Turn off Audio only and choose Images or Slideshow.")
         if (post.images.size !in 1..50 || post.images.any { it.isEmpty() }) {
-            throw PhotoPostException("The source did not provide a complete photo album.")
+            throw PhotoPostException("${source.title} did not provide every photo in this post, so nothing was saved. Open the original post to check it, then try again later.")
         }
         val soundtrack = if (job.photoMode != "images" && job.slideMusic) {
-            post.soundtrackUrls.ifEmpty { throw PhotoSoundtrackException("This post has no accessible music.") }
+            // Music the source does not offer is never replaced or dropped silently. The person chooses a silent slideshow.
+            post.soundtrackUrls.ifEmpty { throw PhotoSoundtrackException(missingSoundtrack(source)) }
         } else null
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Could not create photo download folder.")
         val maximum = job.maxSizeMb.toLong() * 1024 * 1024
@@ -364,6 +275,8 @@ class PhotoDownloader internal constructor(
             else {
                 c.disconnect()
                 if (code in setOf(401, 403, 408, 429, 451, 500, 502, 503, 504)) throw PhotoHttpException(code, source.title)
+                // One public layout may be gone while another address for the same post still answers.
+                if (page && code in setOf(404, 410)) throw PhotoPostNotIdentified("TikTok did not return this photo post. It may have been removed or made private. Open the original link to check it.")
                 throw PhotoPostException("${source.title} could not deliver this post right now. Try again later.")
             }
         }
@@ -378,36 +291,7 @@ class PhotoDownloader internal constructor(
 
 private const val PHOTO_SIZE_LIMIT = "The photo post exceeds the chosen size limit."
 
-internal fun readPhotoPage(connection: HttpURLConnection, limit: Int, source: String): String {
-    val expected = connection.contentLengthLong
-    if (expected > limit) throw PhotoPostException("The $source post response was too large.")
-    return connection.inputStream.use { input ->
-        val body = java.io.ByteArrayOutputStream()
-        val buffer = ByteArray(8192)
-        while (true) {
-            if (Thread.currentThread().isInterrupted) throw InterruptedException()
-            val count = input.read(buffer, 0, minOf(buffer.size, limit - body.size() + 1))
-            if (count < 0) break
-            if (body.size() + count > limit) throw PhotoPostException("The $source post response was too large.")
-            body.write(buffer, 0, count)
-        }
-        if (expected >= 0 && expected != body.size().toLong()) throw IOException("Incomplete $source post response.")
-        body.toString(Charsets.UTF_8.name())
-    }
-}
-
-internal suspend fun <T> photoIo(block: () -> T): T = try {
-    runInterruptible(Dispatchers.IO, block)
-} catch (error: IOException) {
-    currentCoroutineContext().ensureActive()
-    throw error
-}
-
-internal suspend fun resolvePhotoShortLink(resolve: () -> String): String? = try {
-    runInterruptible(Dispatchers.IO, resolve)
-} catch (error: IOException) {
-    currentCoroutineContext().ensureActive()
-    if (error is PhotoHttpException && error.blocked) throw error
-    if (error is InterruptedIOException && error !is SocketTimeoutException) throw error
-    null
+internal fun missingSoundtrack(source: PhotoSource) = when (source) {
+    PhotoSource.TIKTOK -> "TikTok did not make this post's music publicly available, so the photos were not saved as a slideshow with music."
+    else -> "${source.title} photo posts have no music to add, so the photos were not saved as a slideshow with music."
 }

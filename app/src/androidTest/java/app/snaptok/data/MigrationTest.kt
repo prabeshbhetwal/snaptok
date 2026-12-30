@@ -28,6 +28,28 @@ class MigrationTest {
         }
     }
 
+    @Test fun upgradeAddsSortMetadataWithoutChangingReceiptsOrQueuedOptions() {
+        helper.createDatabase("migration-test-v6", 5).use {
+            it.execSQL("""INSERT INTO downloads(id,url,createdAt,title,status,progress,attempts,mediaUri,requestKey,outputsJson,container)
+                VALUES ('one','https://example.org/media',42,'Original','Saved',100,1,'content://media/5','stable','[{"uri":"content://media/5"}]','mkv'),
+                       ('two','https://example.org/next',43,'Next','Queued',0,0,NULL,'queued','[]','auto')""")
+        }
+        helper.runMigrationsAndValidate("migration-test-v6", 6, true, MIGRATION_5_6).use { db ->
+            db.query("SELECT requestKey,outputsJson,container,diagnostic FROM downloads ORDER BY createdAt").use {
+                assertTrue(it.moveToFirst())
+                assertEquals("stable", it.getString(0))
+                assertEquals("""[{"uri":"content://media/5"}]""", it.getString(1))
+                assertEquals("mkv", it.getString(2))
+                assertTrue(it.isNull(3))
+                assertTrue(it.moveToNext())
+                assertEquals("queued", it.getString(0))
+                assertEquals("auto", it.getString(2))
+                assertFalse(it.moveToNext())
+            }
+            db.query("SELECT * FROM media_stats").use { assertFalse(it.moveToFirst()) }
+        }
+    }
+
     @Test fun upgradeFromV1ToV5PreservesDataAndAddsV5Defaults() {
         helper.createDatabase("migration-test-v5", 1).apply {
             execSQL("INSERT INTO downloads(id,url,createdAt,title,status,progress,attempts,error,mediaUri) VALUES('legacy','https://www.tiktok.com/@a/video/1234567890',42,'Legacy clip','Saved',100,1,NULL,'content://media/legacy')")

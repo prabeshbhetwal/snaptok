@@ -2,6 +2,9 @@ package app.snaptok.overlay
 
 import android.app.Application
 import android.content.Context
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
+import android.graphics.Rect
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -9,6 +12,7 @@ import app.snaptok.data.SaveOutcome
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
+import org.xmlpull.v1.XmlPullParser
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
@@ -23,10 +27,17 @@ class CurrentPostServiceTest {
     class FixtureService : CurrentPostAccessibilityService() {
         var tree: AccessibilityNodeInfo? = null
         var reads = 0
+        var scanStepMs = 0L
+        private var scanOffsetMs = 0L
         fun connect() = onServiceConnected()
         @Suppress("DEPRECATION") override fun getRootInActiveWindow(): AccessibilityNodeInfo? {
             reads++
             return tree?.let(AccessibilityNodeInfo::obtain)
+        }
+
+        override fun scanTimeMillis(): Long {
+            scanOffsetMs += scanStepMs
+            return super.scanTimeMillis() + scanOffsetMs
         }
     }
     private lateinit var service: FixtureService
@@ -54,7 +65,7 @@ class CurrentPostServiceTest {
     private fun advance(millis: Long) { shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(millis)) }
     @Test fun idleEventsDoNotReadOtherApps() {
         service.tree = tree(node("Share", action = { true }))
-        repeat(5) { service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)) }
+        repeat(5) { service.onAccessibilityEvent(AccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)) }
         advance(1000)
         assertEquals(0, service.reads); assertTrue(clicks.isEmpty())
     }
@@ -184,6 +195,53 @@ class CurrentPostServiceTest {
         assertTrue(clicks.isEmpty())
         assertEquals(CaptureFailureReason.AMBIGUOUS_CONTROLS, CurrentPostCapture.lastDiagnostic.value?.reason)
     }
+
+    @Suppress("DEPRECATION")
+    @Test fun distinctControlsAtIdenticalBoundsStayAmbiguous() {
+        val first = node("Copy link", action = { true }).apply { setBoundsInScreen(Rect(0, 0, 120, 48)) }
+        val second = node("Copy link", action = { true }).apply { setBoundsInScreen(Rect(0, 0, 120, 48)) }
+        service.tree = tree(first, second)
+        CurrentPostAccessibilityService.startCapture()
+        assertTrue(clicks.isEmpty())
+        assertEquals(CaptureFailureReason.AMBIGUOUS_CONTROLS, CurrentPostCapture.lastDiagnostic.value?.reason)
+    }
+
+    @Test fun aWideIncompleteTreeCannotAuthorizeACopy() {
+        val first = node("Copy link", action = { true })
+        val children = Array(1_501) { node(visible = false) }
+        service.tree = tree(first, *children)
+        CurrentPostAccessibilityService.startCapture()
+        assertTrue(clicks.isEmpty())
+        assertEquals(CaptureFailureReason.TREE_TRUNCATED, CurrentPostCapture.lastDiagnostic.value?.reason)
+    }
+
+    @Test fun slowSharePanelScanRetriesWithoutActingOnThePartialResult() {
+        val copy = node("Copy link", action = { service.tree = tree(); true })
+        service.tree = tree(node("Share", action = { service.tree = tree(copy); true }))
+        CurrentPostAccessibilityService.startCapture()
+        service.scanStepMs = 20
+        advance(500)
+        assertEquals(listOf("Share"), clicks)
+        assertTrue(CurrentPostCapture.busy.value)
+        assertNull(CurrentPostCapture.lastDiagnostic.value)
+
+        service.scanStepMs = 0
+        advance(600)
+        assertEquals(listOf("Share", "Copy link"), clicks)
+        assertNotNull(shadowOf(service).nextStartedActivity)
+    }
+
+    @Test fun aControlThatDisappearsDuringRefreshRequiresAnotherTap() {
+        val stale = node("Share", action = { true })
+        shadowOf(stale).setRefreshReturnValue(false)
+        service.tree = tree(stale)
+        CurrentPostAccessibilityService.startCapture()
+        service.tree = tree(node("Share", action = { true }))
+        advance(1000)
+        assertTrue(clicks.isEmpty())
+        assertFalse(CurrentPostCapture.busy.value)
+        assertEquals(CaptureFailureReason.INTERRUPTED, CurrentPostCapture.lastDiagnostic.value?.reason)
+    }
     @Test fun aPasswordParentIsNeverPressed() {
         val label = node("Share")
         val container = node()
@@ -230,10 +288,40 @@ class CurrentPostServiceTest {
         assertEquals(listOf("Share"), clicks); assertFalse(CurrentPostCapture.busy.value)
         assertNull(shadowOf(service).nextStartedActivity)
     }
+
+    @Test fun temporarilyMissingWindowAfterCopyCanRecoverWithoutRepeatingCopy() {
+        service.tree = tree(node("Copy link", action = { service.tree = null; true }))
+        CurrentPostAccessibilityService.startCapture()
+        advance(500)
+        assertNull(shadowOf(service).nextStartedActivity)
+        service.tree = tree()
+        advance(300)
+        assertEquals(listOf("Copy link"), clicks)
+        assertNotNull(shadowOf(service).nextStartedActivity)
+    }
+
+    @Test fun switchingAppsAfterCopyStopsBeforeOpeningTheClipboardReader() {
+        service.tree = tree(node("Copy link", action = { service.tree = tree(pkg = "other.app"); true }))
+        CurrentPostAccessibilityService.startCapture()
+        advance(1000)
+        assertEquals(listOf("Copy link"), clicks)
+        assertNull(shadowOf(service).nextStartedActivity)
+        assertEquals(CaptureFailureReason.APP_SWITCHED, CurrentPostCapture.lastDiagnostic.value?.reason)
+    }
+
+    @Test fun interruptionWhileWaitingToHandOffCopyReportsFailure() {
+        service.tree = tree(node("Copy link", action = { true }))
+        CurrentPostAccessibilityService.startCapture()
+        service.onInterrupt()
+        advance(1000)
+        assertEquals(listOf("Copy link"), clicks)
+        assertNull(shadowOf(service).nextStartedActivity)
+        assertEquals(CaptureFailureReason.INTERRUPTED, CurrentPostCapture.lastDiagnostic.value?.reason)
+    }
     @Test fun repeatedEventsCannotPreventTimeout() {
         service.tree = tree(node("Share", action = { service.tree = tree(); true }))
         CurrentPostAccessibilityService.startCapture()
-        repeat(90) { service.onAccessibilityEvent(AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)); advance(100) }
+        repeat(90) { service.onAccessibilityEvent(AccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)); advance(100) }
         assertEquals(listOf("Share"), clicks); assertFalse(CurrentPostCapture.busy.value)
         assertNull(shadowOf(service).nextStartedActivity)
     }
@@ -324,58 +412,63 @@ class CurrentPostServiceTest {
         assertNotNull(shadowOf(service).nextStartedActivity)
     }
 
-    @Test fun systemShareSheetCopyHandoffWorksOnlyAfterOpeningShare() {
-        val intentResolver = "com.android.intentresolver"
+    @Test fun systemShareSheetIsLeftForTheUserEvenAfterOpeningShare() {
+        val intentResolver = "com.google.android.intentresolver"
+        installResolver(intentResolver, ApplicationInfo.FLAG_SYSTEM)
         // Direct capture starting on the system sharesheet is never allowed.
         service.tree = tree(node("Copy", pkg = intentResolver, action = { true }), pkg = intentResolver)
         CurrentPostAccessibilityService.startCapture(); advance(500)
         assertTrue(clicks.isEmpty())
         assertEquals(CaptureFailureReason.UNSUPPORTED_APP, CurrentPostCapture.lastDiagnostic.value?.reason)
 
-        // After opening Share from TikTok, system sharesheet's "Copy" completes the handoff safely.
+        // A share sheet belongs to the system, even if TikTok opened it.
         val systemSheet = tree(node("Copy", pkg = intentResolver, action = { service.tree = tree(pkg = intentResolver); true }), pkg = intentResolver)
         service.tree = tree(node("Share video", action = { service.tree = systemSheet; true }))
         CurrentPostAccessibilityService.startCapture(); advance(1400)
-        assertEquals(listOf("Share video", "Copy"), clicks)
-        assertNotNull(shadowOf(service).nextStartedActivity)
+        assertEquals(listOf("Share video"), clicks)
+        assertNull(shadowOf(service).nextStartedActivity)
+        assertEquals(CaptureFailureReason.APP_SWITCHED, CurrentPostCapture.lastDiagnostic.value?.reason)
     }
 
-    @Test fun duckDuckGoOmnibarCapturesDirectlyWhileFocusedOrHiddenBarsFailSafely() {
-        val ddg = "com.duckduckgo.mobile.android"
-        val omnibar = node("https://www.youtube.com/watch?v=dQw4w9WgXcQ", pkg = ddg).apply {
-            viewIdResourceName = "$ddg:id/omnibarTextInput"
-            isFocused = false
-        }
-        service.tree = tree(omnibar, pkg = ddg)
-        CurrentPostAccessibilityService.startCapture(); advance(200)
-        val started = shadowOf(service).nextStartedActivity
-        assertEquals(SaveClipboardActivity::class.java.name, started?.component?.className)
-        val ticket = CurrentPostCapture.tickets.take(
-            started?.getStringExtra(CurrentPostCapture.EXTRA_TOKEN),
-            android.os.SystemClock.elapsedRealtime(),
-        )
-        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", ticket?.directUrl)
-        CurrentPostAccessibilityService.finishCapture(requireNotNull(ticket).token)
-
-        // Focused omnibar (user typing) must be ignored.
-        val focusedBar = node("https://www.youtube.com/watch?v=dQw4w9WgXcQ", pkg = ddg).apply {
-            viewIdResourceName = "$ddg:id/omnibarTextInput"
-            isFocused = true
-        }
-        service.tree = tree(focusedBar, pkg = ddg)
-        CurrentPostAccessibilityService.startCapture(); advance(200)
+    @Test fun resolverPackageWithoutSystemFlagIsRejectedAfterShare() {
+        val intentResolver = "com.android.intentresolver"
+        installResolver(intentResolver, 0)
+        val sheet = tree(node("Copy", pkg = intentResolver, action = { true }), pkg = intentResolver)
+        service.tree = tree(node("Share video", action = { service.tree = sheet; true }))
+        CurrentPostAccessibilityService.startCapture(); advance(1000)
+        assertEquals(listOf("Share video"), clicks)
         assertNull(shadowOf(service).nextStartedActivity)
-        assertEquals(CaptureFailureReason.NO_BROWSER_URL, CurrentPostCapture.lastDiagnostic.value?.reason)
+        assertEquals(CaptureFailureReason.APP_SWITCHED, CurrentPostCapture.lastDiagnostic.value?.reason)
+    }
 
-        // Hidden Chrome address bar records ADDRESS_BAR_HIDDEN diagnostic guidance.
-        val chrome = "com.android.chrome"
-        val hiddenBar = node("https://www.youtube.com/watch?v=dQw4w9WgXcQ", pkg = chrome, visible = false).apply {
-            viewIdResourceName = "$chrome:id/url_bar"
+    private fun installResolver(pkg: String, appFlags: Int) {
+        shadowOf(service.packageManager).installPackage(PackageInfo().apply {
+            packageName = pkg
+            applicationInfo = ApplicationInfo().apply { packageName = pkg; flags = appFlags }
+        })
+    }
+
+    @Test fun accessibilityServiceDeclaresOnlySupportedTikTokPackages() {
+        service.resources.getXml(app.snaptok.R.xml.current_post_accessibility).use { xml ->
+            while (xml.next() != XmlPullParser.START_TAG) check(xml.eventType != XmlPullParser.END_DOCUMENT)
+            val names = xml.getAttributeValue("http://schemas.android.com/apk/res/android", "packageNames")
+            assertEquals(CurrentPostRules.packages, names.split(',').toSet())
         }
-        service.tree = tree(hiddenBar, pkg = chrome)
-        CurrentPostAccessibilityService.startCapture(); advance(200)
-        assertNull(shadowOf(service).nextStartedActivity)
-        assertEquals(CaptureFailureReason.ADDRESS_BAR_HIDDEN, CurrentPostCapture.lastDiagnostic.value?.reason)
+    }
+
+    @Test fun addressBarsAndOtherSocialAppsNeverStartAReaderOrClickControls() {
+        for (pkg in listOf("com.android.chrome", "com.duckduckgo.mobile.android", "com.instagram.android",
+                "com.google.android.youtube", "com.twitter.android", "com.reddit.frontpage", "android")) {
+            val bar = node("https://www.tiktok.com/@creator/video/123456789", pkg = pkg).apply {
+                viewIdResourceName = "$pkg:id/url_bar"
+            }
+            service.tree = tree(bar, node("Copy link", pkg = pkg, action = { true }), pkg = pkg)
+            CurrentPostAccessibilityService.startCapture()
+            advance(200)
+            assertNull(pkg, shadowOf(service).nextStartedActivity)
+            assertTrue(pkg, clicks.isEmpty())
+            assertEquals(pkg, CaptureFailureReason.UNSUPPORTED_APP, CurrentPostCapture.lastDiagnostic.value?.reason)
+        }
     }
 
     @Test fun spanishLocaleOneTapCapturesShareAndCopy() {

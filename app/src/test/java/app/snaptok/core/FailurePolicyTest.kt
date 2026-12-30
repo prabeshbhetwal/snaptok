@@ -48,6 +48,45 @@ class FailurePolicyTest {
         val failure = FailurePolicy.classify(IOException("WARNING: HTTP Error 403: Forbidden\nERROR: HTTP Error 503: Service Unavailable"))
         assertTrue(failure.retryable)
     }
+    @Test fun sourceBotCheckPromptsOpeningTheOriginalPostEvenWithPausedCookies() {
+        val error = NativeExtractorException("ERROR: Sign in to confirm you're not a bot")
+        for (failure in listOf(error, CookiesPausedException(error)).map { FailurePolicy.classify(it) }) {
+            assertFalse(failure.retryable)
+            assertTrue(failure.message.startsWith("The source blocked this request."))
+            assertTrue(failure.message.contains("bot check may prevent saving"))
+            assertTrue(failure.message.contains("open the original post"))
+        }
+    }
+    @Test fun unsupportedLinksAndIncidentalWordsDoNotPromptSignIn() {
+        listOf(
+            IOException("Unsupported URL: https://example.org/accounts/login/"),
+            IllegalArgumentException("https://example.org/authentication"),
+            IOException("HTTP 403: catalog index"),
+            IOException("DRM-protected video"),
+        ).forEach { assertFalse(FailurePolicy.classify(it).message.contains("Cookies Vault")) }
+    }
+
+    @Test fun pausedCookiesDoNotOverrideAnExplicitSourceOutage() {
+        val error = NativeExtractorException(
+            "ERROR: [Instagram] Requested content is not available, rate-limit reached or login required.\n" +
+                "ERROR: HTTP Error 503: Service Unavailable",
+        )
+        assertTrue(FailurePolicy.classify(error).retryable)
+        val failure = FailurePolicy.classify(CookiesPausedException(error))
+        assertTrue(FailurePolicy.shouldRetry(failure, 0))
+        assertTrue(failure.message.startsWith("The source is temporarily unavailable."))
+    }
+    @Test fun loginRequirementsOfferCookiesVaultAndExplainWhenItWasPaused() {
+        val error = NativeExtractorException("ERROR: Sign in to confirm your age")
+        val failure = FailurePolicy.classify(error)
+        assertFalse(failure.retryable)
+        assertTrue(failure.message.contains("Cookies Vault"))
+
+        val paused = FailurePolicy.classify(CookiesPausedException(error))
+        assertFalse(paused.retryable)
+        assertTrue(paused.message.contains("Cookies Vault is paused"))
+        assertTrue(paused.message.contains("Turn on Use cookies with downloads"))
+    }
     @Test fun unsupportedAudioMergeHasClearPermanentFailure() {
         val failure = FailurePolicy.classify(IllegalStateException("Separate audio track requires merging"))
         assertFalse(failure.retryable)
@@ -135,7 +174,7 @@ class FailurePolicyTest {
         assertFalse(tls.retryable)
         assertTrue(tls.message.contains("HTTPS connection"))
 
-        val ageGate = FailurePolicy.classify(IOException("ERROR: Sign in to confirm you're not a bot"))
+        val ageGate = FailurePolicy.classify(IOException("ERROR: Sign in to confirm your age"))
         assertFalse(ageGate.retryable)
         assertTrue(ageGate.message.contains("requires login"))
     }

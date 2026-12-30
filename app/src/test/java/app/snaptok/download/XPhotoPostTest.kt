@@ -21,6 +21,17 @@ class XPhotoPostTest {
     private val photoNames = listOf("DGghkJwUwAAM42D", "DGghkJwVYAA8UFT", "DGghkJ8UAAAHrSH", "DGghkJ8VYAAE87W")
     private val urls = photoNames.map { "https://pbs.twimg.com/media/$it.jpg" }
 
+    @Test fun nativeMetadataIsCheckedAgainstTheExactPostAndPhotoOrder() {
+        val photos = fixture().getJSONArray("media_entities2")
+        val result = JSONObject().put("id", id).put("snaptok_photos", photos).put("uploader", "publicuser")
+        assertEquals(urls.map { listOf("$it?name=orig", it) }, XPhotoPost.nativeAlbum(result.toString(), id)?.images)
+        assertNull(XPhotoPost.nativeAlbum(result.toString(), "1234567890"))
+        photos.getJSONObject(1).put("expanded_url", attachmentUrl("1234567890", 2))
+        assertNull(XPhotoPost.nativeAlbum(result.toString(), id))
+        photos.getJSONObject(1).put("expanded_url", attachmentUrl(id, 2)).put("type", "video")
+        assertNull(XPhotoPost.nativeAlbum(result.toString(), id))
+    }
+
     @Test fun extractsTheExactOrderedPhotoAttachmentsFromTheFocalTweet() {
         val other = "123456789000000000"
         val foreign = fixture(id = other).apply { getJSONArray("media_entities2").getJSONObject(0).put("type", "video") }
@@ -85,6 +96,48 @@ class XPhotoPostTest {
         assertEquals(PhotoSource.INSTAGRAM, nativeAlbumFallback(instagram, "ERROR: [Instagram] BoHk1haB5tM: Instagram did not return the items of this post (5 expected)"))
         assertNull(nativeAlbumFallback(instagram, "ERROR: [Instagram] BoHk1haB5tM: Instagram sent an empty media response."))
         assertNull(nativeAlbumFallback(instagram.copy(itemIndex = 2), "ERROR: [Instagram] 1234: No video formats found!"))
+    }
+
+    @Test fun readsTheNewerResultNameAndAVisibilityWrapperWithTheSameIdentityChecks() {
+        val wrapped = JSONObject().put("__typename", "TweetWithVisibilityResults").put("tweet", fixture())
+        assertEquals(4, XPhotoPost.parse(page(block(id, wrapped)), id)?.images?.size)
+
+        // The newer payload name carries no outer id, so the inner post must name the requested one.
+        val legacyOnly = fixture().apply {
+            remove("details")
+            put("legacy", getJSONObject("legacy").put("full_text", "Caption from the earlier field"))
+            getJSONObject("core").getJSONObject("user_results").getJSONObject("result").apply {
+                remove("core"); put("legacy", JSONObject().put("screen_name", "earlieruser"))
+            }
+        }
+        val renamed = XPhotoPost.parse(page(newerBlock(legacyOnly)), id)
+        assertEquals("Caption from the earlier field", renamed?.caption)
+        assertEquals("earlieruser", renamed?.creator)
+        assertNull(XPhotoPost.parse(page(newerBlock(fixture(id = "123456789000000000"))), id))
+        val wrappedOther = JSONObject().put("__typename", "TweetWithVisibilityResults").put("tweet", fixture(id = "123456789000000000"))
+        assertNull(XPhotoPost.parse(page(block(id, wrappedOther)), id))
+    }
+
+    @Test fun anUnreadablePageExplainsWhyWithoutGuessingAtPhotos() {
+        val tombstone = JSONObject().put("__typename", "TweetTombstone").put("tombstone", JSONObject())
+        assertTrue(XPhotoPost.unavailable(page(block(id, tombstone)), id).orEmpty().startsWith("X says this post is unavailable"))
+
+        val shell = """<!DOCTYPE html><html dir="ltr" lang="en"><head><meta name="viewport" content="width=device-width">
+            <noscript><meta http-equiv="refresh" content="0; url=https://x.com/i/flow/login"></noscript></head>
+            <body><div id="react-root"></div><script src="https://abs.twimg.com/responsive-web/client-web/main.js"></script></body></html>"""
+        assertTrue(XPhotoPost.unavailable(shell, id).orEmpty().contains("without this post's public data"))
+        val preview = shell.replace("<noscript>", """<meta property="og:image" content="${urls.first()}?name=orig"><noscript>""")
+        assertTrue(XPhotoPost.unavailable(preview, id).orEmpty().contains("only a preview image"))
+        assertNull("The preview never becomes an album", XPhotoPost.parse(preview, id))
+
+        // A readable post that simply has no photo album keeps the generic outcome.
+        val textOnly = fixture().apply { remove("media_entities2") }
+        assertNull(XPhotoPost.unavailable(page(block(id, textOnly)), id))
+    }
+
+    private fun newerBlock(result: JSONObject): String {
+        val payload = JSONObject().put("data", JSONObject().put("tweetResult", JSONObject().put("result", result)))
+        return "<script>publish({kind:\"Result.Ok\",value:${JSONObject.quote(payload.toString())}})</script>"
     }
 
     private fun fixture(id: String = this.id, indexed: Boolean = true): JSONObject {

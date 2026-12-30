@@ -49,6 +49,27 @@ class DownloadWorkerTest {
             DownloadedVideo(File(directory, "one.jpg"), "Album", photo = true, place = ItemPlace("TikTok:1234567890", "", 1, 2),
                 extraOutputs = listOf(DownloadedVideo(File(directory, "two.jpg"), "Photo 2", photo = true, place = ItemPlace("TikTok:1234567890", "", 2, 2))))
     }
+    @Test fun waitingForADownloadSlotDoesNotStartOrPromoteTheWorker() = runBlocking {
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val source = object : DownloadEngine by engine() {
+            override suspend fun <T> withDownloadPermit(block: suspend () -> T): T {
+                entered.complete(Unit)
+                release.await()
+                return block()
+            }
+        }
+        var promoted = false
+        val work = launch { worker().execute(db.downloads(), source, publisher, foreground = true, promoteForeground = { promoted = true }) }
+        entered.await()
+        assertEquals(JobStatus.QUEUED, db.downloads().get(job.id)?.status)
+        assertFalse(promoted)
+        release.complete(Unit)
+        work.join()
+        assertTrue(promoted)
+        assertEquals(JobStatus.SAVED, db.downloads().get(job.id)?.status)
+    }
+
     @Test fun successRequiresPublisherReceipt() = runBlocking {
         worker().execute(db.downloads(), engine(), publisher, false)
         val saved = db.downloads().get(job.id)!!
@@ -189,8 +210,8 @@ class DownloadWorkerTest {
         assertEquals(listOf(uri), removed)
         assertNull(db.downloads().get(job.id))
     }
-    @Test fun retryRemovesTrackedPartialOutputOnlyAfterTheReplacementIsSaved() = runBlocking {
-        val partial = MediaOutput("content://media/external/images/media/old", "image/jpeg", "Old partial", place = ItemPlace("TikTok:1234567890", "", 1, 2))
+    @Test fun retryPreservesADistinctPartialAlreadyVisibleInTheGallery() = runBlocking {
+        val partial = MediaOutput("content://media/external/images/media/old", "image/jpeg", "Old partial", unfinished = true, place = ItemPlace("TikTok:1234567890", "", 1, 2))
         db.downloads().outputs(job.id, encodeOutputs(listOf(partial)))
         db.downloads().failed(job.id, JobStatus.FAILED, "Cleanup needed")
         assertEquals(1, db.downloads().reset(job.id))
@@ -211,9 +232,9 @@ class DownloadWorkerTest {
         worker().execute(db.downloads(), photoEngine(), retryPublisher, false)
         val saved = db.downloads().get(job.id)!!
         assertEquals(JobStatus.SAVED, saved.status)
-        assertEquals(2, saved.outputs().size)
-        assertFalse(saved.outputs().any { it.uri == partial.uri })
-        assertEquals(listOf(partial.uri), removed)
+        assertEquals(3, saved.outputs().size)
+        assertEquals(partial.copy(kept = true, unfinished = false), saved.outputs().last())
+        assertTrue(removed.isEmpty())
     }
     private fun incompleteEngine(cause: IOException) = object : DownloadEngine {
         override suspend fun download(job: DownloadJob, directory: File, progress: (Int) -> Unit) =
@@ -300,7 +321,8 @@ class DownloadWorkerTest {
         assertEquals(1, db.downloads().reset(job.id))
         worker().execute(db.downloads(), completeEngine(), gallery, false)
         assertEquals(JobStatus.SAVED, db.downloads().get(job.id)!!.status)
-        assertEquals("A later complete save replaces the partial files", gallery.published.take(2), gallery.removed)
+        assertTrue("The earlier files may have been edited", gallery.removed.isEmpty())
+        assertEquals(gallery.published.take(2), db.downloads().get(job.id)!!.outputs().filter { it.kept }.map { it.uri })
         assertTrue(db.downloads().get(job.id)!!.outputs().none { it.unfinished })
     }
     @Test fun receiptFailureNeverRollsBackReusedSavedAlias() = runBlocking {

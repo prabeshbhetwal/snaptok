@@ -55,6 +55,8 @@ fun SettingsScreen(
     val presets by model.platformPresets.collectAsStateWithLifecycle()
     var editingPlatform by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingFolderPlatform by rememberSaveable { mutableStateOf<String?>(null) }
+    // Save location opens first so the folder picker stays one tap away.
+    var focusedGroup by rememberSaveable { mutableStateOf<String?>(SettingsFocus.LOCATION) }
     val everydayListState = rememberLazyListState()
     val bottomPadding = if (layout.useRail) SnapTokLayout.BottomClearance else SnapTokLayout.PagePadding
     val effectiveReduceMotion = settings.reduceMotion || LocalEffectiveReduceMotion.current
@@ -111,6 +113,7 @@ fun SettingsScreen(
                 categories.forEach { (id, label, subtitle) ->
                     item("cat-$id") {
                         val isSelected = activeCategory == id
+                        val selection = selectionTokens(MaterialTheme.colorScheme)
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -118,15 +121,19 @@ fun SettingsScreen(
                                 .clickable(role = Role.Tab) { setSubpage(if (id == "downloads") null else id) }
                                 .semantics { selected = isSelected },
                             shape = RoundedCornerShape(14.dp),
-                            color = if (isSelected) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLow,
+                            color = if (isSelected) selection.selectedContainer else MaterialTheme.colorScheme.surfaceContainerLow,
                         ) {
                             Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
                                     label,
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    color = if (isSelected) selection.selectedContent else MaterialTheme.colorScheme.onSurface,
                                 )
-                                SettingsDetail(subtitle)
+                                Text(
+                                    subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isSelected) selection.selectedContent.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
                             }
                         }
                     }
@@ -258,6 +265,8 @@ fun SettingsScreen(
                             engine = engine,
                             engineStale = engineStale,
                             engineAgeDays = engineAgeDays,
+                            focused = focusedGroup,
+                            focus = { focusedGroup = SettingsFocus.toggle(focusedGroup, it) },
                             chooseFolder = folder,
                             systemNotifications = notifications,
                             openFloatingSave = { setSubpage("floating") },
@@ -380,6 +389,9 @@ fun ChoiceRow(title: String, choices: List<Pair<String, String>>, selected: Stri
                     selected = isSelected,
                     onClick = { change(value) },
                     label = { Text(label) },
+                    leadingIcon = if (isSelected) ({ SelectedChipIcon() }) else null,
+                    colors = snapTokChipColors(),
+                    border = snapTokChipBorder(isSelected),
                     modifier = Modifier.semantics {
                         role = Role.RadioButton
                         stateDescription = if (isSelected) "Selected" else "Not selected"

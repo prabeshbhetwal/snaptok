@@ -160,7 +160,7 @@ object PublicNetworkGuard {
      * `SNAPTOK_BLOCK_PRIVATE_NET=1` is set in the child process environment,
      * defeating wildcard DNS, DNS rebinding, and HTTP 30x redirects to private/local IPs.
      */
-    const val PYTHON_GUARD_VERSION = "snaptok-ssrf-guard-v1"
+    const val PYTHON_GUARD_VERSION = "snaptok-ssrf-guard-v2"
     val PYTHON_SITECUSTOMIZE: String = """
 # $PYTHON_GUARD_VERSION
 import ipaddress
@@ -169,6 +169,7 @@ import socket
 
 if os.environ.get("SNAPTOK_BLOCK_PRIVATE_NET") == "1":
     _CGNAT = ipaddress.IPv4Network("100.64.0.0/10")
+    _NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
     _ORIG_GETADDRINFO = socket.getaddrinfo
     _ORIG_CONNECT = socket.socket.connect
     _ORIG_CONNECT_EX = socket.socket.connect_ex
@@ -180,6 +181,9 @@ if os.environ.get("SNAPTOK_BLOCK_PRIVATE_NET") == "1":
         except ValueError:
             return False
         if isinstance(ip, ipaddress.IPv6Address):
+            # Python marks the well-known prefix reserved. Apply the IPv4 policy to its payload.
+            if ip in _NAT64:
+                return _is_public_ip(str(ipaddress.IPv4Address(ip.packed[-4:])))
             if ip.ipv4_mapped is not None:
                 return _is_public_ip(str(ip.ipv4_mapped))
             if ip.sixtofour is not None:
@@ -190,7 +194,7 @@ if os.environ.get("SNAPTOK_BLOCK_PRIVATE_NET") == "1":
                 ip.is_private or ip.is_loopback or ip.is_link_local or
                 ip.is_multicast or ip.is_reserved or ip.is_unspecified or ip.is_site_local
             )
-        if ip in _CGNAT:
+        if ip in _CGNAT or ip.packed[:3] in (bytes((192, 0, 0)), bytes((192, 88, 99))):
             return False
         return bool(ip.is_global) and not (
             ip.is_private or ip.is_loopback or ip.is_link_local or

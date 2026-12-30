@@ -41,6 +41,9 @@ data class AvailableQualities(
     val isPlaylist: Boolean = false,
     /** The playlist was read only up to the requested limit, so it may hold more. */
     val capReached: Boolean = false,
+    /** Playlist items within that limit that the source withheld or that have no usable link. They are not in [items]. */
+    val unreadable: Int = 0,
+    val preview: PostPreview? = null,
 ) {
     private val everything = items.firstOrNull { it.position == null }?.index
 
@@ -53,3 +56,5 @@ data class AvailableQualities(
         else -> selected - setOfNotNull(everything) + index
     }
 }
+
+data class PostPreview(val creator: String?, val durationSeconds: Long?, val estimatedBytes: Long?, val thumbnail: String?)

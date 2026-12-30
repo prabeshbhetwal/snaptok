@@ -1,5 +1,6 @@
 package app.snaptok.ui
 
+import androidx.work.WorkInfo
 import app.snaptok.core.FailurePolicy
 import app.snaptok.data.DownloadJob
 import app.snaptok.data.DownloadOptions
@@ -17,6 +18,24 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class DownloadPresentationTest {
     private val job = DownloadJob("test", "https://www.tiktok.com/@test/video/1234567890")
+
+    @Test fun cancelledExportUsesTheFinalReceiptIfPublicationAlreadyFinished() {
+        val state = WorkInfo.State.CANCELLED
+        val saved = job.copy(status = JobStatus.SAVED, destinationLabel = "Movies/Exports")
+        assertEquals("Export saved · Movies/Exports", exportResultMessage(state, saved, null))
+        assertEquals("Export cancelled.", exportResultMessage(state, null, null))
+        val partial = job.copy(status = JobStatus.FAILED, error = "Check the partial file.")
+        assertEquals(partial.error, exportResultMessage(state, partial, null))
+        assertEquals("Source changed.", exportResultMessage(WorkInfo.State.FAILED, null, "Source changed."))
+    }
+
+    @Test fun displayedDurationRoundsLikeThePlayerWithoutChangingTrimTimes() {
+        assertEquals("0:00.120", mediaDurationLabel(120))
+        assertEquals("0:01", mediaDurationLabel(990))
+        assertEquals("0:02", mediaDurationLabel(1999))
+        assertEquals("1:00", mediaDurationLabel(59500))
+        assertEquals("0:01.999", formatTrimTime(1999))
+    }
 
     @Test fun stagesDistinguishAutomaticRetryFromVerifyingAndSaved() {
         assertEquals("Queued · waiting for Wi-Fi and charging", downloadStage(job.copy(charging = true, unmetered = true)))

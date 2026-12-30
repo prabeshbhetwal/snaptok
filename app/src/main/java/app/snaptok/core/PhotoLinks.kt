@@ -8,7 +8,8 @@ internal fun canContainPhotoPost(url: String): Boolean {
     return when (uri.host) {
         "www.tiktok.com", "vm.tiktok.com", "vt.tiktok.com" -> true
         "x.com" -> "/video/" !in uri.path
-        "www.instagram.com" -> uri.path.startsWith("/p/")
+        "www.instagram.com" -> uri.path.startsWith("/p/") ||
+            (!uri.path.startsWith("/share/reel/") && PlatformRoutes.isInstagramShare(uri.rawPath.orEmpty()))
         "www.youtube.com" -> uri.path.startsWith("/post/")
         else -> false
     }
@@ -23,3 +24,7 @@ internal fun usesPhotoPostRoute(url: String): Boolean {
         else -> false
     }
 }
+
+/** A resolved reel or IGTV share keeps the video route even though its dedup key is `/p/CODE/`. */
+internal fun canContainPhotoPost(resolved: ResolvedLink): Boolean =
+    (resolved.kind == null || resolved.kind == InstagramKind.POST) && canContainPhotoPost(resolved.link.url)

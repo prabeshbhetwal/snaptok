@@ -17,6 +17,16 @@ class AlbumMediaTest {
         assertNull("A video of the post is not a slideshow", AlbumMedia(oneVideo).slideshow)
     }
 
+    @Test fun aRepairedVideoOpensBeforeItsOlderCopy() {
+        val current = video("New")
+        val kept = video("Edited earlier").copy(kept = true)
+        val clips = AlbumMedia(listOf(current, kept))
+        assertNull(clips.slideshow)
+        assertEquals(listOf(current, kept), clips.pages)
+        assertEquals("2 videos", clips.countLabel)
+        assertEquals(current, AlbumMedia(listOf(current, photo("Earlier").copy(kept = true))).pages.first())
+    }
+
     @Test fun postOfVideosOpensAsAnAlbumAndIgnoresSubtitles() {
         val videos = listOf(video("2 items · Post"), video("2/2 · Post"))
         val album = AlbumMedia(videos + MediaOutput("subtitle", "application/x-subrip", "2/2 · Post (SRT)"))
@@ -41,5 +51,15 @@ class AlbumMediaTest {
         val changed = AlbumMedia(listOf(video("2 photos · Slideshow · Post")) + photos + kept)
         assertEquals("2 photos · Slideshow · Post", changed.slideshow?.label)
         assertEquals("The slideshow of the longer post stays reachable", photos + kept, changed.pages)
+    }
+
+    @Test fun shareAllLeavesOutSubtitlesAndFilesKeptFromAnEarlierSave() {
+        val latest = listOf(video("2 items · Post"), photo("2/2 · Post"))
+        val kept = photo("Earlier").copy(kept = true)
+        val subtitle = MediaOutput("subtitle", "application/x-subrip", "1/2 · Post (SRT)")
+        val choices = shareChoices(latest + subtitle + kept)
+        assertEquals(latest, defaultShareFiles(choices))
+        assertEquals(latest + subtitle + kept, choices)
+        assertEquals(emptyList<MediaOutput>(), defaultShareFiles(listOf(kept)))
     }
 }

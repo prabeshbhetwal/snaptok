@@ -38,7 +38,15 @@ class DownloadNotifications(private val context: Context, private val preference
         return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     }
 
-    private fun progressNotification(jobId: String, percent: Int, saving: Boolean = false): Notification {
+    private fun action(jobId: String, action: String, workId: String? = null, uri: String? = null): PendingIntent {
+        val identity = Uri.Builder().scheme("snaptok").authority("notification")
+            .appendPath(workId ?: java.util.UUID.randomUUID().toString()).appendPath(jobId).build()
+        val intent = Intent(context, DownloadActionActivity::class.java).setAction(action).setData(identity)
+            .putExtra("uri", uri).putExtra("workId", workId)
+        return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    private fun progressNotification(jobId: String, percent: Int, saving: Boolean = false, workId: String? = null): Notification {
         val settings = preferences.snapshot()
         val detailed = settings.notificationsEnabled && settings.showProgress
         val builder = NotificationCompat.Builder(context, "downloads")
@@ -51,16 +59,25 @@ class DownloadNotifications(private val context: Context, private val preference
                 else -> "Downloading · $percent%"
             })
             .setContentIntent(openDownload(jobId)).setOngoing(true).setOnlyAlertOnce(true).setSilent(true)
-            .addExtras(android.os.Bundle().apply { putString("jobId", jobId); putBoolean("saving", saving) })
+            .addExtras(android.os.Bundle().apply { putString("jobId", jobId); putBoolean("saving", saving); putString("workId", workId) })
+        if (!saving && workId != null) builder.addAction(0, "Cancel", action(jobId, "cancel", workId))
         if (detailed) builder.setProgress(100, percent.coerceIn(0, 100), percent < 0 || saving)
         return builder.build()
     }
-    fun foreground(jobId: String): ForegroundInfo = ForegroundInfo(id(jobId), progressNotification(jobId, -1), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-    fun progress(jobId: String, percent: Int) {
-        if (allowed()) manager.notify(id(jobId), progressNotification(jobId, percent))
+    fun foreground(jobId: String, workId: String? = null): ForegroundInfo = ForegroundInfo(id(workId ?: jobId),
+        progressNotification(jobId, -1, workId = workId), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    fun exportForeground(outputId: String, source: String): ForegroundInfo {
+        val notification = NotificationCompat.Builder(context, "downloads")
+            .setSmallIcon(R.drawable.ic_download).setContentTitle("SnapTok")
+            .setContentText("Exporting media copy…").setOngoing(true).setSilent(true)
+            .setContentIntent(openDownload(source)).setProgress(0, 0, true).build()
+        return ForegroundInfo(id(outputId), notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
     }
-    fun saving(jobId: String) {
-        if (allowed()) manager.notify(id(jobId), progressNotification(jobId, 100, saving = true))
+    fun progress(jobId: String, percent: Int, workId: String? = null) {
+        if (allowed()) manager.notify(id(workId ?: jobId), progressNotification(jobId, percent, workId = workId))
+    }
+    fun saving(jobId: String, workId: String? = null) {
+        if (allowed()) manager.notify(id(workId ?: jobId), progressNotification(jobId, 100, saving = true, workId = workId))
     }
     fun completed(jobId: String, title: String, uri: String, destination: String) {
         val settings = preferences.snapshot()
@@ -69,16 +86,19 @@ class DownloadNotifications(private val context: Context, private val preference
         manager.notify("completed-$jobId", 0, NotificationCompat.Builder(context, "completed")
             .setSmallIcon(R.drawable.ic_download).setContentTitle("Download complete")
             .setContentText(title).setStyle(NotificationCompat.BigTextStyle().bigText("$title\nSaved to $destination"))
-            .setContentIntent(play).addAction(0, "Open", play).setAutoCancel(true).build())
+            .setContentIntent(play).addAction(0, "Open", play)
+            .addAction(0, "Share file", action(jobId, "share", uri = uri)).setAutoCancel(true).build())
     }
-    fun failed(jobId: String, message: String) {
+    fun failed(jobId: String, message: String, retryWorkId: String? = null) {
         val settings = preferences.snapshot()
         if (!allowed() || manager.getNotificationChannel("failures").importance == NotificationManager.IMPORTANCE_NONE || !settings.notificationsEnabled || !settings.showErrors) return
         val details = openDownload(jobId)
         manager.notify("failed-$jobId", 0, NotificationCompat.Builder(context, "failures")
             .setSmallIcon(R.drawable.ic_download).setContentTitle("Download failed")
             .setContentText(message).setStyle(NotificationCompat.BigTextStyle().bigText(message))
-            .setContentIntent(details).addAction(0, "View download", details).setAutoCancel(true).build())
+            .setContentIntent(details).addAction(0, "View download", details)
+            .apply { if (retryWorkId != null) addAction(0, "Retry", action(jobId, "retry", retryWorkId)) }
+            .setAutoCancel(true).build())
     }
     fun clearProgress(jobId: String) {
         manager.cancel(id(jobId))
@@ -95,7 +115,8 @@ class DownloadNotifications(private val context: Context, private val preference
                 active.tag?.startsWith("failed-") == true && (!settings.notificationsEnabled || !settings.showErrors) -> manager.cancel(active.tag, active.id)
                 active.tag == null && active.notification.extras.getString("jobId") != null && allowed() -> {
                     val jobId = active.notification.extras.getString("jobId")!!
-                    manager.notify(active.id, progressNotification(jobId, active.notification.extras.getInt(Notification.EXTRA_PROGRESS, -1), active.notification.extras.getBoolean("saving")))
+                    manager.notify(active.id, progressNotification(jobId, active.notification.extras.getInt(Notification.EXTRA_PROGRESS, -1),
+                        active.notification.extras.getBoolean("saving"), active.notification.extras.getString("workId")))
                 }
             }
         }

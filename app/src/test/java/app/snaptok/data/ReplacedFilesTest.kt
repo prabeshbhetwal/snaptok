@@ -35,34 +35,34 @@ class ReplacedFilesTest {
         assertEquals(listOf(recorded), places(file("1/2 · Post").copy(place = recorded)))
     }
 
-    @Test fun onlyTheSameItemOfTheSameKindIsReplaced() {
+    @Test fun onlyTheSameItemOfTheSameKindMatches() {
         fun item(id: String, position: Int, of: Int, post: String = POST) = file("item").copy(place = ItemPlace(post, id, position, of))
         val old = item("", 2, 3)
-        assertTrue(item("", 2, 3).replaces(old))
-        assertTrue(item("Fixture:a", 2, 4).replaces(old))
-        assertFalse("The post is shorter", item("", 2, 2).replaces(old))
-        assertFalse(item("", 1, 3).replaces(old))
-        assertFalse(item("", 2, 3, post = "Fixture:other").replaces(old))
-        assertFalse(item("", 2, 3).copy(mimeType = "video/mp4").replaces(old))
-        assertTrue(item("", 2, 3).copy(mimeType = "image/webp").replaces(old))
-        assertFalse(item("", 2, 3).replaces(old.copy(kept = true)))
-        assertFalse(file("item").replaces(old))
-        assertFalse(old.replaces(file("item")))
+        assertTrue(item("", 2, 3).sameSourceItem(old))
+        assertTrue(item("Fixture:a", 2, 4).sameSourceItem(old))
+        assertFalse("The post is shorter", item("", 2, 2).sameSourceItem(old))
+        assertFalse(item("", 1, 3).sameSourceItem(old))
+        assertFalse(item("", 2, 3, post = "Fixture:other").sameSourceItem(old))
+        assertFalse(item("", 2, 3).copy(mimeType = "video/mp4").sameSourceItem(old))
+        assertTrue(item("", 2, 3).copy(mimeType = "image/webp").sameSourceItem(old))
+        assertFalse(item("", 2, 3).sameSourceItem(old.copy(kept = true)))
+        assertFalse(file("item").sameSourceItem(old))
+        assertFalse(old.sameSourceItem(file("item")))
 
         // Another item can take the same place in these posts, even while their number of items stays the same.
         for (source in listOf("Instagram:Fixture", "YouTube:Fixture", "Fixture:post", "")) {
             val earlier = item("", 2, 3, source)
-            assertFalse(source, item("", 2, 3, source).replaces(earlier))
-            assertFalse(source, item("Fixture:a", 2, 3, source).replaces(earlier))
-            assertFalse(source, item("", 2, 3, source).replaces(item("Fixture:a", 2, 3, source)))
-            assertFalse("Slideshow of $source", item("", 0, 3, source).replaces(item("", 0, 3, source)))
-            assertTrue(source, item("Fixture:a", 1, 3, source).replaces(item("Fixture:a", 2, 3, source)))
+            assertFalse(source, item("", 2, 3, source).sameSourceItem(earlier))
+            assertFalse(source, item("Fixture:a", 2, 3, source).sameSourceItem(earlier))
+            assertFalse(source, item("", 2, 3, source).sameSourceItem(item("Fixture:a", 2, 3, source)))
+            assertFalse("Slideshow of $source", item("", 0, 3, source).sameSourceItem(item("", 0, 3, source)))
+            assertTrue(source, item("Fixture:a", 1, 3, source).sameSourceItem(item("Fixture:a", 2, 3, source)))
         }
-        assertTrue("An X post cannot change", item("", 2, 3, "X:1234567890").replaces(item("", 2, 3, "X:1234567890")))
+        assertTrue("An X post cannot change", item("", 2, 3, "X:1234567890").sameSourceItem(item("", 2, 3, "X:1234567890")))
 
         val known = item("Fixture:a", 2, 3)
-        assertTrue("An item keeps its id when it moves", item("Fixture:a", 1, 1).replaces(known.copy(kept = true)))
-        assertFalse("Another item took its place", item("Fixture:b", 2, 3).replaces(known))
+        assertTrue("An item keeps its id when it moves", item("Fixture:a", 1, 1).sameSourceItem(known.copy(kept = true)))
+        assertFalse("Another item took its place", item("Fixture:b", 2, 3).sameSourceItem(known))
     }
 
     @Test fun shortcodesMatchTheNumbersTheyStandFor() {

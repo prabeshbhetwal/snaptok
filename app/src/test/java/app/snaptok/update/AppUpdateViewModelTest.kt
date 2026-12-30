@@ -186,11 +186,22 @@ class AppUpdateViewModelTest {
         }
     }
 
-    @Test fun checkReportsUpToDateWhenNoNewerReleaseExists() = runBlocking {
+    @Test fun missingFeedOffersRetryAndOnlyValidManifestCanConfirmUpToDate() = runBlocking {
+        val requests = AtomicInteger()
+        val manifest = JSONObject()
+            .put("versionCode", BuildConfig.VERSION_CODE)
+            .put("versionName", "2.1.1")
+            .put("minSdk", 29)
+            .put("size", 100)
+            .put("sha256", "a".repeat(64))
+            .put("url", "https://github.com/prabeshbhetwal/snaptok/releases/download/v2.1.1-preview/update.apk")
+            .put("releaseNotes", "Notes")
+            .toString().toByteArray(Charsets.UTF_8)
         val feed = PreviewUpdateFeed { url ->
+            val status = if (requests.getAndIncrement() == 0) HttpURLConnection.HTTP_NOT_FOUND else HttpURLConnection.HTTP_OK
             object : HttpURLConnection(url) {
-                override fun getResponseCode() = HttpURLConnection.HTTP_NOT_FOUND
-                override fun getInputStream() = ByteArrayInputStream(ByteArray(0))
+                override fun getResponseCode() = status
+                override fun getInputStream() = ByteArrayInputStream(manifest)
                 override fun connect() = Unit
                 override fun disconnect() = Unit
                 override fun usingProxy() = false
@@ -200,10 +211,18 @@ class AppUpdateViewModelTest {
         val model = AppUpdateViewModel(ApplicationProvider.getApplicationContext(), feed)
         try {
             model.check()
-            val state = withTimeout(5_000) {
+            val failed = withTimeout(5_000) {
                 model.state.filterIsInstance<AppUpdateState.Check>().first { it.message != null }
             }
-            assertEquals("You’re up to date.", state.message)
+            assertTrue(failed.canRetry)
+            assertTrue(failed.message.orEmpty().contains("feed is unavailable"))
+
+            model.check()
+            val recovered = withTimeout(5_000) {
+                model.state.filterIsInstance<AppUpdateState.Check>().first { it.message != null && !it.canRetry }
+            }
+            assertEquals("You’re up to date.", recovered.message)
+            assertEquals(2, requests.get())
         } finally {
             model.viewModelScope.cancel()
             Dispatchers.resetMain()

@@ -1,6 +1,6 @@
 # SnapTok 0.1.0 validation
 
-Validated on 19 September 2026. Source project: `/Users/prabeshbhetwal/Desktop/Files/Development/Project/SnapTok`.
+Validated on 19 September 2026.
 
 ## Results
 

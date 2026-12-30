@@ -17,13 +17,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
     name: Unit tests, lint and assembly
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 75
     outputs:
       native-key: ${{ steps.native-key.outputs.value }}
@@ -32,6 +32,11 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Check release notes, update feed and offline fixtures
+        run: |
+          sh scripts/check-release-hygiene.sh --pending-release
+          node --test scripts/feed-signature.test.mjs
+          python3 -B -m unittest discover -s scripts -p 'test_*.py'
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
@@ -98,9 +103,14 @@ jobs:
       - name: Unit tests, lint and Preview assembly
         run: |
           sh scripts/build-local.sh :app:testDebugUnitTest :app:lintPreview :app:assemblePreview :app:assembleDebugAndroidTest \
-            --no-daemon --no-parallel --max-workers=4 \
+            -PsnaptokValidationBuild=true --no-daemon --no-parallel --max-workers=4 \
             -Dorg.gradle.jvmargs='-Xmx4g -Dfile.encoding=UTF-8' \
             -Pkotlin.compiler.execution.strategy=in-process
+      - name: Verify Preview payload, baseline profile and Compose compiler metrics
+        run: |
+          build_dir=$(cat work/build-directory.txt)
+          python3 -B scripts/check-android-apk.py universal "$build_dir/outputs/apk/preview/app-preview.apk"
+          test -s "$build_dir/compose-metrics/app_preview-module.json"
       - name: Locate build reports
         if: always()
         id: reports
@@ -116,13 +126,14 @@ jobs:
           path: |
             ${{ steps.reports.outputs.path }}/reports/
             ${{ steps.reports.outputs.path }}/test-results/
+            ${{ steps.reports.outputs.path }}/compose-metrics/
           retention-days: 7
           if-no-files-found: warn
 
   emulator:
     name: Offline emulator tests
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

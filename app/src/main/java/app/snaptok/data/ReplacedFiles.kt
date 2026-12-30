@@ -10,10 +10,9 @@ private val fixedPosts = listOf("TikTok:", "X:")
 private const val SHORTCODE_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
 
 /**
- * True only when this file clearly holds the same item, of the same kind, as [earlier]. Any doubt means false, because
- * the earlier file is then kept. The source may no longer have its item.
+ * Prefer the same source location when looking for a byte-identical file. Identity never authorizes deletion.
  */
-internal fun MediaOutput.replaces(earlier: MediaOutput): Boolean {
+internal fun MediaOutput.sameSourceItem(earlier: MediaOutput): Boolean {
     val new = place ?: return false
     val old = earlier.place ?: return false
     if (mimeType.substringBefore('/') != earlier.mimeType.substringBefore('/')) return false

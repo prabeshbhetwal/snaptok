@@ -3,6 +3,7 @@ package app.snaptok.data
 import app.snaptok.AppContainer
 import app.snaptok.core.FailurePolicy
 import app.snaptok.core.VideoLink
+import app.snaptok.core.usesPhotoPostRoute
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
@@ -19,7 +20,7 @@ data class SaveResult(val outcome: SaveOutcome, val message: String)
 data class BatchResult(val message: String, val leftover: List<String>)
 
 /** What the extractor found. [capReached] is set when it stopped at the requested limit. */
-data class PlaylistItems(val urls: List<String>, val capReached: Boolean = false)
+data class PlaylistItems(val urls: List<String>, val capReached: Boolean = false, val unreadable: Int = 0)
 
 enum class PlaylistStep { SINGLE, ASK, EXPAND }
 
@@ -91,7 +92,8 @@ class LinkSubmission(
     suspend fun saveBatch(urls: List<String>, options: (String) -> DownloadOptions): BatchResult {
         val mode = settings().playlistMode
         val cap = limit
-        var room = cap - urls.count { playlistStep(it, mode) == PlaylistStep.SINGLE }
+        val incompatible = urls.filter { usesPhotoPostRoute(it) && options(it).audioOnly }
+        var room = cap - urls.count { it !in incompatible && playlistStep(it, mode) == PlaylistStep.SINGLE }
         var singles = 0
         var last = ""
         var limited = false
@@ -100,6 +102,7 @@ class LinkSubmission(
         val unfinished = mutableListOf<String>()
         val noRoom = mutableListOf<String>()
         for (url in urls) {
+            if (url in incompatible) continue
             when (playlistStep(url, mode)) {
                 PlaylistStep.SINGLE -> {
                     currentCoroutineContext().ensureActive()
@@ -132,7 +135,10 @@ class LinkSubmission(
         if (choose.isNotEmpty()) {
             parts += "${choose.size} playlist link${if (choose.size == 1) " needs" else "s need"} a choice. Paste one on its own to pick items."
         }
-        return BatchResult(parts.joinToString(" · "), choose + unfinished + noRoom)
+        if (incompatible.isNotEmpty()) {
+            parts += "Photo links left in the box: ${incompatible.size}. Turn off Audio only to save them."
+        }
+        return BatchResult(parts.joinToString(" · "), choose + unfinished + noRoom + incompatible)
     }
 
     private suspend fun expand(url: String, options: DownloadOptions, room: Int): Expansion {
@@ -149,10 +155,12 @@ class LinkSubmission(
             return failed(playlistFailure(error))
         }
         val items = found.urls.filter(String::isNotBlank).distinct()
-        if (items.isEmpty()) return failed(EMPTY_PLAYLIST, found.capReached)
+        if (items.isEmpty()) return failed(emptyPlaylist(found.unreadable), found.capReached)
         val taken = items.take(room)
         val queued = queue.enqueuePlaylistForResult(taken, options.copy(itemIndex = 1), cap = room)
-        return Expansion(SaveResult(queued.outcome, queued.message), taken.size, found.capReached || items.size >= room)
+        val detail = if (found.unreadable == 0) queued.message
+            else "${queued.message}. Unavailable playlist items: ${found.unreadable}."
+        return Expansion(SaveResult(queued.outcome, detail), taken.size, found.capReached || items.size >= room)
     }
 
     private fun parse(text: String) =
@@ -173,6 +181,8 @@ class LinkSubmission(
     companion object {
         const val CHOOSE_PLAYLIST = "Playlist link. Choose what to save."
         const val EMPTY_PLAYLIST = "No downloadable items found in this playlist."
+        fun emptyPlaylist(unreadable: Int) = if (unreadable > 0)
+            "$EMPTY_PLAYLIST SnapTok could not read $unreadable of its entries." else EMPTY_PLAYLIST
     }
 }
 
@@ -182,7 +192,7 @@ private fun defaultLinkSubmission(container: AppContainer) = LinkSubmission(
     optionsFor = { container.preferences.optionsFor(it) },
     playlistItems = { url, cap, useCookies ->
         val found = container.engine.inspect(url, playlistCap = cap, useCookies = useCookies)
-        PlaylistItems(found.items.map { it.url }, found.capReached)
+        PlaylistItems(found.items.map { it.url }, found.capReached, found.unreadable)
     },
     playlistFailure = {
         (it as? IllegalArgumentException)?.message ?: FailurePolicy.classify(it, container.engine.isStale()).message

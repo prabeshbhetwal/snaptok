@@ -102,7 +102,7 @@ class DownloadQueue(
                     return "Queued — you can keep scrolling"
                 }
                 requeue(existing.id) {
-                    dao.requestOptions(existing.id, options.unmetered, options.charging, options.maxSizeMb)
+                    dao.requestOptions(existing.id, options)
                     // Older entries hold their file only in mediaUri, which missing() clears.
                     dao.outputs(existing.id, encodeOutputs(existing.outputs()))
                     dao.missing(existing.id)
@@ -111,7 +111,7 @@ class DownloadQueue(
             }
             if (existing.status in listOf(JobStatus.FAILED, JobStatus.CANCELLED)) {
                 requeue(existing.id) {
-                    dao.requestOptions(existing.id, options.unmetered, options.charging, options.maxSizeMb)
+                    dao.requestOptions(existing.id, options)
                     dao.reset(existing.id)
                 }
                 return "Queued again"
@@ -151,7 +151,12 @@ class DownloadQueue(
         requested: DownloadOptions? = null,
         cap: Int = 50,
     ): Enqueued {
-        val bounded = urls.distinct().take(cap.coerceIn(1, 100))
+        val bounded = urls.distinct()
+        val limit = cap.coerceIn(1, 100)
+        if (bounded.size > limit) return Enqueued(
+            "You selected ${bounded.size} items. Choose up to $limit or raise the playlist limit in Settings.",
+            SaveOutcome.NEEDS_ACTION,
+        )
         if (bounded.isEmpty()) return Enqueued("No downloadable items found in this playlist", SaveOutcome.FAILED)
         var queued = 0
         var existing = 0
@@ -257,6 +262,21 @@ class DownloadQueue(
         if (dao.cancel(id) > 0) scheduler.cancel(id)
     }
 
+    /** A delayed tap on an old notification must not change a later attempt. */
+    internal suspend fun notificationAction(id: String, workId: String, retry: Boolean): Boolean =
+        withEntry({ dao.get(id) }) { job ->
+            if (job == null || !scheduler.isCurrent(id, workId)) return@withEntry false
+            requireDirectDownload(job)
+            if (retry) {
+                if (job.status != JobStatus.FAILED || job.unfinishedOutputs().isNotEmpty()) return@withEntry false
+                requeue(id) { dao.reset(id) } == 1
+            } else {
+                if (dao.cancel(id) == 0) return@withEntry false
+                withContext(NonCancellable) { scheduler.cancel(id) }
+                true
+            }
+        }
+
     suspend fun cleanTemporaryFiles(root: java.io.File): Long = lock.withLock {
         val active = dao.incomplete().map { it.id }.toSet()
         withContext(Dispatchers.IO) {
@@ -339,6 +359,7 @@ class DownloadQueue(
 }
 
 interface DownloadScheduler {
+    suspend fun isCurrent(id: String, workId: String): Boolean = false
     suspend fun schedule(id: String, replace: Boolean)
     suspend fun cancel(id: String)
 }
@@ -346,6 +367,9 @@ interface DownloadScheduler {
 class AndroidDownloadScheduler(context: Context, private val dao: DownloadDao) : DownloadScheduler {
     private val appContext = context.applicationContext
     private val work get() = WorkManager.getInstance(appContext)
+    override suspend fun isCurrent(id: String, workId: String): Boolean = withContext(Dispatchers.IO) {
+        work.getWorkInfosForUniqueWork(name(id)).get().singleOrNull()?.id?.toString() == workId
+    }
     override suspend fun cancel(id: String) { withContext(Dispatchers.IO) { work.cancelUniqueWork(name(id)).result.get() } }
     override suspend fun schedule(id: String, replace: Boolean) {
         val job = dao.get(id) ?: return
@@ -359,7 +383,8 @@ class AndroidDownloadScheduler(context: Context, private val dao: DownloadDao) :
                     .build()
             )
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-            .apply { if (!job.charging) setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST) }
+            // Older Android promotes expedited jobs before the worker can wait for a slot.
+            .apply { if (!job.charging && android.os.Build.VERSION.SDK_INT >= 31) setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST) }
             .addTag("downloads")
             .build()
         withContext(Dispatchers.IO) {

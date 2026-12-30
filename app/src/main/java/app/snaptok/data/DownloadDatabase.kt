@@ -13,9 +13,14 @@ object JobStatus {
     const val SAVED = "Saved"
     const val FAILED = "Failed"
     const val CANCELLED = "Cancelled"
+    const val DELETING = "Deleting"
 }
 
-@Entity(tableName = "downloads", indices = [Index(value = ["requestKey"], unique = true)])
+@Entity(tableName = "downloads", indices = [
+    Index(value = ["requestKey"], unique = true),
+    Index(value = ["createdAt"]), Index(value = ["status", "createdAt"]),
+    Index(value = ["sourceId", "status"]), Index(value = ["collection"]), Index(value = ["mediaUri"]),
+])
 data class DownloadJob(
     @PrimaryKey val id: String,
     val url: String,
@@ -52,7 +57,12 @@ data class DownloadJob(
     @ColumnInfo(defaultValue = "0") val downloadSubtitles: Boolean = false,
     @ColumnInfo(defaultValue = "0") val useCookies: Boolean = false,
     @ColumnInfo(defaultValue = "''") val customArgs: String = "",
+    val diagnostic: String? = null,
 )
+
+/** Separate from downloads so refreshing lengths does not invalidate every Library card. */
+@Entity(tableName = "media_stats")
+data class MediaStats(@PrimaryKey val uri: String, val sizeBytes: Long?, val durationMs: Long?, val modified: Long?)
 
 data class JobProgressRow(val id: String, val status: String, val progress: Int)
 
@@ -81,6 +91,10 @@ data class JobOutputProjection(
 @Dao
 interface DownloadDao {
     @Query("SELECT * FROM downloads ORDER BY createdAt DESC") fun observeAll(): Flow<List<DownloadJob>>
+    @Query("SELECT * FROM media_stats") suspend fun mediaStats(): List<MediaStats>
+    @Upsert suspend fun storeStats(rows: List<MediaStats>)
+    @Query("DELETE FROM media_stats WHERE NOT EXISTS (SELECT 1 FROM downloads WHERE mediaUri = media_stats.uri)")
+    suspend fun pruneStats()
     @Query(
         "SELECT id, status, progress FROM downloads " +
             "WHERE status IN ('Queued', 'Downloading', 'Saving', 'Retrying') OR createdAt >= :since " +
@@ -91,7 +105,7 @@ interface DownloadDao {
     @Query("SELECT * FROM downloads WHERE id = :id") suspend fun get(id: String): DownloadJob?
     @Query("SELECT * FROM downloads WHERE url = :url") suspend fun findUrl(url: String): DownloadJob?
     @Query("SELECT * FROM downloads WHERE requestKey = :key") suspend fun findRequest(key: String): DownloadJob?
-    @Query("DELETE FROM downloads WHERE id = :id AND status IN ('Saved', 'Failed', 'Cancelled') AND (status = 'Saved' OR (mediaUri IS NULL AND outputsJson = '[]'))")
+    @Query("DELETE FROM downloads WHERE id = :id AND status IN ('Saved', 'Failed', 'Cancelled', 'Deleting') AND (status = 'Saved' OR (mediaUri IS NULL AND outputsJson = '[]'))")
     suspend fun removeFinished(id: String): Int
     @Query("SELECT * FROM downloads") suspend fun all(): List<DownloadJob>
     @Query("SELECT * FROM downloads WHERE status = 'Saved' AND id != :excludeId AND sourceId = :sourceId")
@@ -112,15 +126,38 @@ interface DownloadDao {
     /** Records what is left while an entry's files are deleted. Only a Saved entry has a primary file. */
     @Query("UPDATE downloads SET outputsJson = :outputs, mediaUri = CASE WHEN status = 'Saved' THEN :primary ELSE NULL END WHERE id = :id")
     suspend fun remainingOutputs(id: String, outputs: String, primary: String?)
+    @Query("UPDATE downloads SET status = 'Deleting', outputsJson = :outputs WHERE id = :id AND status = 'Saved'")
+    suspend fun beginDeletion(id: String, outputs: String): Int
+    @Query("UPDATE downloads SET status = 'Saved', outputsJson = :original WHERE id = :id AND status = 'Deleting'")
+    suspend fun abortDeletion(id: String, original: String)
+    @Query("""UPDATE downloads SET status = 'Failed',
+        mediaUri = CASE WHEN requestKey LIKE 'export:%' THEN mediaUri ELSE NULL END,
+        error = :message WHERE status = 'Deleting'""")
+    suspend fun recoverDeletions(message: String): Int
+    @Query("UPDATE downloads SET status = 'Failed', mediaUri = NULL, outputsJson = :outputs, error = :error WHERE id = :id AND status IN ('Deleting', 'Failed', 'Cancelled')")
+    suspend fun deleteInterrupted(id: String, outputs: String, error: String): Int
     @Query("UPDATE downloads SET status = 'Queued', mediaUri = NULL, progress = 0, attempts = 0 WHERE id = :id AND status = 'Saved'") suspend fun missing(id: String): Int
-    @Query("UPDATE downloads SET unmetered = :unmetered, charging = :charging, maxSizeMb = :limit WHERE id = :id AND status IN ('Failed', 'Cancelled', 'Saved')")
-    suspend fun requestOptions(id: String, unmetered: Boolean, charging: Boolean, limit: Int)
+    // A new submission may match an older request key. Plain Retry never changes the saved options.
+    suspend fun requestOptions(id: String, options: DownloadOptions) = updateRequestOptions(
+        id, options.unmetered, options.charging, options.maxSizeMb, options.subfolderMode,
+        options.filenameTemplate, options.embedMetadata, options.destinationLabel,
+    )
+
+    @Query("""
+        UPDATE downloads SET unmetered = :unmetered, charging = :charging, maxSizeMb = :limit,
+            subfolderMode = :folder, filenameTemplate = :template, embedMetadata = :metadata, destinationLabel = :label
+        WHERE id = :id AND status IN ('Failed', 'Cancelled', 'Saved')
+    """)
+    suspend fun updateRequestOptions(
+        id: String, unmetered: Boolean, charging: Boolean, limit: Int, folder: String,
+        template: String, metadata: Boolean, label: String,
+    )
     @Query("UPDATE downloads SET status = 'Queued', error = NULL WHERE id = :id AND status = 'Downloading'")
     suspend fun interrupted(id: String)
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insert(job: DownloadJob): Long
     @Query("SELECT * FROM downloads WHERE status IN ('Queued', 'Downloading', 'Saving', 'Retrying') ORDER BY createdAt")
     suspend fun incomplete(): List<DownloadJob>
-    @Query("UPDATE downloads SET status = 'Downloading', error = NULL, progress = 0, attempts = :attempt WHERE id = :id AND status NOT IN ('Saved', 'Cancelled', 'Failed')")
+    @Query("UPDATE downloads SET status = 'Downloading', error = NULL, diagnostic = NULL, progress = 0, attempts = :attempt WHERE id = :id AND status IN ('Queued', 'Retrying', 'Downloading', 'Saving')")
     suspend fun start(id: String, attempt: Int): Int
     @Query("UPDATE downloads SET progress = :progress WHERE id = :id AND status = 'Downloading'")
     suspend fun progress(id: String, progress: Int)
@@ -130,16 +167,16 @@ interface DownloadDao {
     suspend fun saved(id: String, title: String, uri: String)
     @Query("UPDATE downloads SET status = 'Saved', progress = 100, title = :title, mediaUri = :uri, outputsJson = :outputs, destinationLabel = :destination, error = NULL WHERE id = :id AND status = 'Saving'")
     suspend fun savedOutputs(id: String, title: String, uri: String, outputs: String, destination: String): Int
-    @Query("UPDATE downloads SET status = :status, error = :error WHERE id = :id AND status != 'Cancelled'")
-    suspend fun failed(id: String, status: String, error: String)
+    @Query("UPDATE downloads SET status = :status, error = :error, diagnostic = :diagnostic WHERE id = :id AND status != 'Cancelled'")
+    suspend fun failed(id: String, status: String, error: String, diagnostic: String? = null)
     @Query("UPDATE downloads SET status = 'Failed', error = :error WHERE id = :id AND status IN ('Queued', 'Downloading', 'Saving', 'Retrying')")
     suspend fun failUnfinished(id: String, error: String): Int
     @Query("UPDATE downloads SET status = 'Cancelled', error = NULL WHERE id = :id AND status IN ('Queued', 'Retrying', 'Downloading')")
     suspend fun cancel(id: String): Int
-    @Query("UPDATE downloads SET status = 'Queued', progress = 0, attempts = 0, error = NULL WHERE id = :id AND status IN ('Failed', 'Cancelled')")
+    @Query("UPDATE downloads SET status = 'Queued', progress = 0, attempts = 0, error = NULL, diagnostic = NULL WHERE id = :id AND status IN ('Failed', 'Cancelled')")
     suspend fun reset(id: String): Int
     @Query("""
-        UPDATE downloads SET status = 'Queued', progress = 0, attempts = 0, error = NULL,
+        UPDATE downloads SET status = 'Queued', progress = 0, attempts = 0, error = NULL, diagnostic = NULL,
             destinationTreeUri = :tree, destinationLabel = :label, maxSizeMb = :limit, slideMusic = :music, requestKey = :key
         WHERE id = :id AND status = 'Failed' AND mediaUri IS NULL AND outputsJson = '[]'
             AND requestKey NOT LIKE 'export:%'
@@ -149,7 +186,7 @@ interface DownloadDao {
 
 const val DOWNLOAD_DATABASE = "downloads.db"
 
-@Database(entities = [DownloadJob::class], version = 5, exportSchema = true)
+@Database(entities = [DownloadJob::class, MediaStats::class], version = 6, exportSchema = true)
 abstract class DownloadDatabase : RoomDatabase() { abstract fun downloads(): DownloadDao }
 
 val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -194,5 +231,17 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
         db.execSQL("ALTER TABLE downloads ADD COLUMN downloadSubtitles INTEGER NOT NULL DEFAULT 0")
         db.execSQL("ALTER TABLE downloads ADD COLUMN useCookies INTEGER NOT NULL DEFAULT 0")
         db.execSQL("ALTER TABLE downloads ADD COLUMN customArgs TEXT NOT NULL DEFAULT ''")
+    }
+}
+
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE downloads ADD COLUMN diagnostic TEXT")
+        db.execSQL("CREATE TABLE media_stats (uri TEXT NOT NULL PRIMARY KEY, sizeBytes INTEGER, durationMs INTEGER, modified INTEGER)")
+        db.execSQL("CREATE INDEX index_downloads_createdAt ON downloads(createdAt)")
+        db.execSQL("CREATE INDEX index_downloads_status_createdAt ON downloads(status,createdAt)")
+        db.execSQL("CREATE INDEX index_downloads_sourceId_status ON downloads(sourceId,status)")
+        db.execSQL("CREATE INDEX index_downloads_collection ON downloads(collection)")
+        db.execSQL("CREATE INDEX index_downloads_mediaUri ON downloads(mediaUri)")
     }
 }

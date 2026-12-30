@@ -94,7 +94,7 @@ internal fun AppUpdatesCardContent(
                     onClick = check,
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.titaniumPressScale(reduceMotion = reduceMotion),
-                ) { Text("Check for app update") }
+                ) { Text(if (value.canRetry) "Retry update check" else "Check for app update") }
             }
             AppUpdateState.Checking -> {
                 Text("Checking for an app update…", Modifier.semantics { liveRegion = LiveRegionMode.Polite })
@@ -110,12 +110,16 @@ internal fun AppUpdatesCardContent(
                         onClick = download,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.titaniumPressScale(reduceMotion = reduceMotion),
-                    ) { Text("Download update") }
+                    ) { Text(if (value.message == null) "Download update" else "Retry download") }
+                    if (value.message != null) {
+                        TextButton(onClick = check) { Text("Check again") }
+                    }
                     TextButton(onClick = deferUpdate) { Text("Not now") }
                 }
             }
             is AppUpdateState.Downloading -> {
-                val progress = (value.bytes.toDouble() / value.update.size).toFloat().coerceIn(0f, 1f)
+                val bytes by value.progress.collectAsStateWithLifecycle()
+                val progress = (bytes.toDouble() / value.update.size).toFloat().coerceIn(0f, 1f)
                 val statusLabel = if (progress >= 1f) "Verifying update…" else "Downloading update…"
                 Row(
                     Modifier.fillMaxWidth(),
@@ -124,7 +128,7 @@ internal fun AppUpdatesCardContent(
                 ) {
                     Text(statusLabel, Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
                     if (progress < 1f) {
-                        SettingsDetail("${Formatter.formatFileSize(context, value.bytes)} of ${Formatter.formatFileSize(context, value.update.size)}")
+                        SettingsDetail("${Formatter.formatFileSize(context, bytes)} of ${Formatter.formatFileSize(context, value.update.size)}")
                     }
                 }
                 if (progress >= 1f) LinearProgressIndicator(Modifier.fillMaxWidth().semanticsLabel("Verifying update"))
@@ -136,7 +140,7 @@ internal fun AppUpdatesCardContent(
                 Text("Version ${value.update.versionName} is ready to install", style = MaterialTheme.typography.titleSmall)
                 Text(
                     buildString {
-                        append("Verified · SHA-256 & signing certificate matched · Build ${BuildConfig.VERSION_CODE} → ${value.update.versionCode}")
+                        append("Verified · SHA-256 and signing continuity checked · Build ${BuildConfig.VERSION_CODE} → ${value.update.versionCode}")
                         if (value.update.signatureVerified) append(" · Signed manifest")
                     },
                     style = MaterialTheme.typography.bodySmall,

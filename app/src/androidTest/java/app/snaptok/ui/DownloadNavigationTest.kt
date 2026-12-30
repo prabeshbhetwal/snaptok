@@ -51,7 +51,13 @@ class DownloadNavigationTest {
             val query = "No matching downloads here"
             val searchField = requireNotNull(device.wait(Until.findObject(search), 10_000))
             searchField.text = query
-            requireNotNull(device.wait(Until.findObject(By.desc("Show library filters")), 10_000)).click()
+            assertTrue("Search result did not settle", device.wait(Until.hasObject(By.text("No matching downloads")), 10_000))
+            val filter = By.desc("Show library filters")
+            val label = requireNotNull(device.wait(Until.findObject(filter), 10_000)) { "Filter label missing" }
+            val filterButton = generateSequence(label) { it.parent }.first { it.isClickable }
+            assertTrue(filterButton.isEnabled)
+            filterButton.click()
+            assertTrue("Filters did not open", device.wait(Until.hasObject(By.desc("Hide library filters")), 10_000))
             requireNotNull(device.wait(Until.findObject(By.text("Saved")), 10_000)).click()
             val activeStatus = By.textStartsWith("Active (")
             val attentionStatus = By.textStartsWith("Needs attention (")

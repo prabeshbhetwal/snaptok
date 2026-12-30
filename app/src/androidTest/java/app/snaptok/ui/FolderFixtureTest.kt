@@ -28,8 +28,8 @@ class FolderFixtureTest {
             "am start -W --activity-clear-task -n ${context.packageName}/.ui.MainActivity"
         )
         assertTrue("SnapTok launch failed: $launch", launch.lineSequence().any { it.trim() == "Status: ok" })
-        assertTrue("SnapTok did not display its Save screen after launch",
-            device.wait(Until.hasObject(By.pkg(context.packageName).text("Save a post")), 25_000))
+        assertTrue("SnapTok did not display its navigation after launch",
+            device.wait(Until.hasObject(By.pkg(context.packageName).text("Settings")), 25_000))
         fun tap(text: String) {
             (device.wait(Until.findObject(By.text(Pattern.compile(Pattern.quote(text), Pattern.CASE_INSENSITIVE))), 10_000)
                 ?: error("Missing folder-picker control: $text")).click()
@@ -45,14 +45,19 @@ class FolderFixtureTest {
             settings.scroll(Direction.DOWN, .8f)
         }
         tap("Choose folder")
-        assertTrue(device.wait(Until.hasObject(By.pkg("com.android.documentsui")), 10_000))
-        val selectedFolder = By.res("com.android.documentsui:id/breadcrumb_text").text("SnapTokCI")
+        val pickerPackage = """com\.(?:google\.)?android\.documentsui"""
+        val picker = Pattern.compile(pickerPackage)
+        val breadcrumb = Pattern.compile("$pickerPackage:id/breadcrumb_text")
+        assertTrue("Android folder picker did not open", device.wait(Until.hasObject(By.pkg(picker)), 10_000))
+        val selectedFolder = By.res(breadcrumb).text("SnapTokCI")
+        assertTrue("Picker did not load", device.wait(Until.hasObject(By.res(breadcrumb)), 10_000))
         if (!device.hasObject(selectedFolder)) {
-            device.findObject(By.res("android:id/title").text("Documents"))?.let {
-                it.click()
-                assertTrue(device.wait(Until.hasObject(By.res("com.android.documentsui:id/breadcrumb_text").text("Documents")), 10_000))
+            val documents = By.res(breadcrumb).text("Documents")
+            if (!device.hasObject(documents)) {
+                requireNotNull(device.wait(Until.findObject(By.pkg(picker).text("Documents")), 10_000)).click()
+                assertTrue(device.wait(Until.hasObject(documents), 10_000))
             }
-            (device.wait(Until.findObject(By.res("android:id/title").text("SnapTokCI")), 10_000)
+            (device.wait(Until.findObject(By.pkg(picker).text("SnapTokCI")), 10_000)
                 ?: error("Isolated folder is missing from the system picker")).click()
         }
         assertTrue("Picker should finish entering the isolated folder before granting it",

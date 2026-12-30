@@ -233,128 +233,32 @@ private val titaniumLight = lightColorScheme(
     inversePrimary = Color(0xFFFFFFFF),
 )
 
-/** Tim Gabe Level-4 Typography: single clean sans family, 4 sizes (26, 16, 14, 12), proportional em line heights for 200% scaling. */
+/** One sans family with distinct steps per role: page title 28, section 20, group 16, row 14, body 16/14/13, labels 14/12/11. Em line heights keep 200% scaling readable. */
+private fun role(size: Float, weight: FontWeight, lineHeight: Float, tracking: Float = 0f) = TextStyle(
+    fontFamily = FontFamily.SansSerif,
+    fontWeight = weight,
+    fontSize = size.sp,
+    lineHeight = lineHeight.em,
+    letterSpacing = tracking.sp,
+    fontFeatureSettings = "tnum",
+)
+
 internal val SnapTokTypography = Typography(
-    displayLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 26.sp,
-        lineHeight = 1.2.em,
-        letterSpacing = (-0.65).sp,
-        fontFeatureSettings = "tnum",
-    ),
-    displayMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 26.sp,
-        lineHeight = 1.2.em,
-        letterSpacing = (-0.65).sp,
-        fontFeatureSettings = "tnum",
-    ),
-    displaySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 26.sp,
-        lineHeight = 1.2.em,
-        letterSpacing = (-0.65).sp,
-        fontFeatureSettings = "tnum",
-    ),
-    headlineLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 26.sp,
-        lineHeight = 1.2.em,
-        letterSpacing = (-0.65).sp,
-        fontFeatureSettings = "tnum",
-    ),
-    headlineMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 26.sp,
-        lineHeight = 1.2.em,
-        letterSpacing = (-0.65).sp,
-        fontFeatureSettings = "tnum",
-    ),
-    headlineSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 1.38.em,
-        letterSpacing = (-0.16).sp,
-        fontFeatureSettings = "tnum",
-    ),
-    titleLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 1.38.em,
-        letterSpacing = (-0.16).sp,
-        fontFeatureSettings = "tnum",
-    ),
-    titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 1.38.em,
-        letterSpacing = (-0.16).sp,
-        fontFeatureSettings = "tnum",
-    ),
-    titleSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 14.sp,
-        lineHeight = 1.42.em,
-        letterSpacing = 0.sp,
-        fontFeatureSettings = "tnum",
-    ),
-    bodyLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 1.42.em,
-        letterSpacing = 0.sp,
-        fontFeatureSettings = "tnum",
-    ),
-    bodyMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 1.42.em,
-        letterSpacing = 0.sp,
-        fontFeatureSettings = "tnum",
-    ),
-    bodySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 1.42.em,
-        letterSpacing = 0.1.sp,
-        fontFeatureSettings = "tnum",
-    ),
-    labelLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 14.sp,
-        lineHeight = 1.3.em,
-        letterSpacing = 0.sp,
-        fontFeatureSettings = "tnum",
-    ),
-    labelMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 12.sp,
-        lineHeight = 1.35.em,
-        letterSpacing = 0.15.sp,
-        fontFeatureSettings = "tnum",
-    ),
-    labelSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 1.35.em,
-        letterSpacing = 0.15.sp,
-        fontFeatureSettings = "tnum",
-    ),
+    displayLarge = role(36f, FontWeight.SemiBold, 1.15f, -0.9f),
+    displayMedium = role(32f, FontWeight.SemiBold, 1.15f, -0.8f),
+    displaySmall = role(30f, FontWeight.SemiBold, 1.18f, -0.7f),
+    headlineLarge = role(28f, FontWeight.SemiBold, 1.2f, -0.6f),
+    headlineMedium = role(24f, FontWeight.SemiBold, 1.22f, -0.4f),
+    headlineSmall = role(20f, FontWeight.SemiBold, 1.28f, -0.2f),
+    titleLarge = role(18f, FontWeight.SemiBold, 1.33f, -0.1f),
+    titleMedium = role(16f, FontWeight.SemiBold, 1.38f, -0.1f),
+    titleSmall = role(14f, FontWeight.SemiBold, 1.42f),
+    bodyLarge = role(16f, FontWeight.Normal, 1.45f),
+    bodyMedium = role(14f, FontWeight.Normal, 1.45f),
+    bodySmall = role(13f, FontWeight.Normal, 1.42f, 0.1f),
+    labelLarge = role(14f, FontWeight.SemiBold, 1.3f),
+    labelMedium = role(12f, FontWeight.SemiBold, 1.35f, 0.15f),
+    labelSmall = role(11f, FontWeight.Medium, 1.35f, 0.2f),
 )
 
 internal val SnapTokShapes = Shapes(
@@ -370,13 +274,67 @@ internal fun snapTokColours(dark: Boolean, amoled: Boolean = false): ColorScheme
     else -> titaniumDark
 }
 
-private val LocalSystemBarsDark = staticCompositionLocalOf<Boolean?> { null }
+/**
+ * Decides who styles the system bar icons. The activity's root theme owns them unless a nested
+ * full-screen theme (player, album) is showing; then the nested theme wins until it leaves, even if
+ * the root recomposes underneath it.
+ */
+internal class SystemBarsOwner(private val apply: (dark: Boolean) -> Unit) {
+    class Entry(var dark: Boolean)
+
+    private var rootDark: Boolean? = null
+    private val nested = ArrayList<Entry>()
+
+    fun root(dark: Boolean) {
+        rootDark = dark
+        if (nested.isEmpty()) apply(dark)
+    }
+
+    fun push(dark: Boolean): Entry = Entry(dark).also {
+        nested += it
+        apply(dark)
+    }
+
+    fun update(entry: Entry, dark: Boolean) {
+        entry.dark = dark
+        if (nested.lastOrNull() === entry) apply(dark)
+    }
+
+    fun pop(entry: Entry) {
+        if (!nested.remove(entry)) return
+        (nested.lastOrNull()?.dark ?: rootDark)?.let(apply)
+    }
+}
+
+private val LocalSystemBarsOwner = staticCompositionLocalOf<SystemBarsOwner?> { null }
 
 private fun Activity.applySystemBars(dark: Boolean) {
     WindowCompat.getInsetsController(window, window.decorView).apply {
         isAppearanceLightStatusBars = !dark
         isAppearanceLightNavigationBars = !dark
     }
+}
+
+@Composable
+private fun rememberSystemBars(dark: Boolean): SystemBarsOwner? {
+    val activity = LocalActivity.current ?: return null
+    val outer = LocalSystemBarsOwner.current
+    if (outer == null) {
+        val owner = remember(activity) { SystemBarsOwner { activity.applySystemBars(it) } }
+        SideEffect { owner.root(dark) }
+        return owner
+    }
+    val latestDark by rememberUpdatedState(dark)
+    val entry = remember(outer) { arrayOfNulls<SystemBarsOwner.Entry>(1) }
+    DisposableEffect(outer) {
+        entry[0] = outer.push(latestDark)
+        onDispose {
+            entry[0]?.let(outer::pop)
+            entry[0] = null
+        }
+    }
+    SideEffect { entry[0]?.let { outer.update(it, dark) } }
+    return outer
 }
 
 @Composable
@@ -406,15 +364,9 @@ fun SnapTokTheme(
         baseSemantics
     }
     val systemReduceMotion = rememberSystemReduceMotion()
-    val activity = LocalActivity.current
-    // The player and album nest a dark theme over the app's own; hand the bars back when they close.
-    val outerDark by rememberUpdatedState(LocalSystemBarsDark.current)
-    SideEffect { activity?.applySystemBars(dark) }
-    DisposableEffect(activity) {
-        onDispose { outerDark?.let { activity?.applySystemBars(it) } }
-    }
+    val systemBars = rememberSystemBars(dark)
     CompositionLocalProvider(
-        LocalSystemBarsDark provides dark,
+        LocalSystemBarsOwner provides systemBars,
         LocalSnapTokSemanticColors provides semantics,
         LocalEffectiveReduceMotion provides (reduceMotion || systemReduceMotion),
     ) {

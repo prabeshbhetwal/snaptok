@@ -6,13 +6,25 @@ The Preview manifest alone requests Android's permission to install packages and
 
 ## Publishing a Preview update
 
+### Optional feed signing
+
+The Android package signature and file hash remain mandatory. To require a separate feed signature, pin the publisher’s Base64-encoded EC public key in `updates/preview-key.spki` before building. Keep the private half in the publisher’s signing service or Keychain. With that file present, a missing or invalid feed signature prevents an update offer.
+
+Generate the exact bytes with `node scripts/sync-preview-feed.mjs --apk PATH --signing-payload`. Sign those bytes using SHA-256 with ECDSA. Supply the detached DER signature to the same command using `--signature-file FILE` in place of `--signing-payload`. Both the generator and the hygiene check verify it. Preserve the signing key for future releases, since previously installed builds will continue to require it.
+
+### Release steps
+
+For a local candidate, run `sh scripts/check-release-hygiene.sh --pending-release`. This allows the published feed to remain one build behind while its own notes and versioned asset name still match. After publishing, run the strict check without the flag.
+
+Use `sh scripts/package-android-apks.sh preview NEW_DIRECTORY PREVIOUS_UNIVERSAL_APK` with the previous verified public release. It builds each architecture in sequence, checks the payload, application ID and signing continuity, and stages the results under versioned filenames. A plain `:app:assemblePreview` builds the universal package only.
+
 1. Add a user-facing release section for the new `versionName` to [`CHANGELOG.md`](../CHANGELOG.md) grouped under `### New`, `### Improved`, and `### Fixed` in plain language (no internal framework, crypto, or database jargon).
 2. Build and validate the next Preview with a higher `versionCode` in `app/build.gradle.kts` and the existing Preview signing certificate. Use the universal Preview APK for the feed so it covers every ABI the app builds for. Keep the smaller ARM64 APK for direct installation where useful.
 3. Publish a versioned GitHub Release (reusing the same `CHANGELOG.md` notes) and upload the universal APK. The repository and its release assets are public. Plan signing and Library migration separately for production distribution, and complete the third-party licence and corresponding-source requirements before distributing the binary. [Third-party notices](../THIRD_PARTY_NOTICES.md)
 4. Sync `updates/preview.json` from `CHANGELOG.md` and the built universal APK, then run the release hygiene gate before pushing to `master`:
 
 ```sh
-node scripts/sync-preview-feed.mjs --apk path/to/SnapTok-2.1.1-build25-universal-preview.apk --tag v2.1.1-preview
+node scripts/sync-preview-feed.mjs --apk path/to/SnapTok-2.2.0-build26-universal-preview.apk --tag v2.2.0-preview
 sh scripts/check-release-hygiene.sh
 ```
 

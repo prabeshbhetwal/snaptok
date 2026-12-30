@@ -10,7 +10,6 @@ import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -36,29 +35,34 @@ class PreviewUpdateFeedTest {
     private val apk = byteArrayOf(1, 2, 3, 4)
     private val hash = "9f64a747e1b97f131fabb6b447296c9b6f0201e79fb3c5356e6c77e89b6a806a"
 
-    @Test fun missingFeedMeansNothingIsPublished() = runBlocking {
+    @Test fun missingFeedCannotConfirmThatTheAppIsUpToDate() {
         val connection = Response(feedUrl, status = 404)
         val feed = PreviewUpdateFeed { url ->
             assertEquals(feedUrl, url.toString())
             connection
         }
 
-        assertNull(feed.check(installedVersionCode = 15, sdkInt = 35))
+        val failure = assertThrows(PreviewUpdateException::class.java) { runBlocking { feed.check(15, 35) } }
+        assertTrue(failure.message.orEmpty().contains("feed is unavailable"))
         assertTrue(connection.disconnected)
     }
 
     @Test fun onlyNewerCompatibleUpdatesAreOffered() = runBlocking {
         val feed = PreviewUpdateFeed { Response(feedUrl, bytes = manifest()) }
 
-        assertEquals(update(), feed.check(installedVersionCode = 15, sdkInt = 35))
-        assertNull(feed.check(installedVersionCode = 16, sdkInt = 35))
-        assertNull(feed.check(installedVersionCode = 17, sdkInt = 35))
-        assertNull(feed.check(installedVersionCode = 15, sdkInt = 28))
+        assertEquals(PreviewUpdateCheck.Available(update()), feed.check(installedVersionCode = 15, sdkInt = 35))
+        assertEquals(PreviewUpdateCheck.UpToDate, feed.check(installedVersionCode = 16, sdkInt = 35))
+        assertEquals(PreviewUpdateCheck.UpToDate, feed.check(installedVersionCode = 17, sdkInt = 35))
+        assertEquals(PreviewUpdateCheck.Incompatible("0.6.4", 29), feed.check(installedVersionCode = 15, sdkInt = 28))
     }
 
     @Test fun malformedOrOversizedFeedCannotOfferAnUpdate() {
         val invalid = listOf(
+            """{"versionName":"\uZZZZ"}""".toByteArray(),
             ByteArray(24 * 1024 + 1),
+            manifest().dropLast(1).toByteArray(),
+            manifest() + " {}".toByteArray(),
+            "{\"versionCode\":1,".toByteArray() + manifest().drop(1).toByteArray(),
             manifest { put("versionCode", "16") },
             manifest { put("versionCode", 0) },
             manifest { put("size", 256 * 1024 * 1024 + 1) },
@@ -75,6 +79,12 @@ class PreviewUpdateFeedTest {
         }
     }
 
+    @Test fun completeJsonInATruncatedResponseCannotOfferAnUpdate() {
+        val bytes = manifest()
+        val feed = PreviewUpdateFeed { Response(feedUrl, bytes = bytes, declaredLength = bytes.size + 1L) }
+        assertThrows(PreviewUpdateException::class.java) { runBlocking { feed.check(15, 35) } }
+    }
+
     @Test fun verifiedDownloadFollowsOnlyTheReleaseCdnAndReportsBytes() = runBlocking {
         val manifest = Response(feedUrl, bytes = manifest())
         val redirect = Response(apkUrl, status = 302, location = cdnUrl)
@@ -84,7 +94,7 @@ class PreviewUpdateFeedTest {
         val destination = folder.newFile("preview.apk")
         val progress = mutableListOf<Long>()
 
-        feed.download(requireNotNull(feed.check(15, 35)), destination) { progress += it }
+        feed.download((feed.check(15, 35) as PreviewUpdateCheck.Available).update, destination) { progress += it }
 
         assertArrayEquals(apk, destination.readBytes())
         assertEquals(listOf(apk.size.toLong()), progress)
@@ -195,7 +205,7 @@ class PreviewUpdateFeedTest {
             val sigBase64 = java.util.Base64.getEncoder().encodeToString(signer.sign())
 
             val validFeed = PreviewUpdateFeed({ Response(feedUrl, bytes = manifest { put("signature", sigBase64) }) }, pubBase64)
-            val verified = requireNotNull(validFeed.check(15, 35))
+            val verified = (validFeed.check(15, 35) as PreviewUpdateCheck.Available).update
             assertTrue(verified.signatureVerified)
 
             val missingSigFeed = PreviewUpdateFeed({ Response(feedUrl, bytes = manifest()) }, pubBase64)

@@ -15,7 +15,9 @@ object SnapIcons {
             stroke = SolidColor(Color.Black), strokeLineWidth = 1.7f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round).build()
     val AddCircleOutline = icon("Save", "M12 3 A9 9 0 1 1 11.99 3 M12 8 V16 M8 12 H16")
     val VideoLibrary = icon("Library", "M5 6 H21 V21 H5 Z M2 3 H18 M10 10 L16 13.5 L10 17 Z")
-    val Tune = icon("Settings", "M4 6 H20 M4 12 H20 M4 18 H20 M8 3 V9 M16 9 V15 M10 15 V21")
+    /** Sliders: filters and per-item options. App settings use [Settings] so the two never look alike. */
+    val Tune = icon("Filters", "M4 6 H20 M4 12 H20 M4 18 H20 M8 3 V9 M16 9 V15 M10 15 V21")
+    val Settings = icon("Settings", gearPath())
     val CloudDownload = icon("Cloud", "M6 17 A5 5 0 0 1 5 7 A7 7 0 0 1 18 7 A5 5 0 0 1 19 17 M12 10 V21 M8 17 L12 21 L16 17")
     val ContentPaste = icon("Paste", "M8 5 H5 V21 H19 V5 H16 M8 3 H16 V7 H8 Z M8 11 H16 M8 15 H14")
     val HighQuality = icon("Quality", "M3 5 H21 V19 H3 Z M7 9 V15 M11 9 V15 M7 12 H11 M15 9 H18 V15 H15 Z")
@@ -50,4 +52,18 @@ object SnapIcons {
     val Sort = icon("Sort", "M4 7 H20 M4 12 H15 M4 17 H10")
     val PhotoLibrary = icon("Photos", "M4 6 H20 V19 H4 Z M8.5 10 A1.5 1.5 0 1 1 8.49 10 M5 17 L10 12.5 L13.5 15.5 L16 13 L19 17")
     val Collections = icon("Collections", "M4 6 H16 V20 L10 16.5 L4 20 Z M8 3 H20 V16")
+}
+
+/** Eight-tooth gear outline around a hub ring, generated so it stays on the shared 24-unit stroke grid. */
+internal fun gearPath(teeth: Int = 8, outer: Double = 9.6, inner: Double = 7.4, hub: Double = 3.0): String {
+    val points = teeth * 4
+    val outline = (0 until points).joinToString(" ") { i ->
+        val radius = if (i % 4 == 1 || i % 4 == 2) outer else inner
+        val angle = 2 * Math.PI * i / points
+        val x = 12 + radius * kotlin.math.cos(angle)
+        val y = 12 + radius * kotlin.math.sin(angle)
+        (if (i == 0) "M" else "L") + String.format(java.util.Locale.US, "%.2f %.2f", x, y)
+    }
+    val top = String.format(java.util.Locale.US, "%.2f", 12 - hub)
+    return "$outline Z M12 $top A$hub $hub 0 1 1 11.99 $top"
 }

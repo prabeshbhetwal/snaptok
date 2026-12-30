@@ -104,8 +104,8 @@ internal fun CurrentPostSettings() {
         Column(Modifier.weight(1f)) {
             Text("1-tap current-post capture", style = MaterialTheme.typography.titleSmall)
             Text(
-                if (enabled) "Browsers + TikTok, YouTube, Instagram, X, Reddit, Facebook, Twitch, Pinterest, Threads, Bluesky"
-                else "Tap once while watching to save automatically without copying a link first.",
+                if (enabled) "TikTok and TikTok Lite. In other apps, use Share → SnapTok."
+                else "Tap Floating Save on a TikTok post without copying the link first.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -163,13 +163,13 @@ internal fun CurrentPostSettings() {
 
     if (disclosure) AlertDialog(
         onDismissRequest = { disclosure = false },
-        title = { Text("Enable 1-Tap Save across apps?") },
+        title = { Text("Enable 1-tap save in TikTok?") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("It works in TikTok, in other supported apps (YouTube, YouTube Music, ReVanced, Instagram, X, Reddit, Facebook, Twitch, Pinterest, Threads and Bluesky) and in supported browsers (Chrome, Samsung Internet, Firefox, Firefox Focus, Brave, Edge, Opera, Vivaldi, DuckDuckGo, Arc and Kiwi).")
-                Text("When you tap SnapTok’s Floating Save button, SnapTok uses Android Accessibility to find the link for the post on screen. In a browser it finds the address bar and reads the link in it. In the apps it presses Copy link if it is visible, or Share first and then Copy link. That may open Android’s share sheet, which it then reads to find the copy button, and it may press Back to close it.")
+                Text("When you tap Floating Save in TikTok or TikTok Lite, SnapTok uses Android Accessibility to press Copy link, or Share followed by Copy link.")
+                Text("If Android’s share sheet opens, choose SnapTok yourself. You can also use Share → SnapTok in other apps.")
                 Text("To find those buttons it reads the text and labels visible on that screen, which can include captions, comments or messages. It skips password fields and, apart from the post link, does not save or send what it reads. Copying a link replaces what is on your clipboard.")
-                Text("While the service is enabled, Android keeps it connected and tells it when the screen changes in supported apps and browsers. SnapTok reads the screen only after your tap and takes no screenshots. Capture can fail or ask you to choose, and a short hint about a failure is kept in memory. The link is saved on this device, and SnapTok contacts the site to download the post.")
+                Text("While the service is enabled, Android keeps it connected and sends window changes from supported TikTok apps to keep the accessibility cache current. SnapTok reads the screen only after your tap and takes no screenshots. Capture can fail or ask you to choose, and a short hint about a failure is kept in memory. The link is saved on this device, and SnapTok contacts the site to download the post.")
             }
         },
         confirmButton = {

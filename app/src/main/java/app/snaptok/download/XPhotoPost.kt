@@ -23,6 +23,7 @@ internal object XPhotoPost {
     private val hosts = setOf("x.com", "www.x.com", "mobile.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com")
     private val path = Regex("/(?:[A-Za-z0-9_]+/status|i/web/status)/([0-9]{6,})(?:/(photo|video)/([1-9][0-9]*))?/?")
     private val assetPath = Regex("/media/[A-Za-z0-9_-]+(?:\\.(?:jpg|jpeg|png|webp))?")
+    private val previewImage = Regex("""<meta\b(?=[^>]*(?:og|twitter):image)(?=[^>]*https://pbs\.twimg\.com/media/)[^>]*>""", RegexOption.IGNORE_CASE)
     private val assetQuery = Regex("(?:name=orig|(?:format=(?:jpg|jpeg|png|webp)&name=orig))")
     // Not 401: the page is always read without an account, so advice to sign in would not help.
     private val temporaryStatus = setOf(403, 408, 429, 500, 502, 503, 504)
@@ -38,13 +39,28 @@ internal object XPhotoPost {
         return if (query == null) hasExtension else assetQuery.matches(query) && (hasExtension || query.startsWith("format="))
     }
 
-    suspend fun load(url: String): PhotoPost? {
+    suspend fun load(url: String, extractor: NativeExtractor): PhotoPost? {
         val requested = route(url) ?: return null
         if (requested.kind == "video") return null
         return try {
             runInterruptible(Dispatchers.IO) {
                 val html = readPage(requested.id) ?: return@runInterruptible null
-                parse(html, requested.id)?.takeIf { requested.position <= it.images.size }
+                parse(html, requested.id)?.let { return@runInterruptible it.takeIf { requested.position <= it.images.size } }
+                val reason = unavailable(html, requested.id)
+                if (reason != null && focalResults(html, requested.id).none()) {
+                    // The static page may be only a JavaScript shell. Ask the bundled public extractor for metadata.
+                    val data = try {
+                        extractor.execute(listOf("--dump-single-json", "--skip-download", "--ignore-no-formats-error",
+                            "--socket-timeout", "10", "--retries", "0", "--", "snaptokxphotos:" + requested.id))
+                    } catch (error: NativeExtractorException) {
+                        val failure = app.snaptok.core.FailurePolicy.classify(error)
+                        if (failure.retryable || failure.message.startsWith("The source is limiting")) throw error
+                        throw PhotoPostException(reason)
+                    }
+                    nativeAlbum(data, requested.id)?.let { return@runInterruptible it.takeIf { requested.position <= it.images.size } }
+                }
+                if (reason != null) throw PhotoPostException(reason)
+                null
             }
         } catch (error: IOException) {
             currentCoroutineContext().ensureActive()
@@ -52,14 +68,24 @@ internal object XPhotoPost {
         }
     }
 
+    internal fun nativeAlbum(data: String, expectedId: String): PhotoPost? {
+        if (data.length > MAX_PAGE_BYTES) return null
+        val status = try { JSONObject(data) } catch (_: JSONException) { return null }
+        if (status.optString("id") != expectedId) return null
+        val media = status.optJSONArray("snaptok_photos") ?: return null
+        val images = orderedImages(media) ?: return null
+        if (!matchesOrdinals(expectedId, media, media)) return null
+        val caption = status.optString("title").take(4000)
+        return PhotoPost(expectedId, caption.trim().take(100).ifBlank { "X photos" },
+            status.optString("uploader").take(200), caption, images)
+    }
+
     internal fun parse(html: String, expectedId: String): PhotoPost? {
         if (html.length > MAX_PAGE_BYTES) return null
         var photos: PhotoPost? = null
         var referencedImages: List<List<String>>? = null
-        for (block in script.findAll(html)) for (payload in payloads(block.groupValues[1])) {
-            val focal = payload.optJSONObject("data")?.optJSONObject("tweet_result_by_rest_id") ?: continue
-            if (focal.optString("rest_id") != expectedId) continue
-            val tweet = focal.optJSONObject("result") ?: return null
+        for (focal in focalResults(html, expectedId)) {
+            val tweet = unwrap(focal) ?: return null
             if (tweet.optString("rest_id") != expectedId || tweet.optString("__typename") != "Tweet") return null
             val media = tweet.optJSONArray("media_entities2") ?: return null
             val images = orderedImages(media) ?: return null
@@ -69,12 +95,46 @@ internal object XPhotoPost {
             // The richer payload includes the indexed attachment list. Compact copies alone do not prove completeness.
             val links = tweet.optJSONObject("legacy")?.optJSONObject("entities")?.optJSONArray("media") ?: continue
             if (links.length() != images.size || !matchesOrdinals(expectedId, media, links)) return null
-            val caption = tweet.optJSONObject("details")?.optString("full_text").orEmpty().take(4_000)
-            val creator = tweet.optJSONObject("core")?.optJSONObject("user_results")?.optJSONObject("result")
-                ?.optJSONObject("core")?.optString("screen_name").orEmpty().take(200)
+            // Captions and names moved between payload versions. Neither one decides which photos are saved.
+            val caption = (tweet.optJSONObject("details")?.optString("full_text")?.takeIf { it.isNotEmpty() }
+                ?: tweet.optJSONObject("legacy")?.optString("full_text").orEmpty()).take(4_000)
+            val user = tweet.optJSONObject("core")?.optJSONObject("user_results")?.optJSONObject("result")
+            val creator = (user?.optJSONObject("core")?.optString("screen_name")?.takeIf { it.isNotEmpty() }
+                ?: user?.optJSONObject("legacy")?.optString("screen_name").orEmpty()).take(200)
             photos = PhotoPost(expectedId, caption.trim().take(100).ifBlank { "X photos" }, creator, caption, images)
         }
         return photos
+    }
+
+    /** Every structured result for the focal post, under either name X has used for it. */
+    private fun focalResults(html: String, expectedId: String): Sequence<JSONObject> =
+        script.findAll(html).flatMap { payloads(it.groupValues[1]) }.mapNotNull { payload ->
+            val data = payload.optJSONObject("data")
+            (data?.optJSONObject("tweet_result_by_rest_id") ?: data?.optJSONObject("tweetResult"))
+                // The newer name omits the outer id, so the inner post names it instead.
+                ?.takeIf { focal -> focal.optString("rest_id").ifEmpty { unwrap(focal)?.optString("rest_id").orEmpty() } == expectedId }
+        }
+
+    /** A post with visibility limits is wrapped. Its inner post must still be the exact focal post. */
+    private fun unwrap(focal: JSONObject): JSONObject? {
+        val result = focal.optJSONObject("result") ?: return null
+        return if (result.optString("__typename") == "TweetWithVisibilityResults") result.optJSONObject("tweet") else result
+    }
+
+    /** Why a page that is not a readable album still settles the outcome, or null to keep the generic result. */
+    internal fun unavailable(html: String, expectedId: String): String? {
+        if (html.length > MAX_PAGE_BYTES) return null
+        val results = focalResults(html, expectedId).toList()
+        if (results.any { unwrap(it)?.optString("__typename").orEmpty() in setOf("TweetTombstone", "TweetUnavailable") }) {
+            return "X says this post is unavailable. It may be deleted, protected or limited to signed-in viewers. Nothing was saved."
+        }
+        if (results.isNotEmpty()) return null
+        // No structured post data at all: the static shell X serves without running its scripts.
+        return if (previewImage.containsMatchIn(html)) {
+            "X showed only a preview image of this post, so SnapTok could not confirm the full photo album. Nothing was saved. Open the original post on X to check it."
+        } else {
+            "X returned its page without this post's public data, so SnapTok could not check it for photos. SnapTok does not sign in to X. Open the original post on X to check it."
+        }
     }
 
     private fun orderedImages(media: JSONArray): List<List<String>>? {

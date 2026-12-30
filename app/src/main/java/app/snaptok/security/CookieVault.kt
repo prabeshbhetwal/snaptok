@@ -201,11 +201,11 @@ class CookieVault(
             withContext(Dispatchers.IO) {
                 if (!enabled()) return@withContext null
                 if (!hasCookies()) throw IOException("No cookies are stored in the Cookies Vault.")
-                val meta = if (metaFile.isFile) {
-                    runCatching { readMeta() }.getOrNull()
-                } else {
-                    null
-                } ?: return@withContext null
+                val meta = try {
+                    readMeta()
+                } catch (error: IOException) {
+                    throw CookieVaultCorruptedException("Could not read Cookies Vault settings.", error)
+                }
                 val decrypted = cipherBackend.decrypt(dataFile.readBytes())
                 try {
                     val raw = decrypted.toString(Charsets.UTF_8)
@@ -343,7 +343,7 @@ class CookieVault(
                         activeCount = parts[2].toIntOrNull() ?: 0,
                         expiredCount = parts[3].toIntOrNull() ?: 0,
                         earliestExpiryEpochSec = parts[4].toLongOrNull()?.takeIf { it > 0L },
-                        enabled = parts[5].toBooleanStrictOrNull() ?: true,
+                        enabled = parts[5].toBooleanStrictOrNull() ?: throw IOException("Invalid domain setting."),
                     )
                 }
             } else {
@@ -352,6 +352,10 @@ class CookieVault(
         }
         val cookieCount = fields["cookieCount"]?.toIntOrNull()
             ?: throw IOException("Corrupted cookie vault metadata.")
+        if (fields["version"] == "2" && (domains.isEmpty() || domains.size != fields["domainCount"]?.toIntOrNull() ||
+                domains.distinctBy { it.domain }.size != domains.size || domains.sumOf { it.cookieCount } != cookieCount)) {
+            throw IOException("Incomplete Cookies Vault settings.")
+        }
         return CookieVaultSummary(
             cookieCount = cookieCount,
             domainCount = fields["domainCount"]?.toIntOrNull() ?: domains.size,
@@ -546,7 +550,14 @@ class CookieVault(
                 val includeSubdomains = fields[1].trim().uppercase(Locale.ROOT)
                 val path = fields[2].trim()
                 val secure = fields[3].trim().uppercase(Locale.ROOT)
-                val expiry = fields[4].trim().toLongOrNull()
+                // Some exporters use decimal Unix seconds. Never round a positive fraction down to the session sentinel.
+                val rawExpiry = fields[4].trim()
+                val seconds = rawExpiry.substringBefore('.')
+                val fraction = rawExpiry.substringAfter('.', "")
+                val expiry = seconds.toLongOrNull()?.takeIf {
+                    '.' !in rawExpiry || (fraction.isNotEmpty() && fraction.all { digit -> digit in '0'..'9' } &&
+                        (it > 0L || fraction.all { digit -> digit == '0' }))
+                }
                 val name = fields[5].trim()
 
                 val normalizedDomain = rawDomain.trimStart('.').lowercase(Locale.ROOT)
@@ -558,7 +569,8 @@ class CookieVault(
                 ) {
                     throw IllegalArgumentException("Invalid Netscape cookie entry on line $lineNumber.")
                 }
-                val canonicalLine = if (isHttpOnly) "$HTTP_ONLY_PREFIX$candidate" else line
+                val normalized = fields.toMutableList().apply { this[4] = expiry.toString() }.joinToString("\t")
+                val canonicalLine = if (isHttpOnly) "$HTTP_ONLY_PREFIX$normalized" else normalized
                 entries += NetscapeLine(
                     rawLine = canonicalLine,
                     normalizedDomain = normalizedDomain,

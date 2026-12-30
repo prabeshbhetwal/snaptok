@@ -137,16 +137,26 @@ class CookieVaultTest {
         vault.importCookies(".youtube.com\tTRUE\t/\tTRUE\t${now + 86_400}\tSID\tyt-secret")
         vault.setDomainEnabled("youtube.com", false)
 
-        // Corrupt metadata on disk.
-        File(vaultDir, "cookies.meta").writeText("corrupted-metadata-without-fields")
-        vault.useScopedTempFile(cacheDir, "https://www.youtube.com/watch?v=dQw4w9WgXcQ") { file ->
-            assertNull("Corrupted metadata must fail closed", file)
+        val meta = File(vaultDir, "cookies.meta")
+        val valid = meta.readText()
+        for (broken in listOf(valid.replace("|false", "|unknown"), valid.substringBefore("domain="), "corrupt", null)) {
+            if (broken == null) meta.delete() else meta.writeText(broken)
+            val error = runCatching {
+                vault.useScopedTempFile(cacheDir, "https://www.youtube.com/") { fail("Must stop before extraction") }
+            }.exceptionOrNull()
+            assertTrue(error is CookieVaultCorruptedException)
         }
+    }
 
-        // Missing metadata on disk.
-        File(vaultDir, "cookies.meta").delete()
-        vault.useScopedTempFile(cacheDir, "https://www.youtube.com/watch?v=dQw4w9WgXcQ") { file ->
-            assertNull("Missing metadata must fail closed", file)
+    @Test fun decimalExpiryNormalizesWithoutExtendingValidity() {
+        fun parse(expiry: String) = CookieVault.validateNetscapeCookies(
+            ".example.org\tTRUE\t/\tTRUE\t$expiry\tfixture\tsynthetic", 1_750_000_000L,
+        )
+        assertTrue(parse("1750000001.99").normalized.contains("\t1750000001\t"))
+        assertEquals(1, parse("1750000000.9").expiredCount)
+        assertEquals(0, parse("0.0").expiredCount)
+        for (invalid in listOf("NaN", "1.2.3", "2e9", "0.1", "-3.1", "1.", "9223372036854775808.0")) {
+            assertThrows(IllegalArgumentException::class.java) { parse(invalid) }
         }
     }
 

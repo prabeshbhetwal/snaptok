@@ -17,7 +17,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -45,6 +44,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.snaptok.R
+import app.snaptok.core.AvailableQualities
 import app.snaptok.core.VideoLink
 import app.snaptok.core.VideoQuality
 import app.snaptok.core.canContainPhotoPost
@@ -52,6 +52,7 @@ import app.snaptok.core.parseBatch
 import app.snaptok.core.usesPhotoPostRoute
 import app.snaptok.core.videoPlatform
 import app.snaptok.data.*
+import app.snaptok.download.readPreviewImage
 import app.snaptok.security.PublicNetworkGuard
 import kotlinx.coroutines.flow.filter
 
@@ -82,9 +83,11 @@ private val photoDraftSaver = listSaver<PhotoDraft?, Any>(
     restore = { PhotoDraft(it[0] as String, it[1] as String, it[2] as Int, it[3] as Boolean) }
 )
 
-private val selectedVideosSaver = Saver<Set<Int>, IntArray>(
-    save = { it.toIntArray() },
-    restore = { it.toSet() }
+private data class InspectionSelection(val url: String, val revision: Long, val indices: Set<Int>)
+
+private val inspectionSelectionSaver = listSaver<InspectionSelection?, Any>(
+    save = { selection -> selection?.let { listOf(it.url, it.revision, it.indices.toIntArray()) }.orEmpty() },
+    restore = { InspectionSelection(it[0] as String, it[1] as Long, (it[2] as IntArray).toSet()) },
 )
 
 private fun saveLink(text: String, allowAnyHttps: Boolean) =
@@ -111,22 +114,27 @@ fun SaveScreen(
     var showOnboarding by rememberSaveable { mutableStateOf(false) }
     var help by rememberSaveable { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
-    var selected by rememberSaveable(stateSaver = selectedVideosSaver) { mutableStateOf(setOf(1)) }
+    var selection by rememberSaveable(stateSaver = inspectionSelectionSaver) { mutableStateOf<InspectionSelection?>(null) }
     val busy by model.busy.collectAsStateWithLifecycle()
     val inspecting by model.inspecting.collectAsStateWithLifecycle()
     val qualities by model.qualities.collectAsStateWithLifecycle()
+    val inspectionRevision by model.inspectionRevision.collectAsStateWithLifecycle()
     val presets by model.platformPresets.collectAsStateWithLifecycle()
     val recentCompletedId by model.recentCompletedJobId.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val listState = rememberLazyListState()
 
-    val url = remember(text, batch, settings.allowAnyHttps) {
-        if (batch) null else saveLink(text, settings.allowAnyHttps)
+    val singleLink = remember(text, batch, settings.allowAnyHttps) {
+        if (batch || text.isBlank()) null
+        else runCatching { VideoLink.parse(text, allowAnyHttps = settings.allowAnyHttps, allowPlaylists = true) }
     }
-    val batchLinkCount = remember(text, batch, settings.allowAnyHttps) {
-        if (!batch || text.isBlank()) 0
-        else runCatching { parseBatch(text, allowAnyHttps = settings.allowAnyHttps, allowPlaylists = true).links.size }.getOrDefault(0)
+    val parsedBatch = remember(text, batch, settings.allowAnyHttps) {
+        if (!batch || text.isBlank()) null
+        else runCatching { parseBatch(text, allowAnyHttps = settings.allowAnyHttps, allowPlaylists = true) }
     }
+    val url = singleLink?.getOrNull()?.url
+    val inputError = (singleLink?.exceptionOrNull() ?: parsedBatch?.exceptionOrNull())?.message
+    val batchLinkCount = parsedBatch?.getOrNull()?.links?.size ?: 0
     val isPlaylist = url?.let(VideoLink::isPlaylistUrl) == true
     val photoLink = url?.takeIf(::canContainPhotoPost)
     val photoOnlyRoute = photoLink?.let(::usesPhotoPostRoute) == true
@@ -138,16 +146,39 @@ fun SaveScreen(
     val photoOverride = photoDraft?.takeIf { it.url == photoLink && !effectiveAudio }?.options(defaults)
     val photos = photoOverride ?: defaults
     val folderLabel = saveDestination(batch, effectiveAudio, photoOnlyRoute, photos)
-    val playlistSelectedActive = !batch && qualities?.isPlaylist == true && qualities?.items?.isNotEmpty() == true
-    val ctaLabel = saveCtaLabel(
-        busy = busy,
-        audio = effectiveAudio,
-        batch = batch,
-        batchLinkCount = batchLinkCount,
-        isPlaylist = playlistSelectedActive,
-        selectedCount = selected.size,
-        photoOnlyRoute = photoOnlyRoute,
-    )
+    val inspected = qualities?.takeIf { !inspecting && it.url == url }
+    val storedSelection = selection?.takeIf { it.url == inspected?.url && it.revision == inspectionRevision }
+    val selected = storedSelection?.indices ?: when {
+        inspected?.isPlaylist == true -> inspected.selectAll()
+        else -> setOf(inspected?.items?.firstOrNull()?.index ?: 1)
+    }
+    val playlistAction = url?.let { playlistStep(it, settings.playlistMode) }
+    val inspectFromCta = playlistAction == PlaylistStep.ASK && inspected?.isPlaylist != true
+    val playlistCap = settings.playlistCap.coerceIn(1, 100)
+    val selectionError = when {
+        inspected?.isPlaylist == true && inspected.items.isEmpty() -> LinkSubmission.emptyPlaylist(inspected.unreadable)
+        inspected?.isPlaylist == true && playlistCap == 1 && selected.size > 1 ->
+            "Choose one item in Options. ${selected.size} are selected."
+        inspected?.isPlaylist == true && selected.size > playlistCap ->
+            "Choose up to $playlistCap items in Options. ${selected.size} are selected."
+        inspected != null && selected.isEmpty() -> "Choose at least one video in Options."
+        else -> null
+    }
+    val ctaLabel = when {
+        inspecting -> if (isPlaylist) "Reading playlist…" else "Checking formats…"
+        !busy && inspectFromCta -> "Inspect playlist"
+        !busy && inspected?.isPlaylist != true && playlistAction == PlaylistStep.EXPAND -> "Download playlist"
+        !busy && inspected?.isPlaylist == true && selectionError != null && selected.isEmpty() -> "Download selected items"
+        else -> saveCtaLabel(
+            busy = busy,
+            audio = effectiveAudio,
+            batch = batch,
+            batchLinkCount = batchLinkCount,
+            isPlaylist = inspected?.isPlaylist == true,
+            selectedCount = selected.size,
+            photoOnlyRoute = photoOnlyRoute,
+        )
+    }
     val overrideBadges = activeSaveOverrideBadges(
         batch = batch,
         audio = audio,
@@ -165,7 +196,7 @@ fun SaveScreen(
     LaunchedEffect(model) {
         model.events.collect { event ->
             if (event is UiEvent.Accepted && model.input.value.isEmpty()) {
-                selected = setOf(1)
+                selection = null
                 photoDraft = null
                 qualityOverride = null
                 model.invalidateQualities()
@@ -173,12 +204,12 @@ fun SaveScreen(
         }
     }
 
-    // Auto-expand options when playlist inspection returns items so the user can pick tracks seamlessly.
-    LaunchedEffect(qualities) {
-        val current = qualities
-        if (current != null && current.isPlaylist && current.items.isNotEmpty()) {
-            optionsExpanded = true
-            selected = current.items.map { it.index }.toSet()
+    LaunchedEffect(inspected, inspectionRevision) {
+        if (inspected != null && model.qualities.value === inspected && !model.inspecting.value &&
+            model.inspectionRevision.value == inspectionRevision &&
+            selection?.let { it.url == inspected.url && it.revision == inspectionRevision } != true) {
+            selection = InspectionSelection(inspected.url, inspectionRevision, selected)
+            if (inspected.isPlaylist || inspected.items.size > 1) optionsExpanded = true
         }
     }
 
@@ -198,23 +229,30 @@ fun SaveScreen(
 
     fun change(value: String) {
         val next = value.take(if (batch) 100_000 else 16_384)
-        if (batch || saveLink(next, settings.allowAnyHttps) != url) photoDraft = null
+        if (next == model.input.value) return
+        val nextUrl = if (batch) null else saveLink(next, settings.allowAnyHttps)
+        if (url == null || nextUrl != url) {
+            photoDraft = null
+            qualityOverride = null
+            selection = null
+            model.invalidateQualities()
+        }
         model.input.value = next
-        qualityOverride = null
-        selected = setOf(1)
-        model.invalidateQualities()
     }
 
     fun selectBatch(enabled: Boolean) {
         if (enabled == batch) return
         batch = enabled
         photoDraft = null
-        change(text)
+        qualityOverride = null
+        selection = null
+        model.invalidateQualities()
+        if (!enabled) model.input.value = text.take(16_384)
     }
 
     val activeJobs = remember(jobs) { jobs.filter(::activeDownload) }
     val liveJob = remember(activeJobs, jobs, recentCompletedId) {
-        activeJobs.firstOrNull { it.status == JobStatus.DOWNLOADING && it.progress in 1..99 }
+        activeJobs.firstOrNull { it.status == JobStatus.DOWNLOADING || it.status == JobStatus.SAVING }
             ?: activeJobs.firstOrNull()
             ?: recentCompletedId?.let { id -> jobs.firstOrNull { it.id == id && it.status == JobStatus.SAVED } }
     }
@@ -250,24 +288,96 @@ fun SaveScreen(
     val detectedStatus = when {
         batch && batchLinkCount > 0 -> "Batch mode · $batchLinkCount valid ${if (batchLinkCount == 1) "link" else "links"} ready"
         batch -> "Batch mode · Paste up to 50 links"
-        playlistSelectedActive -> "${platformDisplayName(platform.orEmpty())} · ${selected.size} of ${qualities?.items?.size ?: 0} items selected"
+        inspected?.isPlaylist == true && inspected.items.isNotEmpty() ->
+            "${platformDisplayName(platform.orEmpty())} · ${selected.size} of ${inspected.items.size} items selected"
         platform != null && isPlaylist -> "${platformDisplayName(platform)} · Playlist detected"
         platform != null && photoOnlyRoute -> "${platformDisplayName(platform)} · Photo post detected"
         platform != null && punycodeHost -> "${platformDisplayName(platform)} · International (Punycode) domain · Ready to save"
         platform != null -> "${platformDisplayName(platform)} · Ready to save"
         else -> null
     }
-    val downloadEnabled = text.isNotBlank() && !busy && (batch || selected.isNotEmpty())
-    val needsSelection = !batch && selected.isEmpty()
-    val onPaste: () -> Unit = {
+    val validInput = if (batch) batchLinkCount > 0 else url != null
+    val downloadEnabled = validInput && !busy && !inspecting && selectionError == null
+    fun paste(save: Boolean) {
+        if (model.busy.value || model.inspecting.value) return
         val clip = runCatching { context.getSystemService(ClipboardManager::class.java)?.primaryClip }.getOrNull()
         val pasted = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
-        if (pasted.isNullOrBlank()) model.notify("Copy a video link first") else change(pasted)
+        if (pasted.isNullOrBlank()) {
+            model.notify("Copy a video link first")
+            return
+        }
+        val currentSettings = model.preferences.value
+        val pastedUrl = if (save && !batch && clip?.itemCount == 1) saveLink(pasted, currentSettings.allowAnyHttps) else null
+        val sameLink = pastedUrl != null && pastedUrl == url && model.input.value == text
+        change(pasted)
+        if (pastedUrl == null) return
+        if (oneTapStep(pastedUrl, currentSettings.playlistMode) != PlaylistStep.SINGLE) {
+            model.notify(LinkSubmission.CHOOSE_PLAYLIST)
+            return
+        }
+        val currentInspection = model.qualities.value?.takeIf { it.url == pastedUrl }
+        val indices = when {
+            currentInspection?.isPlaylist == true -> {
+                // This watch link can save its video on its own, regardless of its playlist preview.
+                selection = null
+                model.invalidateQualities()
+                setOf(1)
+            }
+            sameLink -> {
+                if (model.inspectionRevision.value != inspectionRevision || currentInspection !== inspected) return
+                if (selectionError != null) {
+                    optionsExpanded = true
+                    return
+                }
+                selected
+            }
+            else -> setOf(1)
+        }
+        model.enqueueSelection(
+            pasted,
+            qualityOverride.takeIf { sameLink },
+            indices,
+            audio && !usesPhotoPostRoute(pastedUrl),
+            batch = false,
+            photoOverride = photoOverride.takeIf { sameLink },
+        )
+    }
+    val inspect: () -> Unit = {
+        if (!model.busy.value && !model.inspecting.value && model.input.value == text) model.inspect(text)
     }
     val onDownload: () -> Unit = {
-        model.enqueueSelection(text, qualityOverride, selected, effectiveAudio, batch, photoOverride = photoOverride)
+        if (downloadEnabled && model.input.value == text && !model.inspecting.value &&
+            model.inspectionRevision.value == inspectionRevision && model.qualities.value === qualities) {
+            if (inspectFromCta) inspect()
+            else model.enqueueSelection(text, qualityOverride, selected, effectiveAudio, batch, photoOverride = photoOverride)
+        }
     }
     val onFolderClick: () -> Unit = { folder(platform.takeIf { preset != null }) }
+    val cancelInspection = if (inspecting) model::cancelInspection else null
+
+    @Composable
+    fun InputContent() {
+        SaveInputHeader(
+            text = text,
+            batch = batch,
+            busy = busy,
+            reduceMotion = settings.reduceMotion,
+            detectedStatus = detectedStatus,
+            inputError = inputError,
+            optionsExpanded = optionsExpanded,
+            overrideBadges = overrideBadges,
+            onChange = ::change,
+            onPaste = { paste(save = false) },
+            onPasteAndSave = { paste(save = true) },
+            inspect = inspect.takeIf { url != null && !photoOnlyRoute && !inspecting &&
+                (!inspectFromCta || inspected != null) },
+            isPlaylist = isPlaylist,
+            inspected = inspected,
+            inspecting = inspecting,
+            toggleOptions = { optionsExpanded = !optionsExpanded; menu = false },
+            onHelp = { help = true },
+        )
+    }
 
     @Composable
     fun OptionsCardContent() {
@@ -347,73 +457,57 @@ fun SaveScreen(
                     batch && qualityOverride == null -> "Quality by platform"
                     else -> VideoQuality.label(quality)
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap), verticalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
-                    Box {
-                        OutlinedButton(
-                            onClick = { menu = true },
-                            enabled = qualityEnabled,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.semantics {
-                                contentDescription = "Video quality, $qualityButtonLabel"
-                                stateDescription = if (menu) "Expanded" else "Collapsed"
-                            },
-                        ) {
-                            Icon(SnapIcons.HighQuality, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(qualityButtonLabel)
-                        }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            if (qualityOverride != null) DropdownMenuItem(text = { Text("Use default quality") }, onClick = {
-                                qualityOverride = null
-                                menu = false
-                            })
-                            val heights = qualities?.heights?.let { listOf(0) + it } ?: VideoQuality.defaults
-                            heights.forEach { value ->
-                                DropdownMenuItem(text = { Text(VideoQuality.label(value)) }, onClick = { qualityOverride = value; menu = false })
-                            }
-                        }
+                Box {
+                    OutlinedButton(
+                        onClick = { menu = true },
+                        enabled = qualityEnabled,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.semantics {
+                            contentDescription = "Video quality, $qualityButtonLabel"
+                            stateDescription = if (menu) "Expanded" else "Collapsed"
+                        },
+                    ) {
+                        Icon(SnapIcons.HighQuality, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(qualityButtonLabel)
                     }
-                    if (!photoOnlyRoute) {
-                        OutlinedButton(
-                            onClick = { model.inspect(text) },
-                            enabled = !batch && text.isNotBlank() && !busy && !inspecting,
-                            shape = RoundedCornerShape(14.dp),
-                        ) {
-                            Text(
-                                when {
-                                    inspecting -> "Checking…"
-                                    isPlaylist -> "Inspect playlist"
-                                    else -> "Check video formats"
-                                },
-                            )
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        if (qualityOverride != null) DropdownMenuItem(text = { Text("Use default quality") }, onClick = {
+                            qualityOverride = null
+                            menu = false
+                        })
+                        val heights = inspected?.heights?.let { listOf(0) + it } ?: VideoQuality.defaults
+                        heights.forEach { value ->
+                            DropdownMenuItem(text = { Text(VideoQuality.label(value)) }, onClick = { qualityOverride = value; menu = false })
                         }
                     }
                 }
-                qualities?.takeUnless { batch }?.let { result ->
+                if (inspected != null && (inspected.items.size > 1 || inspected.isPlaylist && inspected.items.isNotEmpty())) {
+                    val result = inspected
+                    fun choose(indices: Set<Int>) {
+                        selection = InspectionSelection(result.url, inspectionRevision, indices)
+                    }
                     TitaniumHairline()
-                    Text(result.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    if (result.items.size > 1) {
-                        Text(
-                            "${if (result.isPlaylist) "Playlist items" else "Choose videos"} · ${selected.size}/${result.items.size} selected",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
-                            TextButton(onClick = { selected = result.selectAll() }, enabled = !busy) { Text("Select all") }
-                            TextButton(onClick = { selected = emptySet() }, enabled = !busy) { Text("Clear") }
-                        }
-                        result.items.forEach { item ->
-                            Row(
-                                Modifier.fillMaxWidth().heightIn(min = SnapTokLayout.TouchTarget)
-                                    .toggleable(item.index in selected, enabled = !busy, role = Role.Checkbox) {
-                                        selected = result.select(selected, item.index, it)
-                                    },
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Checkbox(checked = item.index in selected, onCheckedChange = null, enabled = !busy)
-                                Spacer(Modifier.width(SnapTokLayout.ItemGap))
-                                Text(item.position?.let { "$it. ${item.title}" } ?: item.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            }
+                    Text(
+                        "${if (result.isPlaylist) "Playlist items" else "Choose videos"} · ${selected.size}/${result.items.size} selected",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap)) {
+                        TextButton(onClick = { choose(result.selectAll()) }, enabled = !busy) { Text("Select all") }
+                        TextButton(onClick = { choose(emptySet()) }, enabled = !busy) { Text("Clear") }
+                    }
+                    result.items.forEach { item ->
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = SnapTokLayout.TouchTarget)
+                                .toggleable(item.index in selected, enabled = !busy, role = Role.Checkbox) {
+                                    choose(result.select(selected, item.index, it))
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(checked = item.index in selected, onCheckedChange = null, enabled = !busy)
+                            Spacer(Modifier.width(SnapTokLayout.ItemGap))
+                            Text(item.position?.let { "$it. ${item.title}" } ?: item.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -438,22 +532,25 @@ fun SaveScreen(
 
     fun LazyListScope.activityColumnItems() {
         if (liveJob != null) item("fluid-capsule") {
+            val details = currentTransfer(liveJob)
+            val percent = details?.percent ?: liveJob.progress
             val isSaved = liveJob.status == JobStatus.SAVED
             val indeterminate = !isSaved && (
                 liveJob.status == JobStatus.QUEUED ||
                     liveJob.status == JobStatus.RETRYING ||
-                    (liveJob.status == JobStatus.DOWNLOADING && liveJob.progress <= 0)
+                    (liveJob.status == JobStatus.DOWNLOADING && percent !in 1..99)
                 )
             val progressValue = when {
                 isSaved -> 1f
                 liveJob.status == JobStatus.SAVING -> 0.96f
-                liveJob.status == JobStatus.DOWNLOADING && liveJob.progress in 1..99 -> liveJob.progress / 100f
+                liveJob.status == JobStatus.DOWNLOADING && percent in 1..99 -> percent / 100f
                 else -> null
             }
-            val queueBadge = if (!isSaved && activeJobs.size > 1) "+${activeJobs.size - 1} queued" else null
+            val waiting = activeJobs.count { it.status == JobStatus.QUEUED || it.status == JobStatus.RETRYING }
+            val queueBadge = if (waiting > 0 && activeJobs.size > 1) "$waiting queued" else null
             TitaniumFluidCapsule(
-                title = liveJob.title,
-                subtitle = capsuleSubtitle(liveJob),
+                title = if (liveJob.title == "Video" && !isSaved) videoPlatform(liveJob.url) else liveJob.title,
+                subtitle = details?.let { transferLabel(it, compact = true) } ?: capsuleSubtitle(liveJob),
                 progress = progressValue,
                 completed = isSaved,
                 error = liveJob.status == JobStatus.FAILED,
@@ -461,12 +558,18 @@ fun SaveScreen(
                 indeterminate = indeterminate,
                 queueBadge = queueBadge,
                 trailing = {
-                    val action = capsuleAction(liveJob)
-                    TextButton(onClick = {
-                        if (isSaved) model.dismissRecentCompletion()
-                        if (action == "Play") model.openJob(liveJob.id) else showDownload(liveJob.id)
-                    }) {
-                        Text(action)
+                    if (liveJob.status == JobStatus.DOWNLOADING || liveJob.status == JobStatus.QUEUED || liveJob.status == JobStatus.RETRYING) {
+                        IconButton(onClick = { model.cancel(liveJob.id) }) {
+                            Icon(SnapIcons.Close, "Cancel download")
+                        }
+                    } else {
+                        val action = capsuleAction(liveJob)
+                        TextButton(onClick = {
+                            if (isSaved) model.dismissRecentCompletion()
+                            if (action == "Play") model.openJob(liveJob.id) else showDownload(liveJob.id)
+                        }) {
+                            Text(action)
+                        }
                     }
                 },
             )
@@ -483,10 +586,10 @@ fun SaveScreen(
         }
 
         item("recent-saves") {
-            RecentSaves(jobs, library, model::openJob, showDownload, excludeId = liveJob?.id)
+            RecentSaves(jobs, library, model::openJob, showDownload, excludeId = liveJob?.takeIf(::activeDownload)?.id)
         }
 
-        item("notification-permission") {
+        if (jobs.isNotEmpty()) item("notification-permission") {
             NotificationPermissionCard(settings.notificationsEnabled, reduceMotion = settings.reduceMotion)
         }
     }
@@ -502,32 +605,19 @@ fun SaveScreen(
                 contentPadding = PaddingValues(start = SnapTokLayout.PagePadding, end = SnapTokLayout.PagePadding, top = SnapTokLayout.SectionGap, bottom = bottomPad),
                 verticalArrangement = Arrangement.spacedBy(SnapTokLayout.SectionGap),
             ) {
-                item("save-input") {
-                    SaveInputHeader(
-                        text = text,
-                        batch = batch,
-                        busy = busy,
-                        reduceMotion = settings.reduceMotion,
-                        detectedStatus = detectedStatus,
-                        optionsExpanded = optionsExpanded,
-                        overrideBadges = overrideBadges,
-                        onChange = ::change,
-                        onPaste = onPaste,
-                        toggleOptions = { optionsExpanded = !optionsExpanded; menu = false },
-                        onHelp = { help = true },
-                    )
-                }
+                item("save-input") { InputContent() }
                 if (optionsExpanded) item("download-options") { OptionsCardContent() }
                 item("inline-action") {
                     SaveCommitSection(
                         folderLabel = folderLabel,
                         ctaLabel = ctaLabel,
-                        busy = busy,
+                        working = busy || inspecting,
                         downloadEnabled = downloadEnabled,
-                        needsSelection = needsSelection,
+                        selectionError = selectionError,
                         reduceMotion = settings.reduceMotion,
                         folder = onFolderClick,
                         download = onDownload,
+                        cancelInspection = cancelInspection,
                     )
                 }
             }
@@ -546,29 +636,22 @@ fun SaveScreen(
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         SaveForm(
             listState = listState,
-            text = text,
-            detectedStatus = detectedStatus,
-            batch = batch,
             ctaLabel = ctaLabel,
-            busy = busy,
+            working = busy || inspecting,
             reduceMotion = settings.reduceMotion,
             folderLabel = folderLabel,
-            optionsExpanded = optionsExpanded,
-            overrideBadges = overrideBadges,
-            onChange = ::change,
-            onPaste = onPaste,
-            toggleOptions = { optionsExpanded = !optionsExpanded; menu = false },
-            onHelp = { help = true },
             folder = onFolderClick,
             downloadEnabled = downloadEnabled,
             download = onDownload,
-            needsSelection = needsSelection,
+            selectionError = selectionError,
+            cancelInspection = cancelInspection,
+            input = { InputContent() },
+            options = if (optionsExpanded) ({ OptionsCardContent() }) else null,
             modifier = Modifier
                 .fillMaxHeight()
                 .widthIn(max = if (layout.useRail) SnapTokLayout.MaxContentWidth else androidx.compose.ui.unit.Dp.Unspecified)
                 .fillMaxWidth(),
         ) {
-            if (optionsExpanded) item("download-options") { OptionsCardContent() }
             activityColumnItems()
         }
     }
@@ -587,7 +670,7 @@ private fun SaveEmptyTipsCard(reduceMotion: Boolean, onOpenSettings: () -> Unit)
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Ready when you are", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Share links straight from TikTok, YouTube, Instagram, X, Reddit, or browsers — or turn on the 1-tap Floating Save button.",
+                "Use Share → SnapTok from an app or browser. In TikTok, you can also turn on 1-tap Floating Save.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -596,7 +679,7 @@ private fun SaveEmptyTipsCard(reduceMotion: Boolean, onOpenSettings: () -> Unit)
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.titaniumPressScale(reduceMotion = reduceMotion),
             ) {
-                Icon(SnapIcons.Tune, null, Modifier.size(16.dp))
+                Icon(SnapIcons.Settings, null, Modifier.size(16.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Floating Save & defaults")
             }
@@ -678,10 +761,10 @@ internal fun RecentSaves(
                         val imported = job.requestKey.startsWith("import:") || job.url == "snaptok:import"
                         val platformLabel = if (imported) "Imported" else platformDisplayName(videoPlatform(job.url))
                         val detailSuffix = when {
-                            !ready -> capsuleSubtitle(job)
+                            !ready -> currentTransfer(job)?.let { transferLabel(it, compact = true) } ?: capsuleSubtitle(job)
                             album.isAlbum && album.pages.size > 1 -> album.countLabel
                             media != null && media.durationMs > 0L -> buildString {
-                                append(formatDurationClock(media.durationMs / 1000L))
+                                append(mediaDurationLabel(media.durationMs))
                                 sizeBytes?.let { append(" · ${Formatter.formatFileSize(context, it)}") }
                             }
                             sizeBytes != null -> Formatter.formatFileSize(context, sizeBytes)
@@ -728,10 +811,16 @@ private fun SaveInputHeader(
     busy: Boolean,
     reduceMotion: Boolean,
     detectedStatus: String?,
+    inputError: String? = null,
     optionsExpanded: Boolean,
     overrideBadges: List<String>,
     onChange: (String) -> Unit,
     onPaste: () -> Unit,
+    onPasteAndSave: () -> Unit,
+    inspect: (() -> Unit)? = null,
+    isPlaylist: Boolean = false,
+    inspected: AvailableQualities? = null,
+    inspecting: Boolean = false,
     toggleOptions: () -> Unit,
     onHelp: () -> Unit,
 ) {
@@ -746,12 +835,29 @@ private fun SaveInputHeader(
                 Icon(SnapIcons.Info, "How sharing works", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        SaveLinkField(text, onChange, batch, busy, detectedStatus)
+        SaveLinkField(text, onChange, batch, busy, supportingStatus = inputError ?: detectedStatus, isError = inputError != null)
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(SnapTokLayout.ItemGap),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            PasteLinkButton(onPaste, enabled = !busy, reduceMotion = reduceMotion)
+            val pasteEnabled = !busy && !inspecting
+            PasteLinkButton(onPaste, enabled = pasteEnabled, reduceMotion = reduceMotion)
+            if (!batch) PasteLinkButton(
+                onPasteAndSave,
+                enabled = pasteEnabled,
+                reduceMotion = reduceMotion,
+                label = "Paste & Save",
+                primary = true,
+            )
+            if (inspect != null) {
+                OutlinedButton(onClick = inspect, enabled = !busy, shape = RoundedCornerShape(14.dp)) {
+                    Text(when {
+                        inspected != null -> "Refresh preview"
+                        isPlaylist -> "Inspect playlist"
+                        else -> "Preview link"
+                    })
+                }
+            }
             OutlinedButton(
                 onClick = toggleOptions,
                 shape = RoundedCornerShape(14.dp),
@@ -775,6 +881,50 @@ private fun SaveInputHeader(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
+                }
+            }
+        }
+        if (inspected != null) {
+            Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val preview = inspected.preview
+                        preview?.thumbnail?.let { url ->
+                            key(url) {
+                                val image by produceState<android.graphics.Bitmap?>(null, url) {
+                                    value = try { readPreviewImage(url) }
+                                    catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+                                    catch (_: Exception) { null }
+                                }
+                                image?.let { Image(it.asImageBitmap(), null, Modifier.size(64.dp).clip(RoundedCornerShape(10.dp)),
+                                    contentScale = ContentScale.Crop) }
+                            }
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(inspected.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            val context = LocalContext.current
+                            val summary = listOfNotNull(preview?.creator, preview?.durationSeconds?.let(::formatDurationClock),
+                                preview?.estimatedBytes?.let { "≈ " + android.text.format.Formatter.formatShortFileSize(context, it) })
+                            if (summary.isNotEmpty()) Text(summary.joinToString(" · "), style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    val detail = if (inspected.isPlaylist) {
+                        val count = inspected.items.size
+                        when {
+                            inspected.capReached -> "$count playlist items found within the inspection limit"
+                            count == 1 -> "1 playlist item found"
+                            else -> "$count playlist items found"
+                        } + if (inspected.unreadable > 0) " · ${inspected.unreadable} unavailable" else ""
+                    } else {
+                        inspected.heights.joinToString(" · ", limit = 8, transform = VideoQuality::label)
+                    }
+                    if (detail.isNotBlank()) Text(
+                        detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
@@ -806,19 +956,20 @@ private fun SaveDestinationRow(folderLabel: String, folder: () -> Unit) {
 private fun SaveCommitSection(
     folderLabel: String,
     ctaLabel: String,
-    busy: Boolean,
+    working: Boolean,
     downloadEnabled: Boolean,
-    needsSelection: Boolean,
+    selectionError: String?,
     reduceMotion: Boolean,
     folder: () -> Unit,
     download: () -> Unit,
     modifier: Modifier = Modifier,
+    cancelInspection: (() -> Unit)? = null,
     showDestination: Boolean = true,
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (showDestination) SaveDestinationRow(folderLabel, folder)
-        if (needsSelection) Text(
-            "Choose at least one video in Options.",
+        if (selectionError != null) Text(
+            selectionError,
             Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
@@ -829,13 +980,19 @@ private fun SaveCommitSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 56.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite }
                 .titaniumPressScale(enabled = downloadEnabled, reduceMotion = reduceMotion),
             shape = RoundedCornerShape(18.dp),
         ) {
-            if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+            if (working) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             else Icon(SnapIcons.Download, null, Modifier.size(20.dp))
             Spacer(Modifier.width(10.dp))
             Text(ctaLabel)
+        }
+        if (cancelInspection != null) {
+            TextButton(onClick = cancelInspection, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                Text("Cancel inspection")
+            }
         }
     }
 }
@@ -843,24 +1000,18 @@ private fun SaveCommitSection(
 @Composable
 private fun SaveForm(
     listState: androidx.compose.foundation.lazy.LazyListState,
-    text: String,
-    detectedStatus: String?,
-    batch: Boolean,
     ctaLabel: String,
-    busy: Boolean,
+    working: Boolean,
     reduceMotion: Boolean,
     folderLabel: String,
-    optionsExpanded: Boolean,
-    overrideBadges: List<String>,
-    onChange: (String) -> Unit,
-    onPaste: () -> Unit,
-    toggleOptions: () -> Unit,
-    onHelp: () -> Unit,
     folder: () -> Unit,
     downloadEnabled: Boolean,
     download: () -> Unit,
     modifier: Modifier = Modifier,
-    needsSelection: Boolean = false,
+    cancelInspection: (() -> Unit)? = null,
+    selectionError: String? = null,
+    input: @Composable () -> Unit,
+    options: (@Composable () -> Unit)? = null,
     extraContent: LazyListScope.() -> Unit,
 ) {
     val semantics = LocalSnapTokSemanticColors.current
@@ -872,24 +1023,11 @@ private fun SaveForm(
             contentPadding = PaddingValues(horizontal = SnapTokLayout.PagePadding, vertical = SnapTokLayout.SectionGap),
             verticalArrangement = Arrangement.spacedBy(SnapTokLayout.SectionGap),
         ) {
-            item("save-input") {
-                SaveInputHeader(
-                    text = text,
-                    batch = batch,
-                    busy = busy,
-                    reduceMotion = reduceMotion,
-                    detectedStatus = detectedStatus,
-                    optionsExpanded = optionsExpanded,
-                    overrideBadges = overrideBadges,
-                    onChange = onChange,
-                    onPaste = onPaste,
-                    toggleOptions = toggleOptions,
-                    onHelp = onHelp,
-                )
-            }
+            item("save-input") { input() }
             if (largeFont) {
                 item("save-destination-inline") { SaveDestinationRow(folderLabel, folder) }
             }
+            if (options != null) item("download-options") { options() }
             extraContent()
         }
 
@@ -898,12 +1036,13 @@ private fun SaveForm(
             SaveCommitSection(
                 folderLabel = folderLabel,
                 ctaLabel = ctaLabel,
-                busy = busy,
+                working = working,
                 downloadEnabled = downloadEnabled,
-                needsSelection = needsSelection,
+                selectionError = selectionError,
                 reduceMotion = reduceMotion,
                 folder = folder,
                 download = download,
+                cancelInspection = cancelInspection,
                 showDestination = !largeFont,
                 modifier = Modifier.padding(horizontal = SnapTokLayout.PagePadding, vertical = 10.dp),
             )
@@ -918,6 +1057,7 @@ internal fun SaveLinkField(
     batch: Boolean = false,
     readOnly: Boolean = false,
     supportingStatus: String? = null,
+    isError: Boolean = false,
 ) {
     val semantics = LocalSnapTokSemanticColors.current
     OutlinedTextField(
@@ -925,13 +1065,14 @@ internal fun SaveLinkField(
         onValueChange = onChange,
         modifier = Modifier.fillMaxWidth(),
         readOnly = readOnly,
+        isError = isError,
         label = { Text(if (batch) "Paste up to 50 media links" else "Video or media link") },
         supportingText = supportingStatus?.let { status ->
             {
                 Text(
                     status,
                     Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    color = semantics.success,
+                    color = if (isError) MaterialTheme.colorScheme.error else semantics.success,
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
@@ -947,18 +1088,25 @@ internal fun SaveLinkField(
 }
 
 @Composable
-internal fun PasteLinkButton(onPaste: () -> Unit, enabled: Boolean = true, reduceMotion: Boolean = false) {
+internal fun PasteLinkButton(
+    onPaste: () -> Unit,
+    enabled: Boolean = true,
+    reduceMotion: Boolean = false,
+    label: String = "Paste link",
+    primary: Boolean = false,
+) {
     FilledTonalButton(
         onClick = onPaste,
         enabled = enabled,
+        colors = if (primary) ButtonDefaults.buttonColors() else ButtonDefaults.filledTonalButtonColors(),
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .titaniumPressScale(enabled = enabled, reduceMotion = reduceMotion)
-            .semanticsLabel("Paste link"),
+            .semanticsLabel(label),
     ) {
-        Icon(SnapIcons.ContentPaste, null, Modifier.size(18.dp))
+        Icon(if (primary) SnapIcons.Download else SnapIcons.ContentPaste, null, Modifier.size(18.dp))
         Spacer(Modifier.width(SnapTokLayout.ItemGap))
-        Text("Paste link", Modifier.clearAndSetSemantics {})
+        Text(label, Modifier.clearAndSetSemantics {})
     }
 }
 
@@ -970,12 +1118,18 @@ private fun SaveFormPreview() {
         Surface {
             SaveForm(
                 listState = rememberLazyListState(),
-                text = "https://www.tiktok.com/@example/photo/123456789",
-                detectedStatus = "TikTok · Photo post detected",
-                batch = false, ctaLabel = "Download post", busy = false, reduceMotion = false,
-                folderLabel = "Gallery · Pictures/SnapTok", optionsExpanded = false,
-                overrideBadges = listOf("Slideshow"),
-                onChange = {}, onPaste = {}, toggleOptions = {}, onHelp = {}, folder = {}, downloadEnabled = true, download = {},
+                ctaLabel = "Download post", working = false, reduceMotion = false,
+                folderLabel = "Gallery · Pictures/SnapTok",
+                folder = {}, downloadEnabled = true, download = {},
+                input = {
+                    SaveInputHeader(
+                        text = "https://www.tiktok.com/@example/photo/123456789",
+                        detectedStatus = "TikTok · Photo post detected",
+                        batch = false, busy = false, reduceMotion = false, optionsExpanded = false,
+                        overrideBadges = listOf("Slideshow"),
+                        onChange = {}, onPaste = {}, onPasteAndSave = {}, toggleOptions = {}, onHelp = {},
+                    )
+                },
             ) { }
         }
     }

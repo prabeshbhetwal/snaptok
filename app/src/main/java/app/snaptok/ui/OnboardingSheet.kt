@@ -267,7 +267,7 @@ internal fun OnboardingSheet(
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                             shape = RoundedCornerShape(16.dp),
                         ) {
-                            Icon(SnapIcons.Tune, null, Modifier.size(18.dp))
+                            Icon(SnapIcons.Settings, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text("Enable Floating Save button in Settings")
                         }

@@ -1,7 +1,25 @@
 package app.snaptok.overlay
+
+import android.app.Application
+import android.graphics.Rect
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
 class FloatingAppearanceTest {
+    @Test fun overlayBoundsHonorSideAndBottomInsets() {
+        assertEquals(Rect(64, 32, 768, 320), insetOverlayBounds(800, 480, 56, 24, 24, 152, 8))
+        assertEquals(Rect(8, 32, 792, 448), insetOverlayBounds(800, 480, 0, 24, 0, 24, 8))
+    }
+
+    @Test fun overlayBoundsRemainOrderedWhenInsetsExhaustTheAvailableHeight() {
+        assertEquals(Rect(8, 32, 112, 32), insetOverlayBounds(120, 48, 0, 24, 0, 48, 8))
+    }
+
     @Test fun invalidPreferencesRemainVisibleAndTappable() {
         assertEquals(48, FloatingSaveService.buttonSize(0))
         assertEquals(80, FloatingSaveService.buttonSize(999))

@@ -137,26 +137,32 @@ class GalleryPublisherTest {
             save(Color.BLUE)
             val saved = dao.get(job.id)!!
             assertEquals(saved.error, JobStatus.SAVED, saved.status)
-            assertEquals(3, saved.outputs().map { it.uri }.distinct().size)
+            assertEquals("New BLUE photos plus the 2 surviving RED originals stay preserved separately", 5, saved.outputs().map { it.uri }.distinct().size)
             saved.outputs().forEach { assertTrue(bytes(it.uri).isNotEmpty()) }
-            survivors.keys.forEach { uri ->
-                resolver.query(Uri.parse(uri), arrayOf(MediaStore.MediaColumns._ID), null, null, null)?.use { assertEquals(0, it.count) }
-                assertTrue(gallery.isMissing(uri))
+            assertEquals(survivors.keys, saved.outputs().filter { it.kept }.map { it.uri }.toSet())
+            survivors.forEach { (uri, content) ->
+                assertFalse("Previously published original must not be auto-deleted", gallery.isMissing(uri))
+                assertArrayEquals(content, bytes(uri))
             }
 
+            // Repeating the same BLUE save reuses the existing BLUE files without accumulating duplicates.
+            assertEquals(1, dao.missing(job.id))
+            save(Color.BLUE)
+            val repeated = dao.get(job.id)!!
+            assertEquals(JobStatus.SAVED, repeated.status)
+            assertEquals(saved.outputs().map { it.uri }.toSet(), repeated.outputs().map { it.uri }.toSet())
+
             // The author removed the second photo, so its saved copy may be the only one left.
-            val removed = saved.outputs()[1].uri
-            val content = bytes(removed)
-            for (colour in listOf(Color.GREEN, Color.RED)) {
-                assertEquals(1, dao.missing(job.id))
-                save(colour, items = listOf(1, 3))
-                val shorter = dao.get(job.id)!!
-                assertEquals(shorter.error, JobStatus.SAVED, shorter.status)
-                assertEquals(3, shorter.outputs().size)
-                assertEquals(listOf(removed), shorter.outputs().filter { it.kept }.map { it.uri })
-                assertArrayEquals("It still opens", content, bytes(removed))
-                assertFalse(gallery.isMissing(removed))
-            }
+            val blueSecond = saved.outputs().first { !it.kept && it.label == "Photo 2" }.uri
+            val blueSecondContent = bytes(blueSecond)
+            assertEquals(1, dao.missing(job.id))
+            save(Color.BLUE, items = listOf(1, 3))
+            val shorter = dao.get(job.id)!!
+            assertEquals(shorter.error, JobStatus.SAVED, shorter.status)
+            assertEquals(5, shorter.outputs().size)
+            assertTrue(blueSecond in shorter.outputs().filter { it.kept }.map { it.uri })
+            assertArrayEquals("It still opens", blueSecondContent, bytes(blueSecond))
+            assertFalse(gallery.isMissing(blueSecond))
         } finally {
             published.forEach { runCatching { resolver.delete(Uri.parse(it), null, null) } }
             staging.deleteRecursively()

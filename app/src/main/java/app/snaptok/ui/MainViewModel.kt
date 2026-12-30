@@ -6,7 +6,8 @@ import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.core.net.toUri
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.snaptok.BuildConfig
@@ -19,6 +20,7 @@ import app.snaptok.core.VideoQuality
 import app.snaptok.core.canContainPhotoPost
 import app.snaptok.core.parseBatch
 import app.snaptok.core.skippedNote
+import app.snaptok.core.usesPhotoPostRoute
 import app.snaptok.core.videoPlatform
 import app.snaptok.data.*
 import app.snaptok.download.*
@@ -48,6 +50,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val jobs = container.queue.jobs.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     fun observeDownload(id: String): Flow<DownloadJob?> = container.dao.observe(id).distinctUntilChanged()
+    internal suspend fun sortMetadata(uris: List<String>, duration: Boolean) =
+        app.snaptok.data.loadSortMetadata(getApplication(), container.dao, uris, duration)
     val preferences = container.preferences.state
     val platformPresets = container.preferences.platformPresets
     fun optionsForUrl(url: String): DownloadOptions = container.preferences.optionsFor(url)
@@ -56,6 +60,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val cookieState = MutableStateFlow(container.cookieVault.summary())
     val cookieSummary: StateFlow<CookieVaultSummary?> = cookieState.asStateFlow()
+    var hasStoredCookies by mutableStateOf(container.cookieVault.hasCookies())
+        private set
 
     private val eventChannel = MutableSharedFlow<UiEvent>(extraBufferCapacity = 32)
     val events = eventChannel.asSharedFlow()
@@ -74,6 +80,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val updating = MutableStateFlow(false)
     val inspecting = MutableStateFlow(false)
     val qualities = MutableStateFlow<AvailableQualities?>(null)
+    val inspectionRevision = MutableStateFlow(UUID.randomUUID().leastSignificantBits)
     val engineVersion = MutableStateFlow("Checking engine…")
     val engineStale = MutableStateFlow(false)
     val engineAgeDays = MutableStateFlow<Long?>(null)
@@ -86,8 +93,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var deleteRequest by mutableStateOf<DeleteRequest?>(null)
     /** Says that a confirmed delete left something alone. It stays until dismissed; a snackbar can be replaced or lost to rotation. */
     var deleteNotice by mutableStateOf<String?>(null)
-    val exporting = MutableStateFlow(false)
-    val exportProgress = MutableStateFlow<Int?>(null)
+    private var exporting = false
+    val exportInfo = MutableStateFlow<WorkInfo?>(null)
     val recentCompletedJobId = MutableStateFlow<String?>(null)
     private var clearCompletedTask: Job? = null
 
@@ -217,8 +224,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun cleanCache() = viewModelScope.launch {
         val cacheDir = getApplication<Application>().cacheDir
         val stagingBytes = container.queue.cleanTemporaryFiles(File(cacheDir, "staging"))
-        val exportBytes = if (!exporting.value) {
-            withContext(Dispatchers.IO) { StorageManager.cleanOrphanedExports(cacheDir) }
+        val exportBytes = if (container.exportLock.tryLock()) {
+            try { withContext(Dispatchers.IO) { StorageManager.cleanOrphanedExports(cacheDir) } }
+            finally { container.exportLock.unlock() }
         } else 0L
         message("Cleared ${android.text.format.Formatter.formatFileSize(getApplication(), stagingBytes + exportBytes)} of inactive temporary files")
         refreshStorage()
@@ -250,40 +258,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun exportMedia(job: DownloadJob, startSeconds: Long, endSeconds: Long?, audio: Boolean) = viewModelScope.launch {
-        if (exporting.value) return@launch
-        exporting.value = true
-        exportProgress.value = null
-        val id = UUID.randomUUID().toString()
-        val file = File(getApplication<Application>().cacheDir, "export-$id.${if (audio) "m4a" else "mp4"}")
+    fun exportMedia(job: DownloadJob, startMs: Long, endMs: Long?, audio: Boolean) = viewModelScope.launch {
+        if (exporting) {
+            message("An export is already in progress. Check Library.")
+            return@launch
+        }
+        exporting = true
         try {
-            require(job.mediaUri != null) { "Saved file unavailable" }
-            MediaTools.export(
-                getApplication(),
-                job.mediaUri.toUri(),
-                file,
-                Math.multiplyExact(startSeconds, 1000L),
-                endSeconds?.let { Math.multiplyExact(it, 1000L) },
-                audio,
-                onProgress = { pct -> exportProgress.value = pct },
-            )
-            val newJob = job.exportCopy(id, audio)
-            container.publication.withLock {
-                withContext(NonCancellable) {
-                    container.publisher.publishExport(container.dao, newJob, DownloadedVideo(file, newJob.title, audioOnly = audio))
-                }
-            }
-            message("Export saved · ${newJob.destinationLabel}")
+            observeExport(MediaExportWorker.enqueue(getApplication(), job, startMs, endMs, audio))
         } catch (e: CancellationException) {
             throw e
-        } catch (e: ExportCleanupException) {
-            message(e.message!!)
         } catch (_: Exception) {
-            message("Could not export this media. Check the time range and that an audio track exists.")
+            exporting = false
+            message("Could not start another export. Check the file and try again.")
+        }
+    }
+
+    fun cancelQueuedExport(id: UUID) = viewModelScope.launch {
+        if (exportInfo.value?.id != id) return@launch
+        val work = WorkManager.getInstance(getApplication())
+        try {
+            // Never cancel a replacement export or interrupt a file being published.
+            withContext(Dispatchers.IO) {
+                if (work.getWorkInfoById(id).get()?.state == WorkInfo.State.ENQUEUED) {
+                    work.cancelWorkById(id).result.get()
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            message("Could not cancel the queued export. Check Library and try again.")
+        }
+    }
+
+    private suspend fun observeExport(id: UUID) {
+        exporting = true
+        try {
+            val result = WorkManager.getInstance(getApplication()).getWorkInfoByIdFlow(id).filterNotNull().first {
+                exportInfo.value = it.takeUnless { info -> info.state.isFinished }
+                it.state.isFinished
+            }
+            // WorkManager can be cancelled while a non-cancellable publication finishes.
+            val receipt = container.exportLock.withLock { container.dao.get(id.toString()) }
+            message(exportResultMessage(result.state, receipt, result.outputData.getString("message")))
         } finally {
-            withContext(NonCancellable + Dispatchers.IO) { file.delete() }
-            exportProgress.value = null
-            exporting.value = false
+            exportInfo.value = null
+            exporting = false
         }
     }
 
@@ -299,8 +319,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         busy.value = true
         try {
             val settings = preferences.value
-            val inspected = qualities.value
             val allowAny = settings.allowAnyHttps
+            val batchLinks = if (batch) parseBatch(text, allowAnyHttps = allowAny, allowPlaylists = true) else null
+            val links = batchLinks?.links ?: listOf(VideoLink.parse(text, allowAnyHttps = allowAny, allowPlaylists = true))
+            val inspected = qualities.value?.takeIf { !batch && it.url == links.single().url }
 
             // If the user inspected a playlist and selected specific items, enqueue those playlist URLs cleanly.
             if (!batch && inspected != null && inspected.isPlaylist && inspected.items.isNotEmpty()) {
@@ -315,14 +337,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     audioOnly = audio,
                     itemIndex = 1,
                 )
-                val summary = container.queue.enqueuePlaylist(chosenItems.map { it.url }, options, cap = settings.playlistCap)
-                accepted(text)
-                message(summary)
+                val result = container.queue.enqueuePlaylistForResult(chosenItems.map { it.url }, options, cap = settings.playlistCap)
+                if (result.outcome == SaveOutcome.QUEUED || result.outcome == SaveOutcome.SAVED) accepted(text)
+                message(result.message)
                 return@launch
             }
-
-            val batchLinks = if (batch) parseBatch(text, allowAnyHttps = allowAny, allowPlaylists = true) else null
-            val links = batchLinks?.links ?: listOf(VideoLink.parse(text, allowAnyHttps = allowAny, allowPlaylists = true))
 
             // Handle direct playlist submission according to user's playlistMode preference.
             if (!batch && links.size == 1 && VideoLink.isPlaylistUrl(links.single().url)) {
@@ -346,7 +365,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val note = batchLinks?.skippedNote().orEmpty()
 
             // Pasted playlist links follow the playlist setting too. One plain link keeps the path below.
-            if (batch && (links.size > 1 || VideoLink.isPlaylistUrl(links.single().url))) {
+            if (batch && (links.size > 1 || VideoLink.isPlaylistUrl(links.single().url) ||
+                    (audio && usesPhotoPostRoute(links.single().url)))) {
                 val result = container.linkSubmission().saveBatch(links.map { it.url }) { url ->
                     val defaults = container.preferences.optionsFor(url)
                     defaults.copy(qualityHeight = quality ?: defaults.qualityHeight, itemIndex = 1, audioOnly = audio)
@@ -397,15 +417,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
+            val active = WorkManager.getInstance(getApplication()).getWorkInfosForUniqueWorkFlow(MediaExportWorker.NAME)
+                .first().firstOrNull { !it.state.isFinished }
+            if (!exporting && active != null) observeExport(active.id)
+        }
+        viewModelScope.launch {
             container.engine.healthRevision.collect { refreshEngineHealth() }
         }
         viewModelScope.launch {
             var previous: Map<String, String>? = null
-            container.queue.jobs.collect { current ->
+            jobs.collect { current ->
                 val old = previous
                 previous = current.associate { it.id to it.status }
                 if (old != null) current.forEach { job ->
-                    if (!job.requestKey.startsWith("import:") && old[job.id] != job.status && job.status in listOf(JobStatus.SAVED, JobStatus.FAILED)) {
+                    if (old.containsKey(job.id) && !job.requestKey.startsWith("import:") && old[job.id] != job.status &&
+                        (job.status == JobStatus.SAVED || job.status == JobStatus.FAILED)) {
                         if (job.status == JobStatus.SAVED) {
                             recentCompletedJobId.value = job.id
                             clearCompletedTask?.cancel()
@@ -441,23 +467,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun invalidateQualities() { inspection?.cancel(); qualities.value = null; inspecting.value = false }
+    fun cancelInspection() {
+        inspection?.cancel()
+        inspecting.value = false
+    }
+
+    fun invalidateQualities() {
+        cancelInspection()
+        qualities.value = null
+    }
 
     fun inspect(text: String) {
         val previous = inspection
         previous?.cancel()
-        qualities.value = null
+        val settings = preferences.value
+        val parsed = try {
+            VideoLink.parse(text, allowAnyHttps = settings.allowAnyHttps, allowPlaylists = true)
+        } catch (error: IllegalArgumentException) {
+            invalidateQualities()
+            notify(error.message ?: "Check the link and try again.")
+            return
+        }
+        if (qualities.value?.url != parsed.url) qualities.value = null
         inspection = viewModelScope.launch {
             previous?.join()
             inspecting.value = true
             try {
-                val settings = preferences.value
-                val parsed = VideoLink.parse(text, allowAnyHttps = settings.allowAnyHttps, allowPlaylists = true)
                 qualities.value = container.engine.inspect(
                     url = parsed.url,
                     playlistCap = settings.playlistCap,
                     useCookies = settings.options.useCookies,
                 )
+                inspectionRevision.value++
             } catch (_: TimeoutCancellationException) {
                 message("Checking formats timed out. You can still download in Best available.")
             } catch (e: CancellationException) {
@@ -514,6 +555,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } ?: throw IllegalArgumentException("Could not read the selected cookie file.")
             }
             val summary = container.cookieVault.importCookies(content)
+            hasStoredCookies = true
             cookieState.value = summary
             changeSettings { it.copy(options = it.options.copy(useCookies = true)) }
             message("Saved ${summary.cookieCount} cookies across ${summary.domainCount} sites")
@@ -528,6 +570,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun importCookiesText(raw: String) = viewModelScope.launch {
         try {
             val summary = container.cookieVault.importCookies(raw)
+            hasStoredCookies = true
             cookieState.value = summary
             changeSettings { it.copy(options = it.options.copy(useCookies = true)) }
             message("Saved ${summary.cookieCount} cookies across ${summary.domainCount} sites")
@@ -556,17 +599,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         apiLevel = android.os.Build.VERSION.SDK_INT,
         platform = videoPlatform(job.url),
         status = job.status,
-        url = job.url,
-        error = job.error,
+        diagnostic = job.diagnostic,
         attempts = job.attempts,
         usesCookies = job.useCookies,
     )
 
     fun clearCookies() = viewModelScope.launch {
         container.cookieVault.clear()
+        hasStoredCookies = container.cookieVault.hasCookies()
         cookieState.value = null
         changeSettings { it.copy(options = it.options.copy(useCookies = false)) }
-        message("Cookies Vault cleared and turned off")
+        message(if (hasStoredCookies) "Cookies are off. Android could not remove the vault. Try clearing it again."
+            else "Cookies Vault cleared and turned off")
     }
 
     fun chooseFolder(uri: Uri) = viewModelScope.launch {
