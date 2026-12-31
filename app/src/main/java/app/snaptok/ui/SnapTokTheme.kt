@@ -71,6 +71,9 @@ internal object SnapTokLayout {
     val ItemGap = 8.dp
     val TouchTarget = 48.dp
     val BottomClearance = 56.dp
+    val FloatingNavHeight = 58.dp
+    val FloatingNavBottomMargin = 12.dp
+    val FloatingNavClearance = 96.dp
     val MaxContentWidth = 640.dp
     val ReadingWidth = 680.dp
     val InspectorWidth = 392.dp
@@ -86,6 +89,12 @@ data class SnapTokSemanticColors(
     val hairline: Color,
     val capsule: Color,
     val dock: Color,
+    val glassTint: Color = dock,
+    val glassFallback: Color = capsule,
+    val glassHighlight: Color = hairline,
+    val glassBorder: Color = hairline,
+    val glassActivePill: Color = hairline,
+    val glassActiveBorder: Color = hairline,
 )
 
 private val DarkSemantic = SnapTokSemanticColors(
@@ -94,6 +103,12 @@ private val DarkSemantic = SnapTokSemanticColors(
     hairline = Color(0x17FFFFFF),
     capsule = Color(0xEB16161C),
     dock = Color(0xDB121216),
+    glassTint = Color(0x9E16161C),
+    glassFallback = Color(0xE016161C),
+    glassHighlight = Color(0x38FFFFFF),
+    glassBorder = Color(0x14FFFFFF),
+    glassActivePill = Color(0x24FFFFFF),
+    glassActiveBorder = Color(0x36FFFFFF),
 )
 
 private val AmoledSemantic = SnapTokSemanticColors(
@@ -102,6 +117,12 @@ private val AmoledSemantic = SnapTokSemanticColors(
     hairline = Color(0x1AFFFFFF),
     capsule = Color(0xF2101014),
     dock = Color(0xE60C0C0F),
+    glassTint = Color(0xA80E0E12),
+    glassFallback = Color(0xE80E0E12),
+    glassHighlight = Color(0x33FFFFFF),
+    glassBorder = Color(0x14FFFFFF),
+    glassActivePill = Color(0x22FFFFFF),
+    glassActiveBorder = Color(0x33FFFFFF),
 )
 
 private val LightSemantic = SnapTokSemanticColors(
@@ -110,6 +131,12 @@ private val LightSemantic = SnapTokSemanticColors(
     hairline = Color(0x170B0B0D),
     capsule = Color(0xF0FFFFFF),
     dock = Color(0xE6FFFFFF),
+    glassTint = Color(0xADFFFFFF),
+    glassFallback = Color(0xEBFFFFFF),
+    glassHighlight = Color(0xEBFFFFFF),
+    glassBorder = Color(0x1F0B0B0D),
+    glassActivePill = Color(0x170B0B0D),
+    glassActiveBorder = Color(0x170B0B0D),
 )
 
 internal fun snapTokSemanticColors(dark: Boolean, amoled: Boolean = false): SnapTokSemanticColors = when {
@@ -359,6 +386,12 @@ fun SnapTokTheme(
             hairline = scheme.outlineVariant.copy(alpha = 0.55f),
             capsule = scheme.surfaceContainerHigh.copy(alpha = 0.94f),
             dock = scheme.surfaceContainer.copy(alpha = 0.92f),
+            glassTint = scheme.surfaceContainer.copy(alpha = if (dark) 0.64f else 0.70f),
+            glassFallback = scheme.surfaceContainerHigh.copy(alpha = 0.92f),
+            glassHighlight = if (dark) scheme.onSurface.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.90f),
+            glassBorder = scheme.outlineVariant.copy(alpha = 0.45f),
+            glassActivePill = scheme.primary.copy(alpha = if (dark) 0.18f else 0.12f),
+            glassActiveBorder = scheme.primary.copy(alpha = if (dark) 0.28f else 0.18f),
         )
     } else {
         baseSemantics
