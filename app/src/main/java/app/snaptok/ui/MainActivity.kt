@@ -376,7 +376,9 @@ private fun SnapTokScreen(
                 contentWindowInsets = if (useRail) {
                     ScaffoldDefaults.contentWindowInsets
                 } else {
-                    ScaffoldDefaults.contentWindowInsets.exclude(WindowInsets.navigationBars)
+                    ScaffoldDefaults.contentWindowInsets.exclude(
+                        WindowInsets.navigationBars.only(WindowInsetsSides.Bottom),
+                    )
                 },
                 bottomBar = {
                     if (useRail) {
@@ -496,6 +498,7 @@ private fun SnapTokScreen(
                     hostState = snackbar,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
                         .padding(bottom = floatingVisibleInset),
                 )
                 FloatingGlassNavBar(
