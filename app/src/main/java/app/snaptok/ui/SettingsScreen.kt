@@ -58,7 +58,7 @@ fun SettingsScreen(
     // Save location opens first so the folder picker stays one tap away.
     var focusedGroup by rememberSaveable { mutableStateOf<String?>(SettingsFocus.LOCATION) }
     val everydayListState = rememberLazyListState()
-    val bottomPadding = if (layout.useRail) SnapTokLayout.BottomClearance else SnapTokLayout.PagePadding
+    val bottomPadding = if (layout.useRail) SnapTokLayout.BottomClearance else SnapTokLayout.PagePadding + LocalFloatingNavBottomPadding.current
     val effectiveReduceMotion = settings.reduceMotion || LocalEffectiveReduceMotion.current
 
     LaunchedEffect(model) {

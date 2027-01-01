@@ -57,8 +57,8 @@ android {
         applicationId = "app.snaptok"
         minSdk = 29
         targetSdk = 35
-        versionCode = 27
-        versionName = "2.2.1"
+        versionCode = 28
+        versionName = "2.3.0"
         buildConfigField("String", "PREVIEW_FEED_PUBLIC_KEY", "\"$feedKey\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += packagedAbis }
@@ -191,6 +191,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui-tooling-preview")
     debugImplementation("androidx.compose.ui:ui-tooling")
+    implementation("dev.chrisbanes.haze:haze:1.6.10")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.0")
     implementation("androidx.core:core-ktx:1.16.0")

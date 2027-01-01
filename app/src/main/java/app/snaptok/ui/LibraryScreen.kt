@@ -469,7 +469,7 @@ fun LibraryScreen(
                     else onDismiss(focusedDownloadId)
                 }
             }
-            val bottomPad = if (layout.useRail) SnapTokLayout.BottomClearance else SnapTokLayout.PagePadding
+            val bottomPad = if (layout.useRail) SnapTokLayout.BottomClearance else SnapTokLayout.PagePadding + LocalFloatingNavBottomPadding.current
             LazyColumn(
                 Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = SnapTokLayout.PagePadding, end = SnapTokLayout.PagePadding, top = SnapTokLayout.PagePadding, bottom = bottomPad),
@@ -497,7 +497,7 @@ fun LibraryScreen(
     if (selectedQueue != null) {
         BackHandler(enabled = handlesBack) { showQueue(null) }
         val queued = shownJobs
-        val bottomPad = if (layout.useRail) SnapTokLayout.BottomClearance else SnapTokLayout.PagePadding
+        val bottomPad = if (layout.useRail) SnapTokLayout.BottomClearance else SnapTokLayout.PagePadding + LocalFloatingNavBottomPadding.current
         LazyColumn(
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(start = SnapTokLayout.PagePadding, end = SnapTokLayout.PagePadding, top = SnapTokLayout.PagePadding, bottom = bottomPad),
@@ -560,10 +560,12 @@ fun LibraryScreen(
         else -> GridCells.Adaptive(SnapTokLayout.GridMinTileWidth * (if (largeText) 1.5f else 1f))
     }
 
+    val floatingBottomPadding = LocalFloatingNavBottomPadding.current
+    val floatingVisibleInset = LocalFloatingNavVisibleInset.current
     val listBottomPadding = when {
-        selectionMode -> 128.dp
+        selectionMode -> 128.dp + floatingVisibleInset
         layout.useRail -> SnapTokLayout.BottomClearance
-        else -> SnapTokLayout.PagePadding
+        else -> SnapTokLayout.PagePadding + floatingBottomPadding
     }
 
     @Composable
@@ -879,7 +881,12 @@ fun LibraryScreen(
                     onDelete = { askToDelete(selectedJobs, bulk = true) },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(horizontal = SnapTokLayout.PagePadding, vertical = 14.dp),
+                        .padding(
+                            start = SnapTokLayout.PagePadding,
+                            end = SnapTokLayout.PagePadding,
+                            top = 14.dp,
+                            bottom = 14.dp + floatingVisibleInset,
+                        ),
                 )
             }
         }

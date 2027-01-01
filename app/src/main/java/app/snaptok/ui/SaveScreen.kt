@@ -1015,6 +1015,7 @@ private fun SaveForm(
     extraContent: LazyListScope.() -> Unit,
 ) {
     val semantics = LocalSnapTokSemanticColors.current
+    val floatingVisibleInset = LocalFloatingNavVisibleInset.current
     val largeFont = LocalDensity.current.fontScale >= 1.5f
     Column(modifier.fillMaxSize()) {
         LazyColumn(
@@ -1031,7 +1032,12 @@ private fun SaveForm(
             extraContent()
         }
 
-        Column(Modifier.fillMaxWidth().background(semantics.dock)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .background(semantics.dock)
+                .padding(bottom = floatingVisibleInset),
+        ) {
             TitaniumHairline()
             SaveCommitSection(
                 folderLabel = folderLabel,

@@ -3,6 +3,16 @@
 All notable user-facing changes to SnapTok for Android are documented here.
 Release notes in GitHub Releases and the in-app updater are generated from this file.
 
+## [2.3.0] - 2027-01-01
+
+### New
+- Floating translucent glass navigation bar at the bottom of phone screens, with a compact pill that expands the active tab to show its label.
+- Automatic scroll-tuck gently hides the navigation bar while you scroll down for a fuller view of your Library, Save, and Settings screens, and brings it back when you scroll up or switch views.
+
+### Improved
+- Live backdrop blur on Android 12 and later with a matching frosted glass style on Android 10 and 11, adapting cleanly across Dark, AMOLED, Light, wallpaper colour tint, and Reduce Motion settings.
+- Edge-to-edge scrolling underneath the floating bar with adjusted bottom spacing so bulk selection controls, the Save button, and notifications stay clear and easy to reach.
+
 ## [2.2.1] - 2026-12-31
 
 ### New

@@ -11,13 +11,18 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -25,6 +30,8 @@ import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.ViewModelProvider
 import app.snaptok.data.*
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.flow.filterIsInstance
 
 internal const val EXTRA_DOWNLOAD_DETAILS_ID = "downloadDetailsId"
@@ -276,13 +283,16 @@ private fun SnapTokScreen(
 
     val navItems = remember {
         listOf(
-            Triple(1, "Library", SnapIcons.VideoLibrary),
-            Triple(0, "Save", SnapIcons.AddCircleOutline),
-            Triple(2, "Settings", SnapIcons.Settings),
+            FloatingNavItem(1, "Library", SnapIcons.VideoLibrary),
+            FloatingNavItem(0, "Save", SnapIcons.AddCircleOutline),
+            FloatingNavItem(2, "Settings", SnapIcons.Settings),
         )
     }
+    val hazeState = rememberHazeState()
+    val navScrollState = rememberFloatingNavScrollState()
 
     fun selectTab(index: Int) {
+        navScrollState.show()
         if (tab == index) {
             if (index == 2 && settingsSubpage != null) settingsSubpage = null
             else model.requestScrollToTop(index)
@@ -309,6 +319,26 @@ private fun SnapTokScreen(
         val semantics = LocalSnapTokSemanticColors.current
         val activeCount = remember(jobs) { jobs.count(::activeDownload) }
         val engineStale by model.engineStale.collectAsStateWithLifecycle()
+        val density = LocalDensity.current
+        val imeBottomPx = WindowInsets.ime.getBottom(density)
+        val navBarBottomDp = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+        val floatingBarVisible = !useRail && player == null && !navScrollState.isHidden && imeBottomPx == 0
+
+        LaunchedEffect(tab, settingsSubpage, focusedDownloadId, useRail) {
+            navScrollState.show()
+        }
+
+        val floatingBottomPadding = if (useRail) 0.dp else navBarBottomDp + SnapTokLayout.FloatingNavClearance
+        val targetVisibleInset = when {
+            useRail -> 0.dp
+            floatingBarVisible -> navBarBottomDp + SnapTokLayout.FloatingNavHeight + SnapTokLayout.FloatingNavBottomMargin + 8.dp
+            else -> navBarBottomDp
+        }
+        val floatingVisibleInset by animateDpAsState(
+            targetValue = targetVisibleInset,
+            animationSpec = if (effectiveReduceMotion) tween(0) else tween(SnapTokMotion.ENTER_MS - 40, easing = SnapTokMotion.AppleEase),
+            label = "FloatingNavVisibleInset",
+        )
 
         @Composable
         fun NavIcon(index: Int, icon: androidx.compose.ui.graphics.vector.ImageVector) {
@@ -330,24 +360,52 @@ private fun SnapTokScreen(
             }
         }
 
-        Scaffold(
-            containerColor = MaterialTheme.colorScheme.background,
-            bottomBar = {
-                Column(if (useRail) Modifier.navigationBarsPadding() else Modifier) {
-                    SnackbarHost(snackbar)
-                    if (!useRail) {
-                        TitaniumHairline()
-                        NavigationBar(
+        CompositionLocalProvider(
+            LocalFloatingNavBottomPadding provides floatingBottomPadding,
+            LocalFloatingNavVisibleInset provides floatingVisibleInset,
+        ) {
+            Scaffold(
+                modifier = if (useRail) {
+                    Modifier.fillMaxSize()
+                } else {
+                    Modifier
+                        .fillMaxSize()
+                        .hazeSource(state = hazeState)
+                },
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = if (useRail) {
+                    ScaffoldDefaults.contentWindowInsets
+                } else {
+                    ScaffoldDefaults.contentWindowInsets.exclude(
+                        WindowInsets.navigationBars.only(WindowInsetsSides.Bottom),
+                    )
+                },
+                bottomBar = {
+                    if (useRail) {
+                        Column(Modifier.navigationBarsPadding()) {
+                            SnackbarHost(snackbar)
+                        }
+                    }
+                },
+            ) { padding ->
+                Row(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                        .then(if (useRail) Modifier else Modifier.nestedScroll(navScrollState.connection)),
+                ) {
+                    if (useRail) {
+                        NavigationRail(
                             containerColor = semantics.dock,
-                            tonalElevation = 0.dp,
                         ) {
-                            navItems.forEach { (index, label, icon) ->
-                                NavigationBarItem(
-                                    selected = tab == index,
-                                    onClick = { selectTab(index) },
-                                    icon = { NavIcon(index, icon) },
-                                    label = { Text(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
-                                    colors = NavigationBarItemDefaults.colors(
+                            Spacer(Modifier.height(12.dp))
+                            navItems.forEach { item ->
+                                NavigationRailItem(
+                                    selected = tab == item.index,
+                                    onClick = { selectTab(item.index) },
+                                    icon = { NavIcon(item.index, item.icon) },
+                                    label = { Text(item.label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
+                                    colors = NavigationRailItemDefaults.colors(
                                         selectedIconColor = MaterialTheme.colorScheme.primary,
                                         selectedTextColor = MaterialTheme.colorScheme.primary,
                                         indicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -357,101 +415,103 @@ private fun SnapTokScreen(
                                 )
                             }
                         }
+                        VerticalDivider(thickness = SnapTokLayout.CardBorder, color = semantics.hairline)
                     }
-                }
-            },
-        ) { padding ->
-            Row(Modifier.fillMaxSize().padding(padding)) {
-                if (useRail) {
-                    NavigationRail(
-                        containerColor = semantics.dock,
-                    ) {
-                        Spacer(Modifier.height(12.dp))
-                        navItems.forEach { (index, label, icon) ->
-                            NavigationRailItem(
-                                selected = tab == index,
-                                onClick = { selectTab(index) },
-                                icon = { NavIcon(index, icon) },
-                                label = { Text(label, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) },
-                                colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                ),
-                            )
-                        }
-                    }
-                    VerticalDivider(thickness = SnapTokLayout.CardBorder, color = semantics.hairline)
-                }
 
-                Box(
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                ) {
-                    AnimatedContent(
-                        targetState = tab,
-                        transitionSpec = {
-                            SnapTokMotion.pageTransition(
-                                forward = targetState > initialState,
-                                reduceMotion = effectiveReduceMotion,
-                            )
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                        label = "PageTransition",
-                    ) { page ->
-                        pageState.SaveableStateProvider(page) {
-                            when (page) {
-                                0 -> SaveScreen(
-                                    model = model,
-                                    jobs = jobs,
-                                    settings = preferences,
-                                    folder = { platform ->
-                                        destinationPlatform = platform
-                                        selectTab(2)
-                                    },
-                                    library = { model.page.value = 1 },
-                                    openSettings = { selectTab(2) },
-                                    showDownload = showDownload,
-                                    layout = layout,
+                    Box(
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                    ) {
+                        AnimatedContent(
+                            targetState = tab,
+                            transitionSpec = {
+                                SnapTokMotion.pageTransition(
+                                    forward = targetState > initialState,
+                                    reduceMotion = effectiveReduceMotion,
                                 )
-                                1 -> LibraryScreen(
-                                    model = model,
-                                    jobs = jobs,
-                                    settings = preferences,
-                                    focusedDownloadId = focusedDownloadId,
-                                    showDownload = showDownload,
-                                    dismissDownload = dismissDownload,
-                                    downloadUnavailable = downloadUnavailable,
-                                    chooseRetryFolder = ::chooseRetryFolder,
-                                    handlesBack = tab == 1 && player == null,
-                                    layout = layout,
-                                    openCookiesVault = {
-                                        focusedDownloadId?.let(dismissDownload)
-                                        settingsSubpage = "advanced-cookies"
-                                        selectTab(2)
-                                    },
-                                    openCustomFlags = {
-                                        focusedDownloadId?.let(dismissDownload)
-                                        settingsSubpage = "advanced-flags"
-                                        selectTab(2)
-                                    },
-                                )
-                                else -> SettingsScreen(
-                                    model = model,
-                                    settings = preferences,
-                                    folder = ::folder,
-                                    destinationPlatform = destinationPlatform,
-                                    platformPresented = { destinationPlatform = null },
-                                    subpage = settingsSubpage,
-                                    setSubpage = { settingsSubpage = it },
-                                    notifications = openSystemNotifications,
-                                    layout = layout,
-                                )
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                            label = "PageTransition",
+                        ) { page ->
+                            pageState.SaveableStateProvider(page) {
+                                when (page) {
+                                    0 -> SaveScreen(
+                                        model = model,
+                                        jobs = jobs,
+                                        settings = preferences,
+                                        folder = { platform ->
+                                            destinationPlatform = platform
+                                            selectTab(2)
+                                        },
+                                        library = { selectTab(1) },
+                                        openSettings = { selectTab(2) },
+                                        showDownload = showDownload,
+                                        layout = layout,
+                                    )
+                                    1 -> LibraryScreen(
+                                        model = model,
+                                        jobs = jobs,
+                                        settings = preferences,
+                                        focusedDownloadId = focusedDownloadId,
+                                        showDownload = showDownload,
+                                        dismissDownload = dismissDownload,
+                                        downloadUnavailable = downloadUnavailable,
+                                        chooseRetryFolder = ::chooseRetryFolder,
+                                        handlesBack = tab == 1 && player == null,
+                                        layout = layout,
+                                        openCookiesVault = {
+                                            focusedDownloadId?.let(dismissDownload)
+                                            settingsSubpage = "advanced-cookies"
+                                            selectTab(2)
+                                        },
+                                        openCustomFlags = {
+                                            focusedDownloadId?.let(dismissDownload)
+                                            settingsSubpage = "advanced-flags"
+                                            selectTab(2)
+                                        },
+                                    )
+                                    else -> SettingsScreen(
+                                        model = model,
+                                        settings = preferences,
+                                        folder = ::folder,
+                                        destinationPlatform = destinationPlatform,
+                                        platformPresented = { destinationPlatform = null },
+                                        subpage = settingsSubpage,
+                                        setSubpage = { settingsSubpage = it },
+                                        notifications = openSystemNotifications,
+                                        layout = layout,
+                                    )
+                                }
                             }
                         }
                     }
                 }
+            }
+
+            if (!useRail) {
+                FloatingNavEdgeScrim(
+                    visible = floatingBarVisible,
+                    reduceMotion = effectiveReduceMotion,
+                    bottomInset = navBarBottomDp,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
+                SnackbarHost(
+                    hostState = snackbar,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
+                        .padding(bottom = floatingVisibleInset),
+                )
+                FloatingGlassNavBar(
+                    items = navItems,
+                    selectedIndex = tab,
+                    onSelect = ::selectTab,
+                    hazeState = hazeState,
+                    visible = floatingBarVisible,
+                    reduceMotion = effectiveReduceMotion,
+                    badgeCountFor = { index -> if (index == 1) activeCount else 0 },
+                    badgeDotFor = { index -> index == 2 && engineStale },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
             }
         }
     }
