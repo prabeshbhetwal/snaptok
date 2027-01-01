@@ -1,9 +1,9 @@
 {
-  "versionCode": 27,
-  "versionName": "2.2.1",
+  "versionCode": 28,
+  "versionName": "2.3.0",
   "minSdk": 29,
-  "size": 88264176,
-  "sha256": "0e094649f1476eee958c5224fd22cca2f491575ac1d7215327477c147c0a8771",
-  "url": "https://github.com/prabeshbhetwal/snaptok/releases/download/v2.2.1-preview/SnapTok-2.2.1-build27-universal-preview.apk",
-  "releaseNotes": "New:\n• Opt into current-post capture across supported apps and browsers in Floating Save settings. If you already enabled TikTok and TikTok Lite, they keep working with your existing permission.\nImproved:\n• Capture starts only when you tap Floating Save. It uses a visible browser address bar when you are out of the address field, or a single recognised Share or Copy link control in the app.\nFixed:\n• Floating Save supports the same apps and browsers as 2.1.1 again. Share to SnapTok and Paste work independently of Floating Save."
+  "size": 88324986,
+  "sha256": "b1f3867f22593d2b9395bfc5ea0365e704470aab156f9e220607427f2d04cc48",
+  "url": "https://github.com/prabeshbhetwal/snaptok/releases/download/v2.3.0-preview/SnapTok-2.3.0-build28-universal-preview.apk",
+  "releaseNotes": "New:\n• Floating translucent glass navigation bar at the bottom of phone screens, with a compact pill that expands the active tab to show its label.\n• Automatic scroll-tuck gently hides the navigation bar while you scroll down for a fuller view of your Library, Save, and Settings screens, and brings it back when you scroll up or switch views.\nImproved:\n• Live backdrop blur on Android 12 and later with a matching frosted glass style on Android 10 and 11, adapting cleanly across Dark, AMOLED, Light, wallpaper colour tint, and Reduce Motion settings.\n• Edge-to-edge scrolling underneath the floating bar with adjusted bottom spacing so bulk selection controls, the Save button, and notifications stay clear and easy to reach."
 }
